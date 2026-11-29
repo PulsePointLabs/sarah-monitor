@@ -153,10 +153,30 @@ class WhisperTranscriber(private val context: Context) {
                         }
                     )
                 }
-                return text.trim()
+                // On silence or noise the transcriber can read its own word list back, or a stock line.
+                return text.trim().takeUnless { isJunk(it) }.orEmpty()
             } finally {
                 connection.disconnect()
             }
+        }
+
+        private val STOCK_LINES = setOf(
+            "you", "thank you", "thanks", "thank you for watching", "thanks for watching", "thank you so much for watching",
+            "please subscribe", "bye", "bye bye", "subtitles by the amara org community"
+        )
+
+        /**
+         * True for what the transcriber makes up from silence or noise: [PROMPT] read back (whole or mostly), or
+         * one of its stock lines. Pure; unit-tested.
+         */
+        fun isJunk(text: String): Boolean {
+            val t = text.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+            if (t.isEmpty()) return true
+            if ("physiology monitoring session" in t || "terms hr hrv" in t || t.startsWith("event note for a")) return true
+            val promptWords = PROMPT.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 2 }.toSet()
+            val words = t.split(" ").filter { it.length > 2 }
+            if (words.size >= 6 && words.count { it in promptWords } >= words.size * 0.7) return true
+            return t in STOCK_LINES
         }
 
         fun multipartBody(

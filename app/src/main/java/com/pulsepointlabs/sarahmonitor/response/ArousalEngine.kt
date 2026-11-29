@@ -244,7 +244,10 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     private var strokeAt = 0L
     /** Off when the session has no sexual activity (a procedure): no climax detection, prompt or phase. */
     private var climaxLogic = true
-    @Synchronized fun setClimaxLogic(on: Boolean) { climaxLogic = on; if (!on) candidate = null }
+    @Synchronized fun setClimaxLogic(on: Boolean) {
+        climaxLogic = on
+        if (!on) { candidate = null; openBuild = null; if (phase != ResponsePhase.Baseline && phase != ResponsePhase.Warming) phase = ResponsePhase.Baseline }
+    }
     private val restRmssdValues = ArrayDeque<Double>()
     private val restBreathValues = ArrayDeque<Double>()
 
@@ -424,7 +427,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             // His call, not the detector's: he's going again.
             refractoryUntil = null; climaxAt = null
             setPhase(ResponsePhase.Warming, t)
-        } else if ("near" in types && !inRefractory) {
+        } else if ("near" in types && !inRefractory && climaxLogic) {
             // He says he's close: that's the build he's in (or one starting now, if the signals hadn't opened one).
             val o = openBuild
             openBuild = if (o != null) o.copy(voiced = true) else startBuild(t, state.approach, voiced = true)
@@ -662,7 +665,10 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         // Phase.
         val inClimax = climaxAt != null && t - climaxAt!! < 45_000L
         val afterClimax = climaxAt != null && !inClimax
-        when {
+        if (!climaxLogic) {
+            // No sex or masturbation in this session: no sexual phases, only resting vs heart rate up.
+            setPhase(if (delta != null && delta >= 6) ResponsePhase.Warming else ResponsePhase.Baseline, t)
+        } else when {
             inClimax -> setPhase(ResponsePhase.Climax, t)
             // (A detected climax no longer flips the phase on its own: it waits for his Yes.)
             afterClimax -> setPhase(ResponsePhase.Recovery, t)
@@ -738,7 +744,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         // climbing again (between stacked builds HR can stay well up).
         if (!buildArmed && hrNow != null && (hrNow <= (closedAtHr ?: 0.0) - 4 || (t - closedAt >= 60_000L && slope > 1.0))) buildArmed = true
         if (o == null) {
-            if (buildArmed && (approachI >= BUILD_OPEN && climbing || risingEnough) && !refractory && climaxAt == null && !moving) {
+            if (climaxLogic && buildArmed && (approachI >= BUILD_OPEN && climbing || risingEnough) && !refractory && climaxAt == null && !moving) {
                 openBuild = startBuild(t, approachI); buildMaxHr = hrNow
             }
         } else {

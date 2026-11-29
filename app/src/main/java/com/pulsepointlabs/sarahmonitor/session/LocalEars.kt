@@ -151,9 +151,9 @@ class LocalEars(
         /** The name-only recogniser stays deaf this long after Sarah stops talking (her voice tails off the speaker). */
         const val NAME_ONLY_TAIL_MS = 1_500L
         /** The name-only recogniser must hear "Sarah" this many chunks (100 ms each) in a row. */
-        const val NAME_HITS_NEEDED = 3
+        const val NAME_HITS_NEEDED = 4
         /** …within at least this much continuous speech (a cough is shorter). */
-        const val MIN_NAME_SPEECH_MS = 350L
+        const val MIN_NAME_SPEECH_MS = 450L
         private val FINISHED = setOf("now", "okay", "ok", "thanks", "it", "all", "done", "good", "great", "fine", "out", "ten", "please")
         /** Words a finished thought rarely ends on. */
         private val DANGLING = setOf(
@@ -210,6 +210,15 @@ class LocalEars(
             val gain = (23_000.0 / peak).coerceIn(1.0, 8.0)
             return ShortArray(pcm.size) { (pcm[it] * gain).toInt().coerceIn(-32768, 32767).toShort() }
         }
+        /**
+         * The full recogniser is clearly hearing someone say something else: two or more words that don't start with
+         * her name. Pure; unit-tested.
+         */
+        fun otherSpeech(fullPartial: String): Boolean {
+            val t = fullPartial.trim()
+            return wordCount(t) >= 2 && !startsWithWake(t)
+        }
+
         /** True when the phrase was only the wake word. */
         fun wakeOnly(text: String) = WAKE.find(text.trim())?.let { text.trim().substring(it.range.last + 1).isBlank() } ?: false
     }
@@ -319,7 +328,10 @@ class LocalEars(
                     val spokenMs = (ring.written - onsetSample) * 1000 / RATE
                     // (A bare "Sarah" followed by a pause arrives as a final result: that counts too, if it was long enough.)
                     val confirmed = (nameHits >= NAME_HITS_NEEDED && quietMs == 0) || (wFinal && nameHits >= NAME_HITS_NEEDED - 1)
-                    if (confirmed && spokenMs >= MIN_NAME_SPEECH_MS) {
+                    // Cross-check with the full recogniser: if it clearly hears other words (the TV, talking to
+                    // the dogs), the name-only one was forcing noise into "sarah".
+                    val fullHears = JSONObject(recognizer.partialResult).optString("partial")
+                    if (confirmed && spokenMs >= MIN_NAME_SPEECH_MS && !otherSpeech(fullHears)) {
                         if (utteranceStart == null) utteranceStart = onsetSample
                         begin(utteranceStart ?: onsetSample, "")
                         wakeOnly.reset(); nameHits = 0

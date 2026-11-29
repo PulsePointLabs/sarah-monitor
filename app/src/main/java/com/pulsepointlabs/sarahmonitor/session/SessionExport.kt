@@ -64,12 +64,17 @@ object SessionExport {
             appendLine("# Sarah Monitor Session Review")
             appendLine()
             appendLine("## Prompt")
+            // Pelvic pressure is only mentioned when this session has any (a sensor not in use doesn't exist).
+            val hasPelvic = data.pelvic.isNotEmpty()
             appendLine(
                 "Please review this Sarah Monitor session. Times are local ($tz) and elapsed times are from the session start. " +
-                    "Summarize the heart rate, HRV, Load and pelvic pressure patterns, relate them to the events I marked and to any blood " +
-                    "pressure or glucose readings, and point out data-quality limits. Pelvic pressure is mechanical pressure above my " +
-                    "resting level from a CIVET sensor, not calibrated muscle force. Pressure marked as a sensor problem (suspected " +
-                    "displacement, shifted rest, or reported by me) is excluded from contraction counts and statistics. Events added " +
+                    "Summarize the heart rate, HRV" + (if (hasPelvic) ", Load and pelvic pressure" else " and Load") +
+                    " patterns, relate them to the events I marked and to any blood " +
+                    "pressure or glucose readings, and point out data-quality limits. " +
+                    (if (hasPelvic) "Pelvic pressure is mechanical pressure above my " +
+                        "resting level from a CIVET sensor, not calibrated muscle force. Pressure marked as a sensor problem (suspected " +
+                        "displacement, shifted rest, or reported by me) is excluded from contraction counts and statistics. " else "") +
+                    "Events added " +
                     "after the session are labeled with their source and timing uncertainty; treat them as my recollection, not as " +
                     "sensor detections. This is for personal insight, not a diagnosis. The attached CSV has one row per second; the " +
                     "app's research export has every native sample."

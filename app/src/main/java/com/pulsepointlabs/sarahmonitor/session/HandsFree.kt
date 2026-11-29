@@ -71,12 +71,21 @@ object VoiceCommand {
         return t.substring(m.range.last + 1).trim().trimEnd('.').trim()
     }
 
+    /** A first word that's her name misspelled ("Zahra,", "Sera."): an s/z word of 3–7 letters, then a pause mark. */
+    private val NAME_LIKE = Regex("^\\W*[sz][\\p{L}']{2,6}[,.:!?]\\s*", RegexOption.IGNORE_CASE)
+
     /**
-     * The command text: from the cloud transcript when there is one (dropping the wake word, or whatever it was
-     * misheard as, since the phone already heard "Sarah"), otherwise from the offline transcript.
+     * The command text: from the cloud transcript when there is one (dropping the wake word, or her name as it was
+     * misspelled), otherwise from the offline transcript. Null when what the cloud heard wasn't said to Sarah at all
+     * (no name in it and the phone's own recogniser didn't hear "Sarah" either: a false wake on noise, the TV, or
+     * the transcriber reading back its word list). Nothing is filed then. Pure; unit-tested.
      */
-    fun commandFrom(cloud: String?, offline: String): String {
-        if (cloud != null) return afterWake(cloud) ?: cloud.replaceFirst(Regex("^\\W*[\\p{L}']+[,.:!?]\\s*"), "").trim().trimEnd('.')
+    fun commandFrom(cloud: String?, offline: String): String? {
+        if (cloud != null) {
+            afterWake(cloud)?.let { return it }
+            NAME_LIKE.find(cloud)?.let { return cloud.substring(it.range.last + 1).trim().trimEnd('.').trim() }
+            return if (afterWake(offline) != null || LocalEars.startsWithWake(offline)) cloud.trim().trimEnd('.').trim() else null
+        }
         return afterWake(offline) ?: offline.trim()
     }
 
@@ -513,9 +522,10 @@ class HandsFree(
             // Answering Sarah's question: the whole thing is the answer (no wake word to strip).
             val answering = pending?.takeIf { System.currentTimeMillis() - it.second < 30_000L }
             val command = if (answering != null) text.trim().trimEnd('.') else VoiceCommand.commandFrom(heard, offline)
-            if (answering != null && command.isNotBlank() && answer(answering.first, command, at, text, if (heard != null) "cloud" else "offline")) return
+            if (answering != null && !command.isNullOrBlank() && answer(answering.first, command, at, text, if (heard != null) "cloud" else "offline")) return
             pending = null
-            if (command.isBlank()) { cue(false); _status.value = _status.value.copy(message = "Listening for \"Sarah…\""); return }
+            // Blank, or not said to her (a false wake): nothing is filed and she says nothing.
+            if (command.isNullOrBlank()) { cue(false); _status.value = _status.value.copy(message = "Listening for \"Sarah…\""); return }
             handle(command, at, text, if (heard != null) "cloud" else "offline")
         }
     }

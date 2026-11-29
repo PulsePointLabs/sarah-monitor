@@ -40,9 +40,12 @@ object EventSnapshot {
         resp.breathsPerMin?.let { o.put("breaths_per_min", r1(it)) }
         resp.motionMg?.let { o.put("motion_mg", r1(it)) }
         if (resp.timeline.isNotEmpty()) {
-            o.put("response", JSONObject().put("phase", resp.phase.name).put("approach", resp.approach).put("arousal", resp.arousal)
+            // Without a sexual activity there's no approach, plateau or near-climax count to record (they'd read as
+            // arousal in a General session).
+            o.put("response", if (resp.climaxLogic) JSONObject().put("phase", resp.phase.name).put("approach", resp.approach).put("arousal", resp.arousal)
                 .put("plateau", resp.plateau).put("recovery", resp.recovery).put("near_climax_builds", resp.nearClimaxBuilds).put("climaxes", resp.climaxes)
-                .opt("hr_delta_bpm", resp.hrDelta).opt("baseline_hr_bpm", resp.baselineHr).put("hrv_signal", resp.hrvSignal))
+                .opt("hr_delta_bpm", resp.hrDelta).opt("baseline_hr_bpm", resp.baselineHr).put("hrv_signal", resp.hrvSignal)
+                else JSONObject().put("phase", resp.phase.name).opt("hr_delta_bpm", resp.hrDelta).opt("baseline_hr_bpm", resp.baselineHr).put("hrv_signal", resp.hrvSignal))
         }
         val p = MonitorHub.pelvic.value
         if (p.pressureKpa != null && (p.trace.lastOrNull()?.timestampMs?.let { atMs - it < 5_000L } == true)) {

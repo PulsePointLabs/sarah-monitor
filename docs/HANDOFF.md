@@ -478,6 +478,24 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
 - Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
 
+## 0.40.1 (no-scroll boards; fixes from the Nov 29 General session)
+
+- The telemetry boards never scroll, phone portrait, landscape or DeX (scrolling came in with 0.35.1). Phone: rows
+  always share the screen; growing a card takes room from the tallest other cards (`FitLayout.makeRoom`), and stops
+  where any row would drop under `MIN_ROW_DP`. DeX: every saved row fits (`fitRows` = all rows); a resize grows only
+  as far as `MAX_ROWS` (`placeWithinScreen`); a move that would overflow stays put.
+- DeX arrange mode no longer shows a hole where a hidden sensor card sits: arranging saves the stretched layout, and
+  `GridLayoutEngine.settle` pushes neighbors down when that sensor comes back.
+- Without a sexual activity (General, procedure-only) the engine has no builds, plateau, approaching or easing off;
+  only Baseline / Warming. Snapshots drop approach / plateau / near-climax there.
+- Voice: nothing is filed unless it was said to Sarah (`VoiceCommand.commandFrom` returns null with no name in the
+  cloud text and none heard offline); the transcriber's word list read back and Whisper's stock silence lines are
+  discarded (`WhisperTranscriber.isJunk`); the name-only wake needs 4 hits over 450 ms and is vetoed when the full
+  recognizer clearly hears other words (`LocalEars.otherSpeech`).
+- Sarah: his word about his own body beats the records; no bringing up past sessions unasked.
+- A sensor left off logs its retrying once (`connectionLogKind`), not every 12 s.
+- Export prompt mentions pelvic pressure only when the session has some.
+
 ## 0.40.0 (Phase 5: body exploration and hybrid sessions)
 
 - Activities (`Activity` in session/SessionDetails.kt): Masturbation, Sex with a partner, Foley, Straight catheter,

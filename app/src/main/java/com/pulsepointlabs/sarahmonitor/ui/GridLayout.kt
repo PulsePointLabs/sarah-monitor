@@ -65,13 +65,34 @@ object GridLayoutEngine {
     const val SCREEN_ROWS = 16
     /** A layout taller than one screen fits it when every row keeps at least this share of its usual height. */
     const val FIT_MIN = 0.65f
+    /** The tallest a layout may get by moving or resizing: rows never drop below [FIT_MIN] of their usual height. */
+    val MAX_ROWS: Int = (SCREEN_ROWS / FIT_MIN).toInt()
 
     /**
-     * How many rows the screen shows for a layout [rows] tall: all of them when they stay readable (≥ [FIT_MIN] of
-     * the usual height; full screen on DeX used to cut the bottom cards off), else [SCREEN_ROWS] and the board
-     * scrolls. Pure; unit-tested.
+     * How many rows the screen shows for a layout [rows] tall: always all of them. The board never scrolls; a layout
+     * taller than [SCREEN_ROWS] shrinks its rows to fit. Pure; unit-tested.
      */
-    fun fitRows(rows: Int): Int = if (rows > SCREEN_ROWS && SCREEN_ROWS.toFloat() / rows >= FIT_MIN) rows else SCREEN_ROWS
+    fun fitRows(rows: Int): Int = maxOf(rows, SCREEN_ROWS)
+
+    /**
+     * [place], kept within [MAX_ROWS] so a move or resize can't squash every card to make room: a card made too
+     * tall grows only as far as fits (it stops, it doesn't snap back); a move that would overflow stays where it was.
+     * Pure; unit-tested.
+     */
+    fun placeWithinScreen(slots: List<CardSlot>, moved: CardSlot): List<CardSlot> {
+        val before = slots.filter { it.visible }.maxOfOrNull { it.bottom } ?: 0
+        fun fits(l: List<CardSlot>) = (l.filter { it.visible }.maxOfOrNull { it.bottom } ?: 0).let { it <= MAX_ROWS || it <= before }
+        val placed = place(slots, moved)
+        if (fits(placed)) return placed
+        val old = slots.firstOrNull { it.type == moved.type } ?: return slots
+        var h = moved.h - 1
+        while (h > old.h) {
+            val tryIt = place(slots, moved.copy(h = h))
+            if (fits(tryIt)) return tryIt
+            h--
+        }
+        return slots
+    }
 
     val defaultLayout: List<CardSlot> = listOf(
         CardSlot(CardType.HeartRate, 0, 0, 5, 5),
@@ -136,6 +157,22 @@ object GridLayoutEngine {
             placed += candidate
         }
         return compact(placed, keep = fixed.type)
+    }
+
+    /**
+     * Removes overlaps between visible cards (earlier in reading order wins; later ones move down), then floats
+     * everything up. A layout without overlaps comes back as [compact] would leave it. Pure; unit-tested.
+     */
+    fun settle(slots: List<CardSlot>): List<CardSlot> {
+        val placed = slots.filter { !it.visible }.toMutableList()
+        slots.filter { it.visible }.sortedWith(compareBy({ it.y }, { it.x })).forEach { card ->
+            var candidate = card
+            while (placed.any { it.visible && it.overlaps(candidate) }) {
+                candidate = candidate.copy(y = placed.filter { it.visible && it.overlaps(candidate) }.maxOf { it.bottom })
+            }
+            placed += candidate
+        }
+        return compact(placed)
     }
 
     /** Floats every visible card up as far as it can go without overlapping. [keep] stays put. */
@@ -253,16 +290,6 @@ object FitLayout {
     /** No row may be squeezed below this (title, number and a line of stats stay readable). */
     const val MIN_ROW_DP = 80f
 
-    /**
-     * How much taller every row must be so the shortest stays readable ([MIN_ROW_DP]); 1 = it all fits on screen,
-     * more = the board scrolls instead of squashing cards. Pure; unit-tested.
-     */
-    fun scrollStretch(needs: List<Float>, roomDp: Float): Float {
-        if (needs.isEmpty() || roomDp <= 0f) return 1f
-        val shortest = roomDp * needs.min() / needs.sum()
-        return if (shortest >= MIN_ROW_DP) 1f else MIN_ROW_DP / shortest
-    }
-
     /** True if the smallest row stays readable or doesn't get smaller. Pure; unit-tested. */
     fun resizeAllowed(shortestBefore: Float, shortestAfter: Float): Boolean =
         shortestAfter >= MIN_ROW_DP || shortestAfter >= shortestBefore - 0.5f
@@ -274,6 +301,29 @@ object FitLayout {
         val needs = rows.map { r -> r.maxOf { rowNeed(it.type) * heightFactor(it) } }
         val room = heightDp - gapDp * (rows.size - 1)
         return room * needs.min() / needs.sum()
+    }
+
+    /**
+     * Growing [grown] on a phone board that never scrolls: when that would leave some row shorter than [MIN_ROW_DP],
+     * the tallest other row gives up a quarter of its height at a time (never under half its usual height) until
+     * everything is readable again. Returns the cards as far as that got; the caller still checks the result.
+     * [cards] are the visible cards in board order. Pure; unit-tested.
+     */
+    fun makeRoom(cards: List<CardSlot>, grown: CardType, units: Int, heightDp: Float, gapDp: Float): List<CardSlot> {
+        var c = cards
+        repeat(48) {
+            if (shortestRowDp(c, units, heightDp, gapDp) >= MIN_ROW_DP) return c
+            val rows = slotRows(c, units)
+            val need = { s: CardSlot -> rowNeed(s.type) * heightFactor(s) }
+            val donor = rows.filter { r -> r.none { it.type == grown } && r.any { heightFactor(it) > 0.5f } }
+                .maxByOrNull { r -> r.maxOf(need) } ?: return c
+            val tallest = donor.maxOf(need)
+            val shrink = donor.filter { need(it) >= tallest - 0.01f && heightFactor(it) > 0.5f }.map { it.type }.toSet()
+            c = c.map { s ->
+                if (s.type in shrink) s.copy(fitHeight = (maxOf(0.5f, heightFactor(s) - 0.25f) * 100).toInt()) else s
+            }
+        }
+        return c
     }
 
     fun bestUnitsFor(cards: List<CardSlot>, widthDp: Float, heightDp: Float): Int =

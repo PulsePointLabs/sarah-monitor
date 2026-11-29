@@ -1,7 +1,6 @@
 package com.pulsepointlabs.sarahmonitor.ui
 
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.foundation.systemGestureExclusion
@@ -46,6 +45,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -97,8 +97,17 @@ fun Dashboard(
     // A sensor that isn't in use has no card (it comes back the moment it connects). Saved places are kept.
     val inUse by com.pulsepointlabs.sarahmonitor.core.MonitorHub.sensorsInUse.collectAsState()
     val hidden = CardType.entries.filter { t -> t.sensor != null && t.sensor !in inUse }.toSet()
-    val shown = if (hidden.isEmpty()) slots else GridLayoutEngine.compact(slots.map { if (it.type in hidden) it.copy(visible = false) else it })
+    // settle: a sensor card coming back where neighbors had stretched over its space pushes them down (no overlaps).
+    val shown = GridLayoutEngine.settle(if (hidden.isEmpty()) slots else slots.map { if (it.type in hidden) it.copy(visible = false) else it })
     val keep: (List<CardSlot>) -> Unit = { new -> onChange(if (hidden.isEmpty()) new else new.map { n -> if (n.type in hidden) slots.firstOrNull { it.type == n.type } ?: n else n }) }
+    // Arranging with a sensor card hidden: what you see is what you arrange. The stretched layout (no hole where the
+    // hidden card sits) becomes the real one, so arrange mode never shows an empty patch.
+    LaunchedEffect(arranging, compact) {
+        if (arranging && !compact && hidden.isNotEmpty()) {
+            val filled = GridLayoutEngine.fillGaps(shown)
+            if (filled != shown) keep(filled)
+        }
+    }
     BoxWithConstraints(modifier) {
         if (compact) {
             FitDashboard(shown, maxWidth.value, maxHeight.value, keep)
@@ -106,8 +115,8 @@ fun Dashboard(
             Column(Modifier.fillMaxSize()) {
                 if (arranging) ArrangeBanner { onArrangingChange(false) }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    // While arranging, the real places; otherwise neighbors stretch over a hidden sensor card's hole.
-                    GridDashboard(if (arranging || hidden.isEmpty()) shown else GridLayoutEngine.fillGaps(shown), arranging, onArrangingChange, keep, maxWidth, maxHeight)
+                    // Neighbors stretch over a hidden sensor card's hole (while arranging, that stretch is saved above).
+                    GridDashboard(if (hidden.isEmpty()) shown else GridLayoutEngine.fillGaps(shown), arranging, onArrangingChange, keep, maxWidth, maxHeight)
                 }
             }
         }
@@ -203,10 +212,22 @@ private fun FitDashboard(slots: List<CardSlot>, widthDp: Float, heightDp: Float,
         order[from] = before; order[to] = type
         working = current.map { s -> order.indexOf(s.type).takeIf { it >= 0 }?.let { s.copy(x = 0, y = it) } ?: s.copy(y = order.size + s.y) }
     }
-    /** Applies a resize. Nothing gets squashed: if rows would get too short, the board scrolls instead. */
+    /**
+     * Applies a resize. The board never scrolls, so when a card grows the tallest other cards give up room
+     * ([FitLayout.makeRoom]); if even that would squeeze a row below a readable height ([FitLayout.MIN_ROW_DP]) the
+     * card stops growing. A change that doesn't make things worse always works.
+     */
     fun tryResize(type: CardType, change: (CardSlot) -> CardSlot) {
         val candidate = current.map { if (it.type == type) change(it) else it }
-        if (candidate != current) working = candidate
+        if (candidate == current) return
+        val boardDp = with(density) { boardHeightPx.toDp().value }
+        if (boardDp <= 0f) { working = candidate; return }
+        val gap = GAP_DP.toFloat()
+        fun shown(c: List<CardSlot>) = c.filter { it.visible }.sortedWith(compareBy({ it.y }, { it.x }))
+        val before = FitLayout.shortestRowDp(shown(current), unitsNow, boardDp, gap)
+        val roomy = FitLayout.makeRoom(shown(candidate), type, unitsNow, boardDp, gap).associateBy { it.type }
+        val made = candidate.map { roomy[it.type] ?: it }
+        if (FitLayout.resizeAllowed(before, FitLayout.shortestRowDp(shown(made), unitsNow, boardDp, gap))) working = made
     }
     fun save() { onChangeNow(current) }
     fun cardAt(p: Offset): CardType? = bounds.entries.firstOrNull { it.value.contains(p) }?.key
@@ -317,40 +338,28 @@ private fun FitDashboard(slots: List<CardSlot>, widthDp: Float, heightDp: Float,
             }
             // Cards glide to their new size and place (lookahead animation) instead of jumping when the board reflows.
             Box(Modifier.fillMaxWidth().weight(1f)) { run {
-                // Rows share the screen by what their cards need. If that would make any row shorter than readable
-                // (lots of cards, or one made big), every row keeps its proportion at a readable size and the board
-                // scrolls instead of squashing cards.
+                // Rows share the screen by what their cards need. The whole board is always on screen: it never
+                // scrolls, in portrait or landscape (resizes that would squash a row are refused instead).
                 val needs = rows.map { r -> r.maxOf { FitLayout.rowNeed(it.type) * FitLayout.heightFactor(it) } }
-                val boardDp = with(density) { boardHeightPx.toDp().value }
-                val room = boardDp - GAP_DP * (rows.size - 1).coerceAtLeast(0)
-                val stretch = FitLayout.scrollStretch(needs, room)
                 var content by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
                 Column(
                     Modifier.fillMaxSize().onSizeChanged { boardHeightPx = it.height }
-                        .then(if (stretch > 1f) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                        // Inside the scroll: card positions measured from here don't change when the board scrolls.
                         .onPlaced { content = it },
                     verticalArrangement = Arrangement.spacedBy(GAP_DP.dp)
                 ) {
                     rows.forEachIndexed { i, row ->
                         val need = needs[i]
-                        val rowModifier = if (stretch > 1f) Modifier.fillMaxWidth().height((room * need / needs.sum() * stretch).dp)
-                            else Modifier.fillMaxWidth().weight(need)
+                        val rowModifier = Modifier.fillMaxWidth().weight(need)
                         Row(rowModifier, horizontalArrangement = Arrangement.spacedBy(GAP_DP.dp)) {
                             row.forEach { slot ->
                                 key(slot.type) {
                                     val type = slot.type
                                     val isMoving = moving == type
-                                    // A selected card scrolls fully into view, so both corner handles can be reached
-                                    // (in landscape a tall card's handles could sit below the screen).
-                                    val inView = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
-                                    LaunchedEffect(selected == type) { if (selected == type) runCatching { inView.bringIntoView() } }
                                     Box(
                                         Modifier
                                             .weight(FitLayout.span(slot, units).toFloat())
                                             .fillMaxHeight()
                                             // Measured before the glide: where the card is going, not mid-animation.
-                                            .bringIntoViewRequester(inView)
                                             .onGloballyPositioned { bounds[type] = it.boundsInRoot() }
                                             .glide(type) { content }
                                     ) {
@@ -496,9 +505,8 @@ private fun GridDashboard(
     val density = LocalDensity.current
     val gapPx = with(density) { GAP_DP.dp.toPx() }
     val colPx = (with(density) { width.toPx() } + gapPx) / GridLayoutEngine.COLUMNS
-    // One screen holds SCREEN_ROWS rows. A layout a little taller than that fits the screen (rows at least
-    // FIT_MIN of their usual height: full screen on DeX cut the bottom cards off); a much taller one scrolls instead
-    // of squashing every card until its readings disappear. Sized from the saved layout, so a drag doesn't resize it.
+    // One screen holds SCREEN_ROWS rows; a taller layout shrinks its rows to fit. The board never scrolls. Sized from
+    // the saved layout, so a drag doesn't resize the rows under your finger.
     val savedRows = slots.filter { it.visible }.maxOfOrNull { it.bottom } ?: 0
     val fitRows = GridLayoutEngine.fitRows(savedRows)
     val rowPx = (with(density) { height.toPx() } + gapPx) / fitRows
@@ -525,15 +533,18 @@ private fun GridDashboard(
         GridLayoutEngine.clampSlot(slot.copy(x = slot.x + (d.dx / colPx).roundToInt(), y = slot.y + (d.dy / rowPx).roundToInt()))
     }
 
+    /** The layout if the card were dropped now, or the layout as it is when that would squash the board. */
+    fun dropped(from: List<CardSlot>, d: DragState): List<CardSlot> =
+        GridLayoutEngine.placeWithinScreen(from, target(from.first { it.type == d.type }, d))
+
     fun commit() {
         val d = drag ?: return
-        val s = currentSlots.first { it.type == d.type }
-        onChange(GridLayoutEngine.place(currentSlots, target(s, d)))
+        onChange(dropped(currentSlots, d))
         drag = null
     }
 
     // Live preview: everything laid out as if the card were dropped now. Others animate into these spots.
-    val preview = drag?.let { d -> GridLayoutEngine.place(slots, target(slots.first { it.type == d.type }, d)) } ?: slots
+    val preview = drag?.let { d -> dropped(slots, d) } ?: slots
     val bottomRows = maxOf(
         preview.filter { it.visible }.maxOfOrNull { it.bottom } ?: 0,
         slots.filter { it.visible }.maxOfOrNull { it.bottom } ?: 0,
@@ -546,7 +557,7 @@ private fun GridDashboard(
         colNow * s.x, rowNow * s.y, colNow * (s.x + s.w) - gapPx, rowNow * (s.y + s.h) - gapPx
     )
 
-    Box(Modifier.fillMaxSize().then(if (bottomRows > fitRows) Modifier.verticalScroll(rememberScrollState()) else Modifier)) {
+    Box(Modifier.fillMaxSize().clipToBounds()) {
         Box(
             Modifier
                 .fillMaxWidth()

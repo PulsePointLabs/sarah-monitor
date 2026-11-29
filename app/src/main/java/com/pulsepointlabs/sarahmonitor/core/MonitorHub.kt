@@ -522,12 +522,15 @@ object MonitorHub {
             }
         }
         // Every connection change goes into the recording, so the review knows when a sensor dropped and came back.
+        // Retrying (scanning / connecting / reconnecting, round and round while a sensor is off) is one entry, not
+        // one every few seconds: a CIVET left off used to put 350 lines in a 35-minute session.
         listOf("h10" to h10.state, "civet" to civet.state, "omron" to omron.state).forEach { (device, state) ->
             scope.launch {
-                var last: ConnectionState? = null
+                var last: String? = null
                 state.collect { st ->
-                    if (st != last) recorder.onSensorEvent(System.currentTimeMillis(), device, "connection", st.name)
-                    last = st
+                    val kind = connectionLogKind(st)
+                    if (kind != last) recorder.onSensorEvent(System.currentTimeMillis(), device, "connection", st.name)
+                    last = kind
                 }
             }
         }
@@ -941,4 +944,12 @@ object MonitorHub {
         _heart.value = HeartSnapshot()
         _trends.value = emptyList()
     }
+}
+
+/** For the session's sensor log: retrying states count as one ("trying"), so a sensor left off logs once. Pure. */
+internal fun connectionLogKind(st: com.pulsepointlabs.sarahmonitor.ble.ConnectionState): String = when (st) {
+    com.pulsepointlabs.sarahmonitor.ble.ConnectionState.Scanning,
+    com.pulsepointlabs.sarahmonitor.ble.ConnectionState.Connecting,
+    com.pulsepointlabs.sarahmonitor.ble.ConnectionState.Reconnecting -> "trying"
+    else -> st.name
 }
