@@ -65,6 +65,19 @@ class GeneralSessionFixesTest {
         assertFalse(LocalEars.otherSpeech("huh"))
     }
 
+    @Test fun bothRecognisersMustHearTheName() {
+        // Name-only recogniser listening but it didn't hear the name: the full one alone can't wake her.
+        assertFalse(LocalEars.wakeAgreed("sarah", grammarVouches = false, grammarSaidName = false))
+        assertFalse(LocalEars.wakeAgreed("sara come here", grammarVouches = false, grammarSaidName = false))
+        // Both heard it (soundalikes from the full one are fine then).
+        assertTrue(LocalEars.wakeAgreed("sarai urge is a seven", grammarVouches = true, grammarSaidName = true))
+        // The full one hears other words first (calling the dogs): never, whatever the name-only one thinks.
+        assertFalse(LocalEars.wakeAgreed("come here buddy", grammarVouches = true, grammarSaidName = true))
+        // Name-only one deaf (she's talking): the full one decides, but only on "sarah" / "sara".
+        assertTrue(LocalEars.wakeAgreed("sarah stop", grammarVouches = true, grammarSaidName = false))
+        assertFalse(LocalEars.wakeAgreed("zara stop", grammarVouches = true, grammarSaidName = false))
+    }
+
     @Test fun aSensorLeftOffLogsOnceNotEveryRetry() {
         val cycle = listOf(ConnectionState.Connecting, ConnectionState.Reconnecting, ConnectionState.Connecting, ConnectionState.Reconnecting, ConnectionState.Scanning)
         assertEquals(1, cycle.map { connectionLogKind(it) }.distinct().size)

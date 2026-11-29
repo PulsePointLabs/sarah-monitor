@@ -499,9 +499,13 @@ class HandsFree(
         com.pulsepointlabs.sarahmonitor.audio.MediaHold.release(HOLD)
     }
 
-    /** A phrase that began with "Sarah": transcribe just this clip, sort it, log it, then let media resume. */
+    /**
+     * A phrase that began with "Sarah": media resumes right away (she's done listening), then this clip is
+     * transcribed, sorted and logged. Her spoken reply pauses or ducks media again only while she says it.
+     */
     private fun phrase(pcm: ShortArray, at: Long, offline: String) {
         _status.value = _status.value.copy(message = "Writing it down…")
+        letGo()
         handling = true
         scope.launch {
             try { transcribeAndHandle(pcm, at, offline) } finally { handling = false; letGo() }

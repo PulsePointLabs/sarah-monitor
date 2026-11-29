@@ -176,17 +176,23 @@ class SarahVoice(context: Context) {
         }
     }
 
+    /** This line paused media (through [MediaHold]) rather than ducking it. */
+    private var pausedMedia = false
+
     private fun requestFocus() {
         val pause = AudioSettings.voiceOverOthers.value == VoiceOverOthers.Pause
+        // Pausing goes through MediaHold, the same path hands-free uses: it hands playback back when she's done and
+        // presses play if a player didn't resume by itself (a stress alert used to leave the movie paused).
+        if (pause) { pausedMedia = true; MediaHold.acquire(HOLD); return }
+        pausedMedia = false
         if (Build.VERSION.SDK_INT >= 26) {
-            focus = if (pause) pauseFocus else duckFocus
+            focus = duckFocus
             focus?.let(audioManager::requestAudioFocus)
-        } else @Suppress("DEPRECATION") audioManager.requestAudioFocus(
-            null, AudioManager.STREAM_MUSIC, if (pause) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-        )
+        } else @Suppress("DEPRECATION") audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
     }
 
     private fun abandonFocus() {
+        if (pausedMedia) { pausedMedia = false; MediaHold.release(HOLD); return }
         if (Build.VERSION.SDK_INT >= 26) focus?.let(audioManager::abandonAudioFocusRequest)
         else @Suppress("DEPRECATION") audioManager.abandonAudioFocus(null)
     }
@@ -203,5 +209,7 @@ class SarahVoice(context: Context) {
         const val VOICE = "nova"
         const val SPEED = 0.96
         private const val MAX_CACHED = 300
+        /** Her MediaHold name while she's speaking with media paused. */
+        private const val HOLD = "sarah-voice"
     }
 }

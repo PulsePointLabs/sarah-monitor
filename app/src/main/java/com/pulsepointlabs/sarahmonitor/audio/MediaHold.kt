@@ -5,6 +5,9 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
 
 /**
  * Pauses whatever is playing (music, a video) while you talk to Sarah, and lets it carry on afterwards.
@@ -18,6 +21,25 @@ object MediaHold {
     private var request: AudioFocusRequest? = null
     private val holders = HashSet<String>()
     private val listener = AudioManager.OnAudioFocusChangeListener { }
+    private val main = Handler(Looper.getMainLooper())
+    /** Media was playing when the first hold started (so it should be playing again when the last one ends). */
+    private var wasPlaying = false
+    private var resumeCheck: Runnable? = null
+
+    /**
+     * Another app's music or video is playing right now. Sarah Monitor's own sounds don't count: heartbeat beeps are
+     * media "sonification" and her voice is navigation speech.
+     */
+    private fun mediaPlaying(am: AudioManager): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return am.isMusicActive
+        return runCatching {
+            am.activePlaybackConfigurations.any { c ->
+                val a = c.audioAttributes
+                (a.usage == AudioAttributes.USAGE_MEDIA || a.usage == AudioAttributes.USAGE_GAME) &&
+                    a.contentType != AudioAttributes.CONTENT_TYPE_SONIFICATION
+            }
+        }.getOrDefault(am.isMusicActive)
+    }
 
     fun init(c: Context) {
         if (manager == null) manager = c.applicationContext.getSystemService(AudioManager::class.java)
@@ -33,6 +55,11 @@ object MediaHold {
         if (!holders.add(who) || !first) return
         // Pausing music is fine; taking focus from a call or a voice chat is not.
         if (OtherAudio.busy.value != null) return
+        // A hold right after another one ended (her reply just after listening): media may still be on its way
+        // back, so it still counts as playing.
+        val resuming = resumeCheck != null
+        resumeCheck?.let(main::removeCallbacks); resumeCheck = null
+        wasPlaying = resuming || mediaPlaying(am)
         if (Build.VERSION.SDK_INT >= 26) {
             val r = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -51,5 +78,26 @@ object MediaHold {
         if (Build.VERSION.SDK_INT >= 26) request?.let(am::abandonAudioFocusRequest)
         else @Suppress("DEPRECATION") am.abandonAudioFocus(listener)
         request = null
+        // Safety net: most players resume by themselves when focus comes back, but some (browser video, a few
+        // apps) stay paused. If something was playing before and nothing is playing a moment later, press play.
+        if (wasPlaying) {
+            wasPlaying = false
+            val check = Runnable {
+                synchronized(this) {
+                    resumeCheck = null
+                    if (holders.isEmpty() && OtherAudio.busy.value == null && !mediaPlaying(am)) {
+                        runCatching {
+                            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+                            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
+                        }
+                    }
+                }
+            }
+            resumeCheck = check
+            main.postDelayed(check, RESUME_CHECK_MS)
+        }
     }
+
+    /** How long players get to resume by themselves before the safety net presses play. */
+    private const val RESUME_CHECK_MS = 1_200L
 }

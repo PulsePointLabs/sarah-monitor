@@ -21,7 +21,10 @@ class VoiceSessionTest {
         assertEquals(LocalEars.END_QUIET_MS, LocalEars.quietNeededMs("sarah i'm feeling a lot of pressure building"))
         assertEquals(LocalEars.FINISHED_QUIET_MS, LocalEars.quietNeededMs("sarah i'm feeling a lot of pressure now"))
         assertEquals(LocalEars.FINISHED_QUIET_MS, LocalEars.quietNeededMs("sarah urge is about a seven"))
-        assertTrue(LocalEars.END_QUIET_MS >= 2_000)   // the old 1.2 s cut him off mid-thought
+        // 0.40.2: a finished thought ends about a second after he stops; trailing off on "and" still gets room.
+        assertTrue(LocalEars.FINISHED_QUIET_MS <= 1_000)
+        assertTrue(LocalEars.END_QUIET_MS <= 1_500)
+        assertTrue(LocalEars.UNFINISHED_QUIET_MS >= 3_000)
     }
 
     @Test fun aLongNoteEndsOnSilenceNotTheClock() {
@@ -30,10 +33,12 @@ class VoiceSessionTest {
         assertEquals(LocalEars.END_QUIET_MS, LocalEars.quietNeededMs(long))   // long, but ends finished ("…now")
         // Two minutes in, still talking: not over.
         assertFalse(LocalEars.phraseOver(quietMs = 400, wordlessMs = 400, heard = long, lengthMs = 120_000))
-        // Paused 2 s mid-note: not over yet.
-        assertFalse(LocalEars.phraseOver(quietMs = 2_000, wordlessMs = 2_000, heard = long, lengthMs = 60_000))
-        // Done: quiet past the long-note window.
-        assertTrue(LocalEars.phraseOver(quietMs = 2_600, wordlessMs = 2_600, heard = long, lengthMs = 60_000))
+        // A short breath mid-note: not over yet.
+        assertFalse(LocalEars.phraseOver(quietMs = 1_000, wordlessMs = 1_000, heard = long, lengthMs = 60_000))
+        // Done: a second and a half of quiet after a finished-sounding thought.
+        assertTrue(LocalEars.phraseOver(quietMs = 1_600, wordlessMs = 1_600, heard = long, lengthMs = 60_000))
+        // Trailing off mid-sentence ("…and") still gets room to carry on.
+        assertFalse(LocalEars.phraseOver(quietMs = 2_500, wordlessMs = 2_500, heard = "$long and", lengthMs = 60_000))
         // A fan keeps the mic "busy" but no new words for a long while: over.
         assertTrue(LocalEars.phraseOver(quietMs = 0, wordlessMs = 10_000, heard = long, lengthMs = 60_000))
         assertTrue(LocalEars.MAX_PHRASE_MS >= 300_000)

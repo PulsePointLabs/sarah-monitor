@@ -131,27 +131,29 @@ class LocalEars(
         const val RATE = 16_000
         private const val CHUNK = RATE / 10           // 100 ms
         private const val LEAD_IN = RATE * 3 / 10     // keep 0.3 s before the phrase
-        /** A finished-sounding thought ends after this much quiet. */
-        const val END_QUIET_MS = 2_500
+        /** An ordinary thought ends after this much quiet. */
+        const val END_QUIET_MS = 1_500
         /** A longer note (you're thinking as you go) gets a little more room to pause. */
-        const val LONG_NOTE_QUIET_MS = 3_500
+        const val LONG_NOTE_QUIET_MS = 2_000
         /** Sound with no new words for this long past the usual quiet (a fan, the TV hum) also ends a note. */
-        const val WORDLESS_EXTRA_MS = 6_000
+        const val WORDLESS_EXTRA_MS = 4_000
         /** …and one that trails off mid-sentence gets this long to carry on. */
-        const val UNFINISHED_QUIET_MS = 5_500
+        const val UNFINISHED_QUIET_MS = 3_500
         /** After "Sarah" on its own: how long she waits for you to start. */
-        const val WAIT_FOR_START_MS = 8_000
+        const val WAIT_FOR_START_MS = 6_000
         /** Only a safety net for a stuck mic; a note normally ends on silence, never on the clock. */
         const val MAX_PHRASE_MS = 300_000
         private val WAKE = Regex("^(?:(?:ok|okay|hey|hi|so|um|uh)\\s+)?(sarah|sara|sarra|sera|serra|zara|zarah|sahra|sarai|sorah|serah)\\b", RegexOption.IGNORE_CASE)
         /** A tiny vocabulary for the second, wake-only recogniser: it listens for nothing but her name. */
         const val WAKE_GRAMMAR = "[\"sarah\", \"hey sarah\", \"okay sarah\", \"[unk]\"]"
         /** A thought that clearly ended ("…about a quart now.", "…a seven.", "that's it") needs less quiet. */
-        const val FINISHED_QUIET_MS = 1_800
+        const val FINISHED_QUIET_MS = 1_000
         /** The name-only recogniser stays deaf this long after Sarah stops talking (her voice tails off the speaker). */
         const val NAME_ONLY_TAIL_MS = 1_500L
-        /** The name-only recogniser must hear "Sarah" this many chunks (100 ms each) in a row. */
-        const val NAME_HITS_NEEDED = 4
+        /** The name-only recogniser must hear "Sarah" this many chunks (100 ms each) in a row to count as agreeing. */
+        const val NAME_HITS_NEEDED = 2
+        /** How long the name-only recogniser's "heard the name" waits for the full one to agree. */
+        const val NAME_AGREE_MS = 2_500L
         /** …within at least this much continuous speech (a cough is shorter). */
         const val MIN_NAME_SPEECH_MS = 450L
         private val FINISHED = setOf("now", "okay", "ok", "thanks", "it", "all", "done", "good", "great", "fine", "out", "ten", "please")
@@ -211,6 +213,18 @@ class LocalEars(
             return ShortArray(pcm.size) { (pcm[it] * gain).toInt().coerceIn(-32768, 32767).toShort() }
         }
         /**
+         * Whether the full recogniser's [heard] wakes her: it starts with her name, and the name-only recogniser heard
+         * it too ([grammarSaidName]). When the name-only one can't vouch ([grammarVouches] true without it hearing
+         * the name: she's talking, or it's missing), only "sarah" or "sara" counts. Pure; unit-tested.
+         */
+        fun wakeAgreed(heard: String, grammarVouches: Boolean, grammarSaidName: Boolean): Boolean {
+            if (!startsWithWake(heard)) return false
+            if (grammarSaidName) return true
+            return grammarVouches && STRICT_WAKE.containsMatchIn(heard.trim())
+        }
+        private val STRICT_WAKE = Regex("^(?:(?:ok|okay|hey|hi)\\s+)?sarah?\\b", RegexOption.IGNORE_CASE)
+
+        /**
          * The full recogniser is clearly hearing someone say something else: two or more words that don't start with
          * her name. Pure; unit-tested.
          */
@@ -267,6 +281,9 @@ class LocalEars(
         var wakeHeld = 0L
         var nameBlocked = false
         var nameHits = 0
+        // Both recognisers have to hear her name in the same utterance before she wakes: the name-only one forces
+        // anything name-shaped into "sarah" (calling the dogs did it), and the full one alone can mishear too.
+        var grammarNameAt = 0L
         var wordsSeen = 0
         var onsetSample = 0L
         var utteranceStart: Long? = null      // onset of the speech the recogniser is currently hearing
@@ -319,38 +336,45 @@ class LocalEars(
                 // Between notes, the name-only recogniser listens too: it catches a "Sarah" the full one misheard.
                 val nameOk = nameOnlyAllowed()
                 if (!nameOk) { if (!nameBlocked) wakeOnly?.reset(); nameBlocked = true; wakeHeld = System.currentTimeMillis() } else nameBlocked = false
-                if (capturing == null && wakeOnly != null && nameOk && System.currentTimeMillis() - wakeHeld > NAME_ONLY_TAIL_MS) {
+                // Its "yes, the name" only counts briefly (a stale one mustn't pair with a later sound).
+                var grammarSaidName = System.currentTimeMillis() - grammarNameAt < NAME_AGREE_MS
+                val grammarListening = capturing == null && wakeOnly != null && nameOk && System.currentTimeMillis() - wakeHeld > NAME_ONLY_TAIL_MS
+                if (grammarListening && wakeOnly != null) {
                     val wFinal = wakeOnly.acceptWaveForm(bytes, n * 2)
                     val heardName = if (wFinal) JSONObject(wakeOnly.result).optString("text") else JSONObject(wakeOnly.partialResult).optString("partial")
                     // A cough or a bump can flash "sarah" for one instant. Wake only when the name holds across
-                    // NAME_HITS_NEEDED chunks in a row (~0.3 s) and there's been real speech that long.
+                    // NAME_HITS_NEEDED chunks in a row and there's been real speech that long.
                     nameHits = if (grammarWake(heardName)) nameHits + 1 else 0
                     val spokenMs = (ring.written - onsetSample) * 1000 / RATE
                     // (A bare "Sarah" followed by a pause arrives as a final result: that counts too, if it was long enough.)
                     val confirmed = (nameHits >= NAME_HITS_NEEDED && quietMs == 0) || (wFinal && nameHits >= NAME_HITS_NEEDED - 1)
-                    // Cross-check with the full recogniser: if it clearly hears other words (the TV, talking to
-                    // the dogs), the name-only one was forcing noise into "sarah".
+                    if (confirmed && spokenMs >= MIN_NAME_SPEECH_MS) { grammarNameAt = System.currentTimeMillis(); grammarSaidName = true }
+                    // Wake only when the full recogniser hears her name at the start too (if it hears other words,
+                    // like the TV or calling the dogs, the name-only one was forcing noise into "sarah").
                     val fullHears = JSONObject(recognizer.partialResult).optString("partial")
-                    if (confirmed && spokenMs >= MIN_NAME_SPEECH_MS && !otherSpeech(fullHears)) {
+                    if (grammarSaidName && startsWithWake(fullHears) && !otherSpeech(fullHears)) {
                         if (utteranceStart == null) utteranceStart = onsetSample
                         begin(utteranceStart ?: onsetSample, "")
-                        wakeOnly.reset(); nameHits = 0
+                        wakeOnly.reset(); nameHits = 0; grammarNameAt = 0L; grammarSaidName = false
                     } else if (wFinal) { wakeOnly.reset(); nameHits = 0 }
                 }
+                // The name-only recogniser can't vouch while it's deaf (Sarah talking) or missing: then the full
+                // one decides alone, and only on her name spelled right.
+                val grammarVouches = !grammarListening || grammarSaidName
                 val final = recognizer.acceptWaveForm(bytes, n * 2)
                 if (final) {
                     val text = JSONObject(recognizer.result).optString("text")
                     if (capturing != null) { captureText.append(' ').append(text); partialNow = "" }
-                    else if (startsWithWake(text)) begin(utteranceStart ?: onsetSample, text)
-                    utteranceStart = null
+                    else if (wakeAgreed(text, grammarVouches, grammarSaidName)) begin(utteranceStart ?: onsetSample, text)
+                    utteranceStart = null; grammarNameAt = 0L
                 } else {
                     val partial = JSONObject(recognizer.partialResult).optString("partial")
                     if (capturing != null) partialNow = partial
                     else {
                         if (partial.isNotBlank() && utteranceStart == null) utteranceStart = onsetSample
-                        // Heard "Sarah": react now, not when the sentence is over. A second "Sarah" inside the same
-                        // note is just part of it (never a second listen).
-                        if (startsWithWake(partial)) begin(utteranceStart ?: onsetSample, "")
+                        // Heard "Sarah" (both recognisers agree): react now, not when the sentence is over. A second
+                        // "Sarah" inside the same note is just part of it (never a second listen).
+                        if (wakeAgreed(partial, grammarVouches, grammarSaidName)) { begin(utteranceStart ?: onsetSample, ""); grammarNameAt = 0L }
                     }
                 }
 

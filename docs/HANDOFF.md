@@ -478,6 +478,20 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
 - Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
 
+## 0.40.2 (wake word, end of thought, media resume)
+
+- Wake: both recognisers must hear her name in the same utterance (`LocalEars.wakeAgreed`): the name-only grammar
+  recogniser (2 chunks, kept for `NAME_AGREE_MS`) and the full one (name first). While the name-only one is deaf (she's
+  talking, 1.5 s tail) the full one decides alone, on "sarah"/"sara" only. Calling the dogs woke her before.
+- End of thought: finished 1.0 s, ordinary 1.5 s, long note 2.0 s, trailing off on "and/because/the…" 3.5 s, after a
+  bare "Sarah" 6 s, no new words 4 s past that.
+- Media resumes the moment she stops listening (`HandsFree.phrase` lets go first); her spoken reply pauses or ducks
+  only while she says it.
+- Her voice in Pause mode goes through `MediaHold` (was its own navigation-speech focus; a stress alert left media
+  paused). `MediaHold` remembers whether another app was playing and, 1.2 s after the last hold ends, presses play if
+  nothing came back (own beeps and voice don't count as playing).
+- Not tested with a real player or the real phone: the emulator has no media app.
+
 ## 0.40.1 (no-scroll boards; fixes from the Nov 29 General session)
 
 - The telemetry boards never scroll, phone portrait, landscape or DeX (scrolling came in with 0.35.1). Phone: rows
