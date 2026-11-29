@@ -71,10 +71,10 @@ class SessionAnalysisTest {
 
     @Test
     fun csvHasOneRowPerSecondWithEvents() {
-        val m = MarkerEntity("m1", "s1", start + 5_000L, "edge,symptom", "Symptom + Edge", "felt warm, then tense")
+        val m = MarkerEntity("m1", "s1", start + 5_000L, "near,symptom", "Symptom + Near climax", "felt warm, then tense")
         val csv = SessionExport.csv(data(listOf(m))).lines().filter { it.isNotBlank() }
         assertEquals(601, csv.size) // header + 600 seconds
-        assertTrue(csv[6].contains("Symptom + Edge"))
+        assertTrue(csv[6].contains("Symptom + Near climax"))
         assertTrue(csv[6].contains("\"felt warm, then tense\""))
     }
 
@@ -86,9 +86,11 @@ class SessionAnalysisTest {
 
     @Test
     fun markerTypesKeepOrderAndDefault() {
-        assertEquals("event,edge", MarkerTypes.join(setOf("edge", "event")))
+        assertEquals("event,near", MarkerTypes.join(setOf("near", "event")))
         assertEquals("event", MarkerTypes.join(emptySet()))
-        assertEquals("Event + Edge", MarkerTypes.label(setOf("edge", "event")))
+        assertEquals("Event + Near climax", MarkerTypes.label(setOf("near", "event")))
+        // Old "edge" marks read as near climax.
+        assertEquals(setOf("near", "symptom"), MarkerTypes.split("edge,symptom"))
     }
 
     @Test

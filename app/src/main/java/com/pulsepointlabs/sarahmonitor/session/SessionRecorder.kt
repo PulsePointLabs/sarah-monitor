@@ -337,8 +337,8 @@ object MarkerTypes {
         Type("stimulation", "Stimulation", Group.Sexual, "sexual stimulation started, changed or stopped"),
         Type("arousal", "Arousal", Group.Sexual, "sexual arousal rising or falling"),
         Type("plateau", "Plateau", Group.Sexual, "high, steady sexual arousal"),
-        Type("edge", "Edge", Group.Sexual, "brought close to orgasm and backed off"),
-        Type("near", "Near climax", Group.Sexual, "close to orgasm"),
+        // (No "edge" type: he doesn't edge. Old "edge" marks read as near climax; see [split].)
+        Type("near", "Near climax", Group.Sexual, "close to orgasm: a near-climax build peaking or easing off on its own (never call it edging)"),
         Type("orgasm", "Orgasm", Group.Sexual, "orgasm"),
         Type("ejaculation", "Ejaculation", Group.Sexual, "ejaculation"),
         Type("resolution", "Resolution", Group.Sexual, "coming down after orgasm"),
@@ -377,6 +377,7 @@ object MarkerTypes {
     fun offered(groups: List<Group>): List<Type> = all.filter { it.group in groups || it.group == Group.Sensor || it.id in EVERYWHERE }
 
     fun join(types: Set<String>): String = all.map { it.id }.filter { it in types }.ifEmpty { listOf("event") }.joinToString(",")
-    fun split(types: String): Set<String> = types.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    /** Saved types → a set. Old "edge" marks read as "near" (near-climax build). */
+    fun split(types: String): Set<String> = types.split(',').map { it.trim() }.filter { it.isNotEmpty() }.map { if (it == "edge") "near" else it }.toSet()
     fun label(types: Set<String>): String = all.filter { it.id in types }.joinToString(" + ") { it.label }.ifEmpty { "Event" }
 }

@@ -255,6 +255,17 @@ object MonitorHub {
         scope.launch {
             recorder.active.collect { s -> if (s != null && _sessionDetails.value.empty) _sessionDetails.value = com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(s.details) }
         }
+        // One time: marks saved as "Edge" become near climax (type and label); he doesn't edge.
+        scope.launch(Dispatchers.IO) {
+            val prefs = app.getSharedPreferences("sarahmonitor_migrations", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("edge_to_near", false)) runCatching {
+                recorder.dao.edgeMarkers().forEach { m ->
+                    val types = MarkerTypes.split(m.types)
+                    recorder.dao.upsertMarker(m.copy(types = MarkerTypes.join(types), label = MarkerTypes.label(types)))
+                }
+                prefs.edit().putBoolean("edge_to_near", true).apply()
+            }
+        }
         if (ResponseSettings.resetPoisonedProfileOnce()) scope.launch {
             delay(4_000L)
             _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice(
@@ -638,7 +649,7 @@ object MonitorHub {
                         com.pulsepointlabs.sarahmonitor.session.MarkerTypes.all.any { it.id in e.types && it.group in setOf(com.pulsepointlabs.sarahmonitor.session.MarkerTypes.Group.Sexual, com.pulsepointlabs.sarahmonitor.session.MarkerTypes.Group.Procedure) }
                 }
                 // Phase alone isn't enough (stress raises HR too), so only the climax-specific phases count.
-                val nearClimax = resp.phase in setOf(com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Approaching, com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Climax, com.pulsepointlabs.sarahmonitor.response.ResponsePhase.BackingOff)
+                val nearClimax = resp.phase in setOf(com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Approaching, com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Climax, com.pulsepointlabs.sarahmonitor.response.ResponsePhase.EasingOff)
                 if (sexualEvent || nearClimax) "Paused during sexual activity" else null
             }
             else -> "Quiet in ${category.label.lowercase()} sessions"

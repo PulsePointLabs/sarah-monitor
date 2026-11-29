@@ -8,8 +8,7 @@ import kotlin.math.roundToInt
 
 enum class EpisodeKind(val label: String) {
     Climax("Climax"),
-    NearClimax("Near climax"),
-    Edge("Edge"),
+    NearClimax("Near-climax build"),
     Close("Close approach"),
     Build("Arousal build")
 }
@@ -59,7 +58,9 @@ data class ResponseEpisode(
     /** "good", "limited" or "low": how much of the episode's data was there and usable. Not a probability. */
     val confidence: String = "good",
     /** What Howl was delivering at the peak ("A 34 · B 30 · Milkmaster 3000 · playing"), if it was connected. */
-    val stimAtPeak: String? = null
+    val stimAtPeak: String? = null,
+    /** Near-climax builds are numbered in order through the session (Build 1, 2, 3… then the climax). */
+    val buildNumber: Int? = null
 ) {
     /** How far HR came back down after the peak, as a share of the rise (1 = fully back to the trough). */
     val recoveryFraction: Double? get() {
@@ -79,8 +80,7 @@ data class ResponseEpisode(
         parts += buildString {
             append(when (kind) {
                 EpisodeKind.Climax -> "This build ended in climax."
-                EpisodeKind.NearClimax -> "You got close to climax here, then backed off."
-                EpisodeKind.Edge -> "A marked edge."
+                EpisodeKind.NearClimax -> "A near-climax build" + (buildNumber?.let { " (build $it)" } ?: "") + " that came close and eased off on its own."
                 EpisodeKind.Close -> "A strong build that came fairly close."
                 EpisodeKind.Build -> "A moderate arousal build."
             })
@@ -165,6 +165,7 @@ object ResponseEpisodes {
         fun smoothHr(t: Long): Double? = hrWindow(t - 5_000L, t + 5_000L).map { it.bpm }.takeIf { it.isNotEmpty() }?.average()
 
         val kept = merged.filter { it.last - it.first >= 20_000L }
+        var builds = 0
         return kept.mapIndexed { index, span ->
             val pts = timeline.filter { it.timestampMs in span }
             val peakPt = pts.maxBy { it.approach }
@@ -190,7 +191,6 @@ object ResponseEpisodes {
             val peakApproach = pts.maxOf { it.approach }
             val kind = when {
                 climaxed -> EpisodeKind.Climax
-                "edge" in types -> EpisodeKind.Edge
                 peakApproach >= 75 || "near" in types -> EpisodeKind.NearClimax
                 peakApproach >= 60 -> EpisodeKind.Close
                 else -> EpisodeKind.Build
@@ -234,7 +234,8 @@ object ResponseEpisodes {
                 recoveryLowHr = recoveryLow,
                 nextGapS = nextStart?.let { ((it - span.last) / 1000).toInt() },
                 confidence = confidence,
-                stimAtPeak = data.sensorEvents.lastOrNull { it.device == "howl" && it.timestampMs <= peakMs }?.takeIf { it.kind == "state" }?.detail
+                stimAtPeak = data.sensorEvents.lastOrNull { it.device == "howl" && it.timestampMs <= peakMs }?.takeIf { it.kind == "state" }?.detail,
+                buildNumber = if (kind == EpisodeKind.NearClimax) ++builds else null
             )
         }
     }

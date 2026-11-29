@@ -1012,7 +1012,7 @@ internal fun InsightFlagsCard(
 val EpisodePink = Color(0xFFFF7AB6)
 
 fun episodeLabel(e: com.pulsepointlabs.sarahmonitor.response.ResponseEpisode, exploration: Boolean): String =
-    if (!exploration) e.kind.label else when (e.kind) {
+    if (!exploration) (e.buildNumber?.let { "Build $it · near climax" } ?: e.kind.label) else when (e.kind) {
         com.pulsepointlabs.sarahmonitor.response.EpisodeKind.Climax -> "Climax"
         com.pulsepointlabs.sarahmonitor.response.EpisodeKind.Build -> "Arousal rise"
         else -> "Strong arousal peak"
@@ -1028,7 +1028,7 @@ internal fun EpisodesCard(
     initiallyOpen: com.pulsepointlabs.sarahmonitor.response.ResponseEpisode? = null
 ) {
     var open by remember { mutableStateOf(initiallyOpen) }
-    val near = episodes.count { it.kind == com.pulsepointlabs.sarahmonitor.response.EpisodeKind.NearClimax || it.kind == com.pulsepointlabs.sarahmonitor.response.EpisodeKind.Edge }
+    val near = episodes.count { it.kind == com.pulsepointlabs.sarahmonitor.response.EpisodeKind.NearClimax }
     val climax = episodes.count { it.kind == com.pulsepointlabs.sarahmonitor.response.EpisodeKind.Climax }
     // Exploration: a response is not assumed to be sexual arousal.
     Section(if (exploration) "Response peaks (${episodes.size})" else "Sexual response (${episodes.size} episodes)") {
@@ -1037,7 +1037,7 @@ internal fun EpisodesCard(
             return@Section
         }
         if (!exploration) BalancedTiles(listOfNotNull(
-            TileSpec("Near climax", near.toString(), "", MonitorColors.load),
+            TileSpec("Near-climax builds", near.toString(), "", MonitorColors.load),
             TileSpec("Climax", climax.toString(), "", EpisodePink),
             TileSpec("Closest", "${episodes.maxOf { it.peakApproach }}", "%", EpisodePink),
             episodes.mapNotNull { it.riseBpm }.maxOrNull()?.let { TileSpec("Biggest rise", "+${it.toInt()}", "bpm", MonitorColors.hr) },
@@ -1046,7 +1046,7 @@ internal fun EpisodesCard(
         episodes.forEachIndexed { i, e ->
             val color = when (e.kind) {
                 com.pulsepointlabs.sarahmonitor.response.EpisodeKind.Climax -> EpisodePink
-                com.pulsepointlabs.sarahmonitor.response.EpisodeKind.NearClimax, com.pulsepointlabs.sarahmonitor.response.EpisodeKind.Edge -> MonitorColors.load
+                com.pulsepointlabs.sarahmonitor.response.EpisodeKind.NearClimax -> MonitorColors.load
                 com.pulsepointlabs.sarahmonitor.response.EpisodeKind.Close -> MonitorColors.rmssd
                 else -> MonitorColors.sdnn
             }

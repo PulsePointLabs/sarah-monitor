@@ -150,7 +150,6 @@ fun markerColor(types: String): Color = when (MarkerTypes.split(types).firstOrNu
     "stimulation" -> Color(0xFFF9A8D4)
     "arousal" -> MonitorColors.bp
     "plateau" -> Color(0xFFFB923C)
-    "edge" -> MonitorColors.pelvic
     "near" -> Color(0xFFFF9F43)
     "catheter" -> Color(0xFF93C5FD)
     "enema" -> Color(0xFF86EFAC)
@@ -523,7 +522,7 @@ object EventChoices {
 
     private val ORDER = listOf(
         "activity", "state", "substance", "intake", "symptom", "position",
-        "stimulation", "arousal", "plateau", "edge", "near", "orgasm", "ejaculation", "resolution", "sensation", "finding", "catheter", "enema",
+        "stimulation", "arousal", "plateau", "near", "orgasm", "ejaculation", "resolution", "sensation", "finding", "catheter", "enema",
         "prep", "insert", "resistance", "seated", "balloon", "instill", "instill_end", "hold", "urge", "release", "urine", "discomfort", "adjust", "estim_change", "remove",
         "event", "recovery"
     )

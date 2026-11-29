@@ -195,6 +195,8 @@ interface SessionDao {
     @Query("UPDATE emg_samples SET sessionId = :to WHERE sessionId = :from") suspend fun moveEmg(from: String, to: String)
     @Query("UPDATE ecg_chunks SET sessionId = :to WHERE sessionId = :from") suspend fun moveEcg(from: String, to: String)
     @Query("UPDATE markers SET sessionId = :to WHERE sessionId = :from") suspend fun moveMarkers(from: String, to: String)
+    /** Marks saved with the old "edge" type (now near climax). */
+    @Query("SELECT * FROM markers WHERE types LIKE '%edge%'") suspend fun edgeMarkers(): List<MarkerEntity>
 
     @Insert suspend fun insertHr(rows: List<HrSampleEntity>)
     @Insert suspend fun insertRr(rows: List<RrEntity>)

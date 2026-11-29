@@ -153,7 +153,7 @@ private fun CivetSection(onMessage: (String) -> Unit) {
     var confirmZero by remember { mutableStateOf(false) }
     val remembered = client.rememberedAddress() != null
     Section(
-        "Civet edging sensor (pelvic pressure)", MonitorColors.pelvic,
+        "Civet pelvic pressure sensor", MonitorColors.pelvic,
         "To pair: make sure no other app (Sarah, DG-LAB) is connected to it, press its power button 5 times until the Bluetooth icon is yellow, then Scan."
     ) {
         StateText(state, client.rememberedName(), battery)

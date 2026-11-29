@@ -41,7 +41,7 @@ object EventSnapshot {
         resp.motionMg?.let { o.put("motion_mg", r1(it)) }
         if (resp.timeline.isNotEmpty()) {
             o.put("response", JSONObject().put("phase", resp.phase.name).put("approach", resp.approach).put("arousal", resp.arousal)
-                .put("plateau", resp.plateau).put("recovery", resp.recovery).put("edges", resp.edges).put("climaxes", resp.climaxes)
+                .put("plateau", resp.plateau).put("recovery", resp.recovery).put("near_climax_builds", resp.nearClimaxBuilds).put("climaxes", resp.climaxes)
                 .opt("hr_delta_bpm", resp.hrDelta).opt("baseline_hr_bpm", resp.baselineHr).put("hrv_signal", resp.hrvSignal))
         }
         val p = MonitorHub.pelvic.value

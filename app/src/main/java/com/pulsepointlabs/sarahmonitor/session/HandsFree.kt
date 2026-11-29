@@ -114,7 +114,8 @@ object VoiceCommand {
         Regex("\\b(reposition|adjust(?:ing|ed)?)") to ("adjust" to "procedure_step"),
         Regex("\\b(e-?stim|howl|channel [ab])") to ("estim_change" to "procedure_step"),
         Regex("\\b(pinch|pain|burn(?:ing)?|sting(?:ing)?|hurt|discomfort|sore)") to ("discomfort" to "sensation"),
-        Regex("\\b(edg(?:e|ing)|backing off|backed off)") to ("edge" to "near_climax"),
+        // Easing off after getting close is a near-climax build (he doesn't edge; he may still say the word).
+        Regex("\\b(edg(?:e|ing)|backing off|backed off|easing off|eased off)") to ("near" to "near_climax"),
         Regex("\\b(close to|near(?:ly)?|almost) (?:orgasm|climax|cumming|coming)|\\bpoint of no return") to ("near" to "near_climax"),
         Regex("\\b(orgasm(?:ing)?|cum|cumming|climax(?:ing)?)") to ("orgasm" to "climax"),
         Regex("\\bejaculat") to ("ejaculation" to "climax"),
@@ -169,7 +170,7 @@ object VoiceCommand {
         val plain = words.any { !qualified(c, it.range) }
         var t = types
         if (!explicit && ABOUT.containsMatchIn(c)) {
-            t = t - CLIMAX_TYPES - "near" - "edge"
+            t = t - CLIMAX_TYPES - "near"
         } else if (!explicit && !plain && t.any { it in CLIMAX_TYPES }) {
             t = t - CLIMAX_TYPES
             if (words.isNotEmpty() && "near" in allowed) t = t + "near"
@@ -282,10 +283,10 @@ object VoiceCommand {
     /** Prompt for Claude: map a spoken note to this session's event types and devices. */
     fun claudePrompt(allowed: List<MarkerTypes.Type>, gear: List<GearItem>, sessionType: String? = null): String = """
 You categorize a short spoken note from a paramedic logging his own body during a physiology session.
-This session is: ${sessionType ?: "not stated"}. Pick types that fit this kind of session. In a masturbation, sexual or exploration session, notes about stimulation, a sleeve or toy, pleasure, arousal, sensations, getting close, edging or climax use those sexual types (stimulation, arousal, sensation, near, edge, orgasm, finding…), never Symptom. Symptom is only for an unpleasant physical complaint (headache, nausea, dizziness, palpitations, pain that isn't part of the activity). If nothing fits, use event. His raw words are saved separately; you classify them and give a clean written copy.
+This session is: ${sessionType ?: "not stated"}. Pick types that fit this kind of session. In a masturbation, sexual or exploration session, notes about stimulation, a sleeve or toy, pleasure, arousal, sensations, getting close or climax use those sexual types (stimulation, arousal, sensation, near, orgasm, finding…), never Symptom. Symptom is only for an unpleasant physical complaint (headache, nausea, dizziness, palpitations, pain that isn't part of the activity). If nothing fits, use event. His raw words are saved separately; you classify them and give a clean written copy.
 Allowed event types (id: label — what it means):
 ${allowed.joinToString("\n") { "- ${it.id}: ${it.label}" + (it.hint.takeIf { h -> h.isNotBlank() }?.let { h -> " — $h" } ?: "") }}
-Climax rules (these matter most): use orgasm or ejaculation ONLY when he says a climax IS happening right now or just happened ("I'm cumming", "orgasm now", "I came"). Near, close, almost, about to, getting there, not yet, backing off = near, never orgasm. Talking about climaxes or near-climaxes in general ("I have near-climax episodes") is a note, not a climax or near event. Erection words ("near full erection", "getting hard") are about the erection (finding), not near climax.
+Climax rules (these matter most): use orgasm or ejaculation ONLY when he says a climax IS happening right now or just happened ("I'm cumming", "orgasm now", "I came"). Near, close, almost, about to, getting there, not yet, backing off, easing off = near, never orgasm. His near-climax builds are involuntary (they ease off on their own); never call them edging. Talking about climaxes or near-climaxes in general ("I have near-climax episodes") is a note, not a climax or near event. Erection words ("near full erection", "getting hard") are about the erection (finding), not near climax.
 Choosing types: read the whole note for what he means, not single words. Pick the one type that best fits; add a second (at most three) only when the note clearly covers two different things, for example what he is doing and how he feels ("getting ready to resume chores, feeling fairly relaxed" = activity + state). Never use recovery for simply feeling relaxed or calm. Substance use (cannabis such as indica or sativa, alcohol such as beer, caffeine, nicotine, a medication) is substance, including how strongly he feels it ("feeling pretty buzzed from the beer", "overstimulated from the caffeine" = substance + state); note what it is in "measures".
 Devices in use (id: label): ${gear.joinToString("; ") { "${it.id}: ${it.label}" }.ifBlank { "none" }}.
 The CIVET rectal pressure probe/sensor is the measuring instrument, not one of these devices: if he is talking about the probe, the sensor or a balloon without naming the catheter, set "device" to null. Use "sensor_issue" (if allowed) when the sensor slipped, came out, moved, deflated or was re-seated or re-inflated.

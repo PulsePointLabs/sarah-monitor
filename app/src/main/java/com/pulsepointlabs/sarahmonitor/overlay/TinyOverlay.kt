@@ -199,7 +199,7 @@ private fun strip(kind: OverlayKind): Strip? {
             Strip(
                 "Arousal", r.phase.label, "${r.arousal}", 3, com.pulsepointlabs.sarahmonitor.response.phaseColor(r.phase),
                 emptyList(), com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-arousal", r.arousal.toDouble(), 12.0) ?: 0.0, null,
-                listOf("climaxes" to "${r.climaxes}")
+                listOf("builds" to "${r.nearClimaxBuilds}", "climaxes" to "${r.climaxes}")
             )
         }
         OverlayKind.NearClimax -> {

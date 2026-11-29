@@ -146,7 +146,8 @@ object SarahChat {
                 if (stress.moving) put("moving_about", true)
                 stress.breathsPerMin?.let { put("breaths_per_min", it.roundToInt()) }
                 // Arousal reads only belong in sexual sessions.
-                if (category?.sexual == true) { put("phase", resp.phase.label); put("climaxes", resp.climaxes) }
+                if (category?.sexual == true) { put("phase", resp.phase.label); put("climaxes", resp.climaxes); put("near_climax_builds", resp.nearClimaxBuilds)
+                    resp.currentBuild?.let { b -> put("current_build", "build ${b.number}, peak ${b.peakApproach} of 100") } }
             })
             .put("this_session_notes", ProcedureLog.timeline(events, resp.sessionStartMs, now, max = 30))
             .apply {

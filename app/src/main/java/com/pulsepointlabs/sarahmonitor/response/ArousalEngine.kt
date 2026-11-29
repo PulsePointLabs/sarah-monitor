@@ -14,8 +14,44 @@ enum class ResponsePhase(val label: String, val blurb: String) {
     Plateau("Plateau", "Elevated and holding steady"),
     Approaching("Approaching climax", "Signals converging toward threshold"),
     Climax("Climax", "Climax signature or marked climax"),
-    BackingOff("Backing off", "Came close, then eased off (edge)"),
+    EasingOff("Easing off", "Came close, then eased off on its own"),
     Recovery("Recovery", "Settling after the peak")
+}
+
+/**
+ * One near-climax build: the climb, the peak and how it ended. He has several before a climax, usually each stronger,
+ * longer and closer than the last; they ease off on their own (his body, a distraction, a video ending). Not edging.
+ */
+data class NearClimaxBuild(
+    val number: Int,
+    val startMs: Long,
+    val peakMs: Long,
+    val endMs: Long? = null,
+    /** How close it got (approach 0–100). */
+    val peakApproach: Int,
+    val peakHr: Double? = null,
+    /** HR above his resting HR at the peak. */
+    val hrRise: Double? = null,
+    val rmssdAtPeak: Double? = null,
+    /** RMSSD at the peak vs the session median (1 = typical). */
+    val rmssdRatioAtPeak: Double? = null,
+    /** Pelvic tone above rest: average over the build and peak (kPa). */
+    val pelvicAvg: Double? = null,
+    val pelvicPeak: Double? = null,
+    val contractionsPerMin: Int = 0,
+    val emgPeak: Double? = null,
+    val breathsAtPeak: Double? = null,
+    val plateauS: Int = 0,
+    /** "eased off", "climax", or null while it's going. */
+    val ended: String? = null,
+    /** Seconds from the peak until HR was 10 bpm below it (how fast it settled). */
+    val recoveryS: Int? = null,
+    /** He said "near climax" (or similar) during it. */
+    val voiced: Boolean = false,
+    /** Stroking per minute at the peak, from the chest strap (null until Phase 3's motion read). */
+    val strokesPerMin: Double? = null
+) {
+    val durationS: Int get() = (((endMs ?: peakMs) - startMs) / 1000).toInt()
 }
 
 /** One remembered climax, used to calibrate the approach score to this person. */
@@ -43,8 +79,9 @@ data class ClimaxCandidate(val timestampMs: Long, val confidence: String, val re
 
 /** What a mark changed in the engine, so Undo can put it back. */
 data class MarkUndo(
-    val climaxes: Int, val climaxAt: Long?, val firstClimaxAt: Long?, val refractoryUntil: Long?, val edges: Int,
-    val phase: ResponsePhase, val phaseSince: Long?, val candidate: ClimaxCandidate?, val approachSmooth: Double?, val lastCandidateAt: Long?
+    val climaxes: Int, val climaxAt: Long?, val firstClimaxAt: Long?, val refractoryUntil: Long?,
+    val phase: ResponsePhase, val phaseSince: Long?, val candidate: ClimaxCandidate?, val approachSmooth: Double?, val lastCandidateAt: Long?,
+    val builds: List<NearClimaxBuild>, val openBuild: NearClimaxBuild?
 )
 
 data class ResponseState(
@@ -70,8 +107,13 @@ data class ResponseState(
     val load: Int? = null,
     val buildSeconds: Int = 0,
     val plateauSeconds: Int = 0,
-    val edges: Int = 0,
+    /** Near-climax builds that eased off this session. */
+    val nearClimaxBuilds: Int = 0,
     val climaxes: Int = 0,
+    /** Every build this session, oldest first (the open one last, if any). */
+    val builds: List<NearClimaxBuild> = emptyList(),
+    /** The build going on right now. */
+    val currentBuild: NearClimaxBuild? = null,
     val signals: List<String> = emptyList(),
     /** 0–100: elevated and holding (Sarah's plateau score). */
     val plateau: Int = 0,
@@ -104,7 +146,7 @@ data class ResponseState(
 
 /**
  * Live sexual-response read from the H10 and CIVET: baseline, arousal, an approach-to-climax score, the phase
- * (warming → building → plateau → approaching → climax → recovery, or backing off for an edge), and a climax
+ * (warming → building → plateau → approaching → climax → recovery, or easing off after a near-climax build), and a climax
  * signature (a train of rhythmic pelvic contractions ~0.5–1.5 s apart while highly aroused).
  *
  * Generic rules first; [PersonalProfile] scales the approach score to the HR rise this person reaches at the
@@ -137,7 +179,18 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     private var climaxAt: Long? = null
     private var firstClimaxAt: Long? = null
     private var refractoryUntil: Long? = null
-    private var edges = 0
+    private val builds = ArrayList<NearClimaxBuild>()
+    private var openBuild: NearClimaxBuild? = null
+    private var buildPelvicSum = 0.0
+    private var buildPelvicN = 0
+    /** When approach last climbed through 30: where a build starts. */
+    private var climbStart: Long? = null
+    /** The last eased-off build, still waiting for its recovery time. */
+    private var awaitingRecovery: Int? = null
+    private var buildMaxHr: Double? = null
+    private var buildArmed = true
+    private var closedAt = 0L
+    private var closedAtHr: Double? = null
     private var climaxes = 0
     private var candidate: ClimaxCandidate? = null
     private var lastCandidateAt: Long? = null
@@ -162,7 +215,9 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         lastPulseCount = 0; holding = false; lastLoad = null; lastRmssd = null; start = null
         buildStart = null; lastBuildEvidence = null; plateauStart = null
         phase = ResponsePhase.Baseline; phaseSince = null; peakApproachAt = null; peakApproach = 0; peakHr = 0.0
-        climaxAt = null; firstClimaxAt = null; refractoryUntil = null; edges = 0; climaxes = 0; candidate = null; lastCandidateAt = null
+        climaxAt = null; firstClimaxAt = null; refractoryUntil = null; climaxes = 0; candidate = null; lastCandidateAt = null
+        builds.clear(); openBuild = null; buildPelvicSum = 0.0; buildPelvicN = 0; climbStart = null; awaitingRecovery = null
+        buildMaxHr = null; buildArmed = true; closedAt = 0L; closedAtHr = null
         approachSmooth = null; arousalSmooth = null; rrRecent.clear(); motion.clear()
         capturedRest = null; baselineLow = null; restSource = null; renewSince = null
         timeline.clear(); state = ResponseState()
@@ -183,6 +238,22 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     @Synchronized
     fun restNow(): Double? = baseline()
 
+    private fun startBuild(t: Long, approach: Int, voiced: Boolean = false): NearClimaxBuild {
+        buildPelvicSum = 0.0; buildPelvicN = 0
+        val st = state
+        return NearClimaxBuild(
+            number = builds.size + 1, startMs = climbStart ?: t, peakMs = t, peakApproach = approach,
+            peakHr = st.hr?.toDouble(), hrRise = st.hrDelta?.toDouble(), rmssdAtPeak = st.rmssd, rmssdRatioAtPeak = st.rmssdRatio,
+            breathsAtPeak = st.breathsPerMin, voiced = voiced
+        )
+    }
+
+    private fun closeBuild(b: NearClimaxBuild) {
+        builds += b
+        openBuild = null
+        if (b.ended == "eased off") awaitingRecovery = builds.lastIndex
+    }
+
     /** He said a climax word but not plainly that it's happening: ask him, don't change the phase yet. */
     @Synchronized
     fun offerClimax(t: Long, reason: String, markerId: String?) {
@@ -191,17 +262,21 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
 
     /** The state a mark is about to change, for Undo. */
     @Synchronized
-    fun undoPoint(): MarkUndo = MarkUndo(climaxes, climaxAt, firstClimaxAt, refractoryUntil, edges, phase, phaseSince, candidate, approachSmooth, lastCandidateAt)
+    fun undoPoint(): MarkUndo = MarkUndo(climaxes, climaxAt, firstClimaxAt, refractoryUntil, phase, phaseSince, candidate, approachSmooth, lastCandidateAt, builds.toList(), openBuild)
 
     @Synchronized
     fun restore(u: MarkUndo) {
         climaxes = u.climaxes; climaxAt = u.climaxAt; firstClimaxAt = u.firstClimaxAt; refractoryUntil = u.refractoryUntil
-        edges = u.edges; phase = u.phase; phaseSince = u.phaseSince; candidate = u.candidate; approachSmooth = u.approachSmooth
+        phase = u.phase; phaseSince = u.phaseSince; candidate = u.candidate; approachSmooth = u.approachSmooth
+        builds.clear(); builds.addAll(u.builds); openBuild = u.openBuild
         lastCandidateAt = u.lastCandidateAt; renewSince = null
     }
 
     @Synchronized
-    fun current(): ResponseState = state.copy(phase = phase, phaseSinceMs = phaseSince, edges = edges, climaxes = climaxes, candidate = candidate)
+    fun current(): ResponseState = state.copy(
+        phase = phase, phaseSinceMs = phaseSince, climaxes = climaxes, candidate = candidate,
+        nearClimaxBuilds = builds.count { it.ended == "eased off" }, builds = builds.toList() + listOfNotNull(openBuild), currentBuild = openBuild
+    )
 
     private var emgPct: Double? = null
     private var emgAt = 0L
@@ -244,7 +319,8 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
      * User-marked events. Orgasm/ejaculation counts as a climax (and teaches the profile via [climaxSample]).
      * A man has one, then a refractory period: every orgasm/ejaculation note inside it ("that was a big one",
      * "ejaculation was strong") is the same climax, and nothing reads as "approaching again" until it's over,
-     * unless he says himself that he's building again (near climax / edge / arousal, 5+ minutes later).
+     * unless he says himself that he's building again (near climax / arousal, 5+ minutes later). "Near climax" marks
+     * the current near-climax build (or starts one).
      */
     @Synchronized
     fun onMarker(t: Long, types: Set<String>) {
@@ -257,14 +333,17 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             refractoryUntil = t + REFRACTORY_MS
             approachSmooth = approachSmooth?.let { min(it, 15.0) }
             candidate = null
+            // The build that was going ends in the climax (it isn't counted as a near-climax build).
+            openBuild?.let { closeBuild(it.copy(endMs = t, ended = "climax")) }
             setPhase(ResponsePhase.Climax, t)
         } else if (inRefractory && (types.any { it in GOING_AGAIN }) && climaxAt != null && t - climaxAt!! >= 5 * 60_000L) {
             // His call, not the detector's: he's going again.
             refractoryUntil = null; climaxAt = null
             setPhase(ResponsePhase.Warming, t)
-        } else if ("edge" in types && phase != ResponsePhase.BackingOff && !inRefractory) {
-            edges++
-            setPhase(ResponsePhase.BackingOff, t)
+        } else if ("near" in types && !inRefractory) {
+            // He says he's close: that's the build he's in (or one starting now, if the signals hadn't opened one).
+            val o = openBuild
+            openBuild = if (o != null) o.copy(voiced = true) else startBuild(t, state.approach, voiced = true)
         }
     }
 
@@ -461,12 +540,12 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             // (A detected climax no longer flips the phase on its own: it waits for his Yes.)
             afterClimax -> setPhase(ResponsePhase.Recovery, t)
             approachI >= 75 -> setPhase(ResponsePhase.Approaching, t)
-            phase == ResponsePhase.Approaching && approachI < 60 && dropFromPeak >= 8 -> { edges++; setPhase(ResponsePhase.BackingOff, t) }
-            phase == ResponsePhase.BackingOff && phaseSince != null && t - phaseSince!! < 60_000L -> Unit
+            phase == ResponsePhase.Approaching && approachI < 60 && dropFromPeak >= 8 -> setPhase(ResponsePhase.EasingOff, t)
+            phase == ResponsePhase.EasingOff && phaseSince != null && t - phaseSince!! < 60_000L -> Unit
             plateauS >= 60 -> setPhase(ResponsePhase.Plateau, t)
             delta != null && delta >= 10 && slope > 1.0 -> setPhase(ResponsePhase.Building, t)
             phase == ResponsePhase.Plateau && steadyElevated -> Unit
-            delta != null && delta >= 6 -> if (phase == ResponsePhase.Baseline || phase == ResponsePhase.Recovery || phase == ResponsePhase.BackingOff) setPhase(ResponsePhase.Warming, t)
+            delta != null && delta >= 6 -> if (phase == ResponsePhase.Baseline || phase == ResponsePhase.Recovery || phase == ResponsePhase.EasingOff) setPhase(ResponsePhase.Warming, t)
             else -> setPhase(ResponsePhase.Baseline, t)
         }
         // Recovery ends once the refractory period is over and HR is back near baseline; a new build then starts fresh.
@@ -511,6 +590,56 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         val breaths = com.pulsepointlabs.sarahmonitor.sleep.SleepMath.breathsFromRr(rrRecent.toList())
         val motionMg = motion.map { it.second }.sorted().let { if (it.isEmpty()) null else it[(it.size * 0.9).toInt().coerceAtMost(it.size - 1)] }
 
+        // Near-climax builds: one opens when approach reaches BUILD_OPEN, HR holds a good share of his climax rise, or
+        // he says he's close; it keeps its peak numbers and closes when it eases off or ends in a climax.
+        if (approachI < 30) climbStart = null else if (climbStart == null) climbStart = t
+        val o = openBuild
+        // A build is his own rise and fall, not a fixed level: his builds peak well under his climax rise (+18 to +36
+        // against about +47), so a share of that rise held for a minute opens one too.
+        val riseNeeded = max(12.0, climaxDelta * 0.35)
+        val climbing = slope > 0.5
+        val risingEnough = delta != null && delta >= riseNeeded && buildS >= 60 && climbing
+        // After one eases off, the next needs a fresh climb: HR a little below where it eased off, or a minute on and
+        // climbing again (between stacked builds HR can stay well up).
+        if (!buildArmed && hrNow != null && (hrNow <= (closedAtHr ?: 0.0) - 4 || (t - closedAt >= 60_000L && slope > 1.0))) buildArmed = true
+        if (o == null) {
+            if (buildArmed && (approachI >= BUILD_OPEN && climbing || risingEnough) && !refractory && climaxAt == null && !moving) {
+                openBuild = startBuild(t, approachI); buildMaxHr = hrNow
+            }
+        } else {
+            var b = o
+            if (approachI >= b.peakApproach) b = b.copy(
+                peakMs = t, peakApproach = approachI, peakHr = hrNow, hrRise = delta, rmssdAtPeak = rNow, rmssdRatioAtPeak = ratio, breathsAtPeak = breaths
+            )
+            pAvg?.let { buildPelvicSum += it; buildPelvicN++ }
+            b = b.copy(
+                pelvicAvg = if (buildPelvicN > 0) buildPelvicSum / buildPelvicN else null,
+                pelvicPeak = listOfNotNull(b.pelvicPeak, pNow).maxOrNull(),
+                contractionsPerMin = max(b.contractionsPerMin, ppm),
+                emgPeak = listOfNotNull(b.emgPeak, emg).maxOrNull(),
+                plateauS = max(b.plateauS, plateauS)
+            )
+            openBuild = b
+            if (hrNow != null) buildMaxHr = maxOf(buildMaxHr ?: hrNow, hrNow)
+            // Eased off: HR well down from this build's own top (a share of its rise), and closeness clearly lower.
+            val top = buildMaxHr
+            val rise = (b.hrRise ?: 0.0).coerceAtLeast(0.0)
+            if (top != null && hrNow != null && t - b.peakMs >= 20_000L && top - hrNow >= max(6.0, rise * 0.3) && approachI <= b.peakApproach - 8) {
+                buildArmed = false; closedAt = t; closedAtHr = hrNow
+                // A blip that never got anywhere isn't a build.
+                if (b.peakApproach < 30 && rise < riseNeeded && !b.voiced) openBuild = null
+                else closeBuild(b.copy(endMs = t, ended = "eased off"))
+            }
+        }
+        // How fast the last eased-off build settled: peak to 10 bpm below it (given up after 5 minutes).
+        awaitingRecovery?.let { i ->
+            val b = builds.getOrNull(i)
+            when {
+                b == null || b.peakHr == null || t - b.peakMs > 300_000L -> awaitingRecovery = null
+                hrNow != null && hrNow <= b.peakHr - 10 -> { builds[i] = b.copy(recoveryS = ((t - b.peakMs) / 1000).toInt()); awaitingRecovery = null }
+            }
+        }
+
         if (timeline.isEmpty() || t - timeline.last().timestampMs >= 5_000L) {
             timeline += TimelinePoint(t, phase, approachI, arousalI, plateauI, recoveryScore, hrNow, base, rNow)
             if (timeline.size > 10_000) timeline.subList(0, 1_000).clear()
@@ -520,7 +649,8 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             hr = hrNow?.roundToInt(), baselineHr = base?.roundToInt(), hrDelta = delta?.roundToInt(), hrSlope = slope,
             rmssd = rNow, rmssdRatio = ratio, hrvSignal = hrvSignal,
             pelvicKpa = pNow, pelvicAvg30 = pAvg, pulsesPerMin = ppm, rhythmSpacingS = train?.second,
-            load = lastLoad, buildSeconds = buildS, plateauSeconds = plateauS, edges = edges, climaxes = climaxes,
+            load = lastLoad, buildSeconds = buildS, plateauSeconds = plateauS, nearClimaxBuilds = builds.count { it.ended == "eased off" }, climaxes = climaxes,
+            builds = builds.toList() + listOfNotNull(openBuild), currentBuild = openBuild,
             signals = signals, plateau = plateauI, recovery = recoveryScore, dropFromPeak = dropFromPeak, drop30 = drop30, drop60 = drop60,
             peakHr = recentPeak, confirmations = confirmations, breathsPerMin = breaths, motionMg = motionMg, emgPct = emg,
             candidate = candidate, timeline = timeline.toList(), sessionStartMs = start, learned = profile.learned,
@@ -535,7 +665,9 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         private const val CANDIDATE_GAP_MS = 15 * 60_000L
         /** Without a captured rest, "rest" stays within this of his usual resting HR. */
         const val HISTORY_MARGIN = 6.0
-        private val GOING_AGAIN = setOf("near", "edge", "arousal", "plateau")
+        private val GOING_AGAIN = setOf("near", "arousal", "plateau")
+        /** A near-climax build opens at this approach (or on a held share of his climax rise). */
+        const val BUILD_OPEN = 45
     }
 
     /** The latest run of ≥4 short contractions whose onsets are 0.5–1.5 s apart, ending within the last 10 s. */

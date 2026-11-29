@@ -141,6 +141,9 @@ fun SessionCategory.lanes(): Set<Lane> = when (this) {
     else -> setOf(Lane.General)
 }
 
+/** Wrap-up outcome when the session had near-climax builds and no climax. */
+const val NEAR_ONLY = "Near climax only (no climax)"
+
 object DetailForms {
     val pre: List<FieldSpec> = listOf(
         choice("feeling", "How you feel", *FEELING),
@@ -156,7 +159,7 @@ object DetailForms {
     private val climaxed: (Map<String, String>) -> Boolean = { it["outcome"].orEmpty().startsWith("Climax") }
 
     val postSexual: List<FieldSpec> = listOf(
-        choice("outcome", "Outcome", "Climax with ejaculation", "Climax, dry", "Edged only", "Stopped early"),
+        choice("outcome", "Outcome", "Climax with ejaculation", "Climax, dry", NEAR_ONLY, "Stopped early"),
         scale("climax_intensity", "Climax intensity", showIf = climaxed),
         choice("ejac_volume", "Volume", "Small", "Moderate", "Large", showIf = eq("outcome", "Climax with ejaculation")),
         choice("ejac_force", "Force", "Dribble", "Steady", "Spurts", "Strong spurts", showIf = eq("outcome", "Climax with ejaculation")),
@@ -279,7 +282,9 @@ data class SessionDetails(
                     v.optJSONArray("pauses")?.let { p -> (0 until p.length()).mapNotNull { i -> p.optJSONArray(i)?.let { it.getLong(0) to (if (it.isNull(1)) null else it.getLong(1)) } } } ?: emptyList()
                 )
             }
-            return SessionDetails(o.optJSONObject("pre")?.toStringMap() ?: emptyMap(), gear, o.optJSONObject("post")?.toStringMap() ?: emptyMap(), video)
+            // Old wrap-ups said "Edged only": the same outcome, in his words now.
+            val post = (o.optJSONObject("post")?.toStringMap() ?: emptyMap()).mapValues { (k, v) -> if (k == "outcome" && v == "Edged only") NEAR_ONLY else v }
+            return SessionDetails(o.optJSONObject("pre")?.toStringMap() ?: emptyMap(), gear, post, video)
         }
     }
 }

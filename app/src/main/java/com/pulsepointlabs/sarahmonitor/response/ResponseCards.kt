@@ -71,6 +71,20 @@ fun approachColor(a: Int): Color = when {
     else -> MonitorColors.good
 }
 
+/**
+ * The current near-climax build against the last one ("Build 3 · peak 82 (last build 74)"), or how many there have
+ * been so far; null before the first. Pure.
+ */
+fun buildLine(st: ResponseState): String? {
+    val eased = st.builds.filter { it.ended == "eased off" }
+    val cur = st.currentBuild
+    return when {
+        cur != null -> "Build ${cur.number} · peak ${cur.peakApproach}" + (eased.lastOrNull()?.let { " (last build ${it.peakApproach})" } ?: "")
+        eased.isNotEmpty() -> "${eased.size} build${if (eased.size == 1) "" else "s"} · last peak ${eased.last().peakApproach}"
+        else -> null
+    }
+}
+
 /** True when the Response board should flash: near climax, or a climax happening. */
 fun ResponseState.urgent(): Boolean =
     ResponseSettings.context.value != SessionContext.Exploration && (approach >= 75 || phase == ResponsePhase.Climax)
@@ -145,7 +159,7 @@ fun PhaseCard() {
                 StatChip("Peak", st.peakHr?.roundToInt()?.toString() ?: "--", MonitorColors.hr)
                 StatChip("Load", st.load?.toString() ?: "--", MonitorColors.load)
             } else {
-                StatChip("Edges", "${st.edges}", MonitorColors.pnn50)
+                StatChip("Builds", "${st.nearClimaxBuilds}", MonitorColors.pnn50)
                 StatChip("Climaxes", "${st.climaxes}", ClimaxPink)
                 StatChip("Build", if (st.buildSeconds > 0) mmss(st.buildSeconds * 1000L) else "--", MonitorColors.good)
                 StatChip("Plateau", if (st.plateauSeconds > 0) mmss(st.plateauSeconds * 1000L) else "--", MonitorColors.rmssd)
@@ -242,6 +256,8 @@ fun NearClimaxCard() {
                     },
                     color = color.copy(alpha = if (urgent) pulse else 1f), fontSize = s.sp(if (urgent) 20f else 13f), fontWeight = FontWeight.Bold
                 )
+                // Near-climax builds: this one against the last ("Build 3 · peak 82 (last build 74)").
+                if (!exploring) buildLine(st)?.let { Text(it, color = MonitorColors.label, fontSize = s.sp(13f), maxLines = 1) }
             }
         }
     }
@@ -448,7 +464,7 @@ fun QuickMarksCard() {
     val session by MonitorHub.session.collectAsState()
     val s = LocalCardScale.current
     val ids = if (ctx == SessionContext.Exploration) listOf("catheter", "enema", "stimulation", "symptom", "resolution")
-    else listOf("arousal", "plateau", "near", "edge", "orgasm", "ejaculation", "resolution")
+    else listOf("arousal", "plateau", "near", "orgasm", "ejaculation", "resolution")
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         CardTitle("Mark", MonitorColors.text)
         com.pulsepointlabs.sarahmonitor.ui.ChoiceRow {

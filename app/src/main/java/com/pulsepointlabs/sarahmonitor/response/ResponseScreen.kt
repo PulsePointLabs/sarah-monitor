@@ -66,7 +66,7 @@ fun phaseColor(p: ResponsePhase): Color = when (p) {
     ResponsePhase.Plateau -> MonitorColors.rmssd
     ResponsePhase.Approaching -> MonitorColors.load
     ResponsePhase.Climax -> Color(0xFFFF7AB6)
-    ResponsePhase.BackingOff -> MonitorColors.pnn50
+    ResponsePhase.EasingOff -> MonitorColors.pnn50
     ResponsePhase.Recovery -> MonitorColors.pelvic
 }
 

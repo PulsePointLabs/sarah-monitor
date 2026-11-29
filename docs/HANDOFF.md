@@ -404,6 +404,25 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
   0 climaxes), Join previous; DeX: Mark card Orgasm + Undo banner. Not testable here: voice paths (keys on his phone),
   live HR capture (no strap on the emulator).
 
+## 0.37.0 (Phase 2: near-climax builds; "edging" gone)
+
+- No "edge" marker type. Old marks read as near (`MarkerTypes.split`) and are rewritten once on start (types + stored
+  label; `edge_to_near` pref). Voice: edging / backing off / easing off → near. Claude's prompt: builds are involuntary.
+- `ResponsePhase.EasingOff` ("Easing off") replaces BackingOff. `nearClimaxBuilds` replaces `edges` everywhere
+  (Phase chip "Builds", overlay strip, snapshot `near_climax_builds`, Sarah's context).
+- `NearClimaxBuild`: number, start, peak, end, peak closeness, peak HR and rise, RMSSD (and vs median) at peak, pelvic
+  tone avg/peak, contractions/min, EMG peak, breathing, plateau time, how it ended ("eased off" / "climax"), recovery
+  (peak → HR −10), voiced. Opens at approach 45 while climbing, or HR holding ≥ 35% of his climax rise (min +12) for a
+  minute while climbing; closes when HR falls ≥ 30% of the build's own rise (min 6) and closeness drops; re-arms after a
+  fresh dip or climb; blips are dropped. "Near climax" said aloud marks/opens the current build. The build a climax
+  ends is not counted.
+- Near-climax gauge shows "Build 3 · peak 82 (last build 74)". Sarah gets current_build and earlier peaks and is told
+  they're involuntary; may compare builds. Review episodes are "Build N · near climax".
+- Wrap-up outcome "Near climax only (no climax)"; old "Edged only" maps to it. Transcription hints say near-climax.
+  CIVET shows as "Civet pelvic pressure sensor" (BLE code untouched).
+- `NoEdgingWordsTest` scans every string literal in the app for edge/edging (allows his-words regexes, old-data ids,
+  "never call it edging", and screen geometry). `NearClimaxBuildsTest` incl. his §7 shapes (5 builds; 3 builds).
+
 ## Open / unverified
 
 - **Displacement thresholds are unvalidated** (drop ≥3 kPa below rest for 1 s, or losing 70% of preload). Run the

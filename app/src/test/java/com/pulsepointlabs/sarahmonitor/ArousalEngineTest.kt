@@ -52,7 +52,7 @@ class ArousalEngineTest {
     }
 
     @Test
-    fun edgeIsCountedWhenApproachBacksOff() {
+    fun nearClimaxBuildIsCountedWhenItEasesOff() {
         val e = ArousalEngine()
         run(e, 0, 400, { 64 })
         run(e, 400, 700, { s -> 64 + ((s - 400) / 8).coerceAtMost(36) }, { s -> (45.0 - (s - 400) / 10.0).coerceAtLeast(12.0) })
@@ -63,8 +63,12 @@ class ArousalEngineTest {
         }
         assertTrue(near.any { it.phase == ResponsePhase.Approaching })
         val off = run(e, 820, 900, { s -> (104 - (s - 820) / 2).coerceAtLeast(78) }, { 30.0 })
-        assertTrue(off.any { it.phase == ResponsePhase.BackingOff })
-        assertEquals(1, off.last().edges)
+        assertTrue(off.any { it.phase == ResponsePhase.EasingOff })
+        assertEquals(1, off.last().nearClimaxBuilds)
+        val b = off.last().builds.single()
+        assertEquals(1, b.number)
+        assertEquals("eased off", b.ended)
+        assertTrue(b.peakApproach >= ArousalEngine.BUILD_OPEN)
     }
 
     @Test

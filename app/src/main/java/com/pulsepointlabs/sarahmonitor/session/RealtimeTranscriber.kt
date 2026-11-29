@@ -401,7 +401,7 @@ class RealtimeTranscriber(private val context: android.content.Context) {
         const val FALLBACK_MODEL = "gpt-4o-transcribe"
         val KEYWORDS = listOf(
             "HR", "HRV", "RMSSD", "SDNN", "pNN50", "CIVET", "H10", "Omron", "BP", "glucose", "kegel", "pelvic floor",
-            "arousal", "edging", "plateau", "orgasm", "ejaculation", "catheter", "enema"
+            "arousal", "near-climax", "plateau", "orgasm", "ejaculation", "catheter", "enema"
         )
 
         /** session.update for a transcription session (GA Realtime API). */
