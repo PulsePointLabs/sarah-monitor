@@ -508,6 +508,11 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session → "Add a sample exploration" (Foley + two enema rounds + hand then sleeve).
 - Tested on phone portrait, landscape and DeX with the sample sessions. Voice follow-ups not heard on a real phone.
 
+## Phase 6 (design only)
+
+- `docs/HOME_BASE.md`: Windows home base design (phone/home-base split, sync protocol, data folder, Tailscale
+  security, build order, questions). Waiting on Ben's review; no code yet.
+
 ## Open / unverified
 
 - **Displacement thresholds are unvalidated** (drop ≥3 kPa below rest for 1 s, or losing 70% of preload). Run the
