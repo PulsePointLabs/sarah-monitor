@@ -58,8 +58,18 @@ data class HrSampleEntity(
     val contact: Boolean?,
     /** Estimated stress 0–100 (see StressEstimator); null before v4 or when unavailable. */
     val stress: Int? = null,
-    /** Breathing rate from the RR intervals (breaths/min). */
-    val breathsPerMin: Double? = null
+    /** Breathing rate (breaths/min): from the ECG (0.38+), else chest motion, else the RR intervals. */
+    val breathsPerMin: Double? = null,
+    /** Chest-strap motion, 90th percentile of dynamic acceleration over the last seconds (milli-g). 0.38+. */
+    val motionMg: Double? = null,
+    /** Strokes per minute while stroking (chest accelerometer rhythm); null when not stroking. 0.38+. */
+    val strokesPerMin: Double? = null,
+    /** Rhythmic stroking motion going on. 0.38+. */
+    val stroking: Boolean? = null,
+    /** Breath held (ECG-derived respiration flat for 8 s+). 0.38+. */
+    val breathHold: Boolean? = null,
+    /** Where [breathsPerMin] came from: "ecg", "chest" or "rr". 0.38+. */
+    val breathSource: String? = null
 )
 
 @Entity(tableName = "rr_samples", indices = [Index("sessionId", "timestampMs")])
@@ -105,7 +115,7 @@ data class SensorEventEntity(
     val detail: String
 )
 
-/** EMG envelope from the Arduino/MyoWare (25 Hz averages). pct = % of the calibrated hold. */
+/** EMG envelope from the Arduino/MyoWare: every sample at 100 Hz from 0.38 (25 Hz averages before). pct = % of the calibrated hold. */
 @Entity(tableName = "emg_samples", indices = [Index("sessionId", "timestampMs")])
 data class EmgSampleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -120,6 +130,17 @@ data class EmgSampleEntity(
 /** A block of H10 ECG: [timestamps] as int32 offsets from [startMs], [microvolts] as int32, little-endian. */
 @Entity(tableName = "ecg_chunks", indices = [Index("sessionId", "startMs")])
 data class EcgChunkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: String,
+    val startMs: Long,
+    val endMs: Long,
+    val sampleCount: Int,
+    val data: ByteArray
+)
+
+/** A block of raw H10 accelerometer samples at full rate (0.38+): see [AccCodec]. */
+@Entity(tableName = "acc_chunks", indices = [Index("sessionId", "startMs")])
+data class AccChunkEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val sessionId: String,
     val startMs: Long,
@@ -219,6 +240,11 @@ interface SessionDao {
     @Query("SELECT * FROM ecg_chunks WHERE sessionId = :id AND endMs >= :fromMs AND startMs <= :toMs ORDER BY startMs")
     suspend fun getEcg(id: String, fromMs: Long, toMs: Long): List<EcgChunkEntity>
     @Query("SELECT COUNT(*) FROM ecg_chunks WHERE sessionId = :id") suspend fun ecgChunkCount(id: String): Int
+    @Insert suspend fun insertAcc(rows: List<AccChunkEntity>)
+    @Query("SELECT * FROM acc_chunks WHERE sessionId = :id AND endMs >= :fromMs AND startMs <= :toMs ORDER BY startMs")
+    suspend fun getAcc(id: String, fromMs: Long, toMs: Long): List<AccChunkEntity>
+    @Query("DELETE FROM acc_chunks WHERE sessionId = :id") suspend fun deleteAcc(id: String)
+    @Query("UPDATE acc_chunks SET sessionId = :to WHERE sessionId = :from") suspend fun moveAcc(from: String, to: String)
 
     @Query("DELETE FROM hr_samples WHERE sessionId = :id") suspend fun deleteHr(id: String)
     @Query("DELETE FROM rr_samples WHERE sessionId = :id") suspend fun deleteRr(id: String)
@@ -227,13 +253,13 @@ interface SessionDao {
     @Query("DELETE FROM markers WHERE sessionId = :id") suspend fun deleteMarkers(id: String)
 
     suspend fun deleteEverything(id: String) {
-        deleteHr(id); deleteRr(id); deletePelvic(id); deleteEcg(id); deleteEmg(id); deleteSensorEvents(id); deleteMarkers(id); deleteSession(id)
+        deleteHr(id); deleteRr(id); deletePelvic(id); deleteEcg(id); deleteAcc(id); deleteEmg(id); deleteSensorEvents(id); deleteMarkers(id); deleteSession(id)
     }
 }
 
 @Database(
-    entities = [SessionEntity::class, HrSampleEntity::class, RrEntity::class, PelvicSampleEntity::class, EcgChunkEntity::class, MarkerEntity::class, EmgSampleEntity::class, SensorEventEntity::class],
-    version = 7,
+    entities = [SessionEntity::class, HrSampleEntity::class, RrEntity::class, PelvicSampleEntity::class, EcgChunkEntity::class, MarkerEntity::class, EmgSampleEntity::class, SensorEventEntity::class, AccChunkEntity::class],
+    version = 8,
     exportSchema = false
 )
 abstract class SessionDatabase : RoomDatabase() {
@@ -254,6 +280,19 @@ abstract class SessionDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `markers` ADD COLUMN `uncertaintyS` INTEGER")
                 db.execSQL("CREATE TABLE IF NOT EXISTS `sensor_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` TEXT NOT NULL, `timestampMs` INTEGER NOT NULL, `device` TEXT NOT NULL, `kind` TEXT NOT NULL, `detail` TEXT NOT NULL)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_sensor_events_sessionId_timestampMs` ON `sensor_events` (`sessionId`, `timestampMs`)")
+            }
+        }
+
+        /** 0.38.0: chest motion, stroking and breathing per second; raw accelerometer at full rate. Additive only. */
+        val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `hr_samples` ADD COLUMN `motionMg` REAL")
+                db.execSQL("ALTER TABLE `hr_samples` ADD COLUMN `strokesPerMin` REAL")
+                db.execSQL("ALTER TABLE `hr_samples` ADD COLUMN `stroking` INTEGER")
+                db.execSQL("ALTER TABLE `hr_samples` ADD COLUMN `breathHold` INTEGER")
+                db.execSQL("ALTER TABLE `hr_samples` ADD COLUMN `breathSource` TEXT")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `acc_chunks` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` TEXT NOT NULL, `startMs` INTEGER NOT NULL, `endMs` INTEGER NOT NULL, `sampleCount` INTEGER NOT NULL, `data` BLOB NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_acc_chunks_sessionId_startMs` ON `acc_chunks` (`sessionId`, `startMs`)")
             }
         }
 
@@ -297,9 +336,30 @@ abstract class SessionDatabase : RoomDatabase() {
         }
         fun get(context: Context): SessionDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, SessionDatabase::class.java, "sarah_monitor_sessions.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build().also { instance = it }
         }
+    }
+}
+
+/** Packs raw accelerometer samples (offset int32, x/y/z int16 milli-g; little-endian) into [AccChunkEntity.data]. */
+object AccCodec {
+    fun encode(startMs: Long, t: LongArray, x: IntArray, y: IntArray, z: IntArray): ByteArray {
+        val b = java.nio.ByteBuffer.allocate(t.size * 10).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in t.indices) {
+            b.putInt((t[i] - startMs).toInt())
+            b.putShort(x[i].coerceIn(-32768, 32767).toShort()); b.putShort(y[i].coerceIn(-32768, 32767).toShort()); b.putShort(z[i].coerceIn(-32768, 32767).toShort())
+        }
+        return b.array()
+    }
+
+    /** (timestamps, x, y, z) in milli-g. */
+    fun decode(c: AccChunkEntity): List<IntArray> {
+        val b = java.nio.ByteBuffer.wrap(c.data).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val n = c.data.size / 10
+        val t = IntArray(n); val x = IntArray(n); val y = IntArray(n); val z = IntArray(n)
+        for (i in 0 until n) { t[i] = b.getInt(); x[i] = b.getShort().toInt(); y[i] = b.getShort().toInt(); z[i] = b.getShort().toInt() }
+        return listOf(t, x, y, z)
     }
 }
 

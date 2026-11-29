@@ -20,6 +20,29 @@ data class QualitySpan(val quality: PressureQuality, val startMs: Long, val endM
  * Original samples are never changed: this is computed on the fly, so a better algorithm can re-read old sessions.
  */
 object PressureReview {
+    /**
+     * 0.25–0.37 stopped analysing pressure when the resting floor slid ("rest level shifted") and stored those
+     * samples as [PressureQuality.BaselineShift]. The raw signal there is healthy (his 11-26 climax is in one), so
+     * review re-bases each such stretch to its own resting floor and analyses it ([PressureQuality.Rebased]). Raw
+     * pressure is untouched; only above-rest and quality change, on the fly.
+     */
+    fun rebase(samples: List<PelvicSampleEntity>): List<PelvicSampleEntity> {
+        if (samples.none { it.quality == PressureQuality.BaselineShift.name }) return samples
+        val out = samples.toMutableList()
+        var i = 0
+        while (i < out.size) {
+            if (out[i].quality != PressureQuality.BaselineShift.name) { i++; continue }
+            var j = i
+            while (j + 1 < out.size && out[j + 1].quality == PressureQuality.BaselineShift.name) j++
+            val span = out.subList(i, j + 1)
+            val head = span.filter { it.timestampMs - span.first().timestampMs <= 60_000L }.mapNotNull { it.aboveRestKpa }
+            val floor = if (head.size >= 10) PelvicProcessor.percentile(head, 0.2) else 0.0
+            for (k in i..j) out[k] = out[k].copy(aboveRestKpa = out[k].aboveRestKpa?.let { it - floor }, quality = PressureQuality.Rebased.name)
+            i = j + 1
+        }
+        return out
+    }
+
     const val REPLAY_TAIL_MS = 10_000L
     const val POINT_EXCLUSION_MS = 30_000L
     /** Same as the live processor: after a gap this long the signal re-stabilizes before it counts. */

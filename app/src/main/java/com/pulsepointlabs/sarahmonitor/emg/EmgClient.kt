@@ -26,6 +26,12 @@ enum class EmgLink(val label: String) {
 object EmgSettings {
     private var prefs: android.content.SharedPreferences? = null
     val names = MutableStateFlow(listOf("Perineum", "Sensor 2"))
+    /**
+     * Where each channel's electrodes sit, so a channel means something: perineum (a tonic rise there marks the point
+     * of no return; bursts with the pelvic pulses, expulsion), lower abdomen (bracing: plateau or strain), or other.
+     */
+    val placements = MutableStateFlow(listOf("Perineum", "Other"))
+    val PLACEMENTS = listOf("Perineum", "Lower abdomen", "Other")
 
     @Synchronized
     fun load(c: Context, processor: EmgProcessor) {
@@ -33,6 +39,7 @@ object EmgSettings {
         val p = c.applicationContext.getSharedPreferences("sarahmonitor_emg", Context.MODE_PRIVATE)
         prefs = p
         names.value = listOf(p.getString("name0", "Perineum")!!, p.getString("name1", "Sensor 2")!!)
+        placements.value = listOf(p.getString("place0", "Perineum")!!, p.getString("place1", "Other")!!)
         processor.setNames(names.value)
         for (i in 0..1) {
             val r = p.getFloat("rest$i", -1f).takeIf { it >= 0 }?.toDouble()
@@ -40,6 +47,11 @@ object EmgSettings {
             processor.setCalibration(i, r, h)
         }
         processor.onCalibrated = { ch, r, h -> p.edit().putFloat("rest$ch", r.toFloat()).putFloat("hold$ch", h.toFloat()).apply() }
+    }
+
+    fun setPlacement(i: Int, place: String) {
+        placements.value = placements.value.toMutableList().also { it[i] = place }
+        prefs?.edit()?.putString("place$i", place)?.apply()
     }
 
     fun setName(i: Int, name: String, processor: EmgProcessor) {

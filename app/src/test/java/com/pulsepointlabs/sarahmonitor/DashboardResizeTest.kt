@@ -23,4 +23,13 @@ class DashboardResizeTest {
     @Test fun emptyBoardIsFine() {
         assertEquals(1f, FitLayout.scrollStretch(emptyList(), 700f), 0f)
     }
+
+    @Test fun aSlightlyTallBoardFitsTheScreenInsteadOfCuttingOff() {
+        val g = com.pulsepointlabs.sarahmonitor.ui.GridLayoutEngine
+        org.junit.Assert.assertEquals(16, g.fitRows(12))
+        org.junit.Assert.assertEquals(16, g.fitRows(16))
+        org.junit.Assert.assertEquals(20, g.fitRows(20))      // full screen on DeX: the Load / HRV trend row was cut off
+        org.junit.Assert.assertEquals(24, g.fitRows(24))
+        org.junit.Assert.assertEquals(16, g.fitRows(30))      // much taller: scrolls rather than squash every card
+    }
 }

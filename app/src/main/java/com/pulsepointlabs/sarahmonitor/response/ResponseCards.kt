@@ -263,6 +263,8 @@ fun NearClimaxCard() {
     }
 }
 
+private val SHORT_FAMILY = mapOf("heart rate" to "HR", "pelvic tone" to "tone", "pelvic pulses" to "pulses", "breathing" to "breath", "stroking" to "strokes")
+
 /** Bars for approach, plateau, recovery and signal agreement (Sarah's threshold load matrix). */
 @Composable
 fun MatrixCard() {
@@ -279,14 +281,18 @@ fun MatrixCard() {
         Triple("Approach", st.approach, approachColor(st.approach)),
         Triple("Plateau", st.plateau, MonitorColors.rmssd),
         Triple("Recovery", st.recovery, MonitorColors.pelvic),
-        Triple("Agreement", (st.confirmations * 100 / 5).coerceAtMost(100), MonitorColors.sdnn)
+        // Signal families voting 50+ out of the ones connected, named in the label ("HR · HRV · tone").
+        Triple(
+            st.agreeing.joinToString(" · ") { SHORT_FAMILY[it] ?: it }.ifBlank { "Agreement" },
+            if (st.votes.isEmpty()) 0 else st.agreeing.size * 100 / st.votes.size, MonitorColors.sdnn
+        )
     )
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceEvenly) {
         CardTitle(if (exploring) "Response matrix" else "Threshold matrix", MonitorColors.text)
         rows.forEach { (label, v, c) ->
             val f by animateFloatAsState(v / 100f, tween(600), label = label)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(label, color = MonitorColors.label, fontSize = s.sp(12f), modifier = Modifier.weight(0.34f), maxLines = 1)
+                Text(label, color = MonitorColors.label, fontSize = s.sp(13f), modifier = Modifier.weight(0.34f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Canvas(Modifier.weight(0.52f).height(s.dp(14f))) {
                     drawRoundRect(MonitorColors.panelBorder, size = size, cornerRadius = CornerRadius(size.height / 2))
                     drawRoundRect(c, size = Size(size.width * f.coerceIn(0f, 1f), size.height), cornerRadius = CornerRadius(size.height / 2))
@@ -427,6 +433,9 @@ fun RespirationCard() {
             Stat("Motion", m?.let { "%.0f mg".format(it) } ?: "--", when {
                 m == null -> MonitorColors.label; m >= 180 -> MonitorColors.alarm; m >= 90 -> MonitorColors.warn; else -> MonitorColors.good
             }, Modifier.weight(1f))
+            // Stroking rate from the chest strap, and a held breath (always shown; "--" without a reading).
+            Stat("Strokes", when (st.stroking) { true -> st.strokesPerMin?.let { "%.0f".format(it) } ?: "--"; false -> "pause"; null -> "--" }, MonitorColors.load, Modifier.weight(1f))
+            Stat("Breath", if (st.breathSource == null) "--" else if (st.breathHold) "held" else "free", if (st.breathHold) ClimaxPink else MonitorColors.pelvic, Modifier.weight(1f))
         }
     }
 }

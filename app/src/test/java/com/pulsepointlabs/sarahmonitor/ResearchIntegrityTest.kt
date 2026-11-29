@@ -82,16 +82,14 @@ class ResearchIntegrityTest {
         assertEquals(PressureQuality.SuspectedDisplacement, faulted.quality)
         assertFalse(faulted.holding)
         assertTrue(p.drainEvents().any { it.kind == "suspected_displacement" })
-        // Pressure comes back: the fault stays until the user acts (never recalibrated away silently).
-        t = feed(p, t, 5.0) { 6.0 }
-        t = feed(p, t, 1.0) { 8.0 } // a squeeze while faulted
-        val still = p.ingest(t, 6.0)
-        assertEquals(PressureQuality.SuspectedDisplacement, still.quality)
-        assertEquals(0, still.pulseCount)
-        // Recapturing rest is the user recalibrating: logging resumes.
-        p.startCapture(CaptureKind.Rest, t)
+        // A squeeze right after, while still faulted, doesn't count.
+        t = feed(p, t, 1.0) { 8.0 }
+        assertEquals(0, p.ingest(t, 6.0).pulseCount)
+        // Back where a seated sensor reads for 5 s: it clears itself (0.38), settles 2 s, and logging carries on.
         t = feed(p, t, 5.2) { 6.0 }
+        t = feed(p, t, 2.1) { 6.0 }
         assertEquals(PressureQuality.Valid, p.ingest(t, 6.0).quality)
+        assertTrue(p.drainEvents().any { it.kind == "auto_resumed" })
     }
 
     @Test fun briefDipIsIgnored() {
@@ -112,11 +110,15 @@ class ResearchIntegrityTest {
         assertEquals(6.0, p.ingest(t + 100, 6.0).restKpa!!, 0.05)
     }
 
-    @Test fun negativeBaselineShiftIsFlagged() {
+    @Test fun negativeBaselineShiftReBasesTheRest() {
         val p = PelvicProcessor()
         var t = calibrated(p)
         t = feed(p, t, 60.0) { 4.5 } // re-seated lower: 1.5 kPa under rest, not enough for displacement
-        assertEquals(PressureQuality.BaselineShift, p.ingest(t, 4.5).quality)
+        // 0.38: the rest follows it and analysis carries on (it used to stop until rest was recaptured).
+        val s = p.ingest(t, 4.5)
+        assertEquals(PressureQuality.Rebased, s.quality)
+        assertEquals(4.5, s.restKpa!!, 0.1)
+        assertTrue(p.drainEvents().any { it.kind == "rest_rebased" })
     }
 
     @Test fun reportedProblemStopsAnalysis() {

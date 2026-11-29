@@ -65,6 +65,60 @@ data class SessionData(
     /** The pressure analysis for this session (quality-aware, annotation exclusions applied). Computed once. */
     val pelvicSummary: PelvicSummary by lazy { SessionAnalysis.pelvic(pelvic, markers, pelvicQuality) }
 
+    /** Whether the Howl e-stim was delivering at a time (from its recorded state changes). */
+    val estimActive: (Long) -> Boolean by lazy {
+        val states = sensorEvents.filter { it.device == "howl" && it.kind == "state" }.sortedBy { it.timestampMs }
+        val spans = mutableListOf<LongRange>()
+        var on: Long? = null
+        states.forEach { e ->
+            val d = e.detail
+            val power = Regex("A (\\d+) · B (\\d+)").find(d)?.let { (it.groupValues[1].toIntOrNull() ?: 0) + (it.groupValues[2].toIntOrNull() ?: 0) } ?: 0
+            val active = d.contains("playing") && !d.contains("muted") && power > 0
+            if (active && on == null) on = e.timestampMs
+            if (!active && on != null) { spans += on!!..e.timestampMs; on = null }
+        }
+        on?.let { spans += it..Long.MAX_VALUE }
+        val f: (Long) -> Boolean = { t -> spans.any { t in it } }
+        f
+    }
+
+    /**
+     * Pelvic pulses riding on the tone, from usable pressure ([com.pulsepointlabs.sarahmonitor.core.PelvicSignal]),
+     * each flagged "possibly e-stim" when the Howl was delivering. Computed once.
+     */
+    val pelvicPeaks: List<com.pulsepointlabs.sarahmonitor.core.PelvicPulsePeak> by lazy {
+        val idx = pelvic.indices.filter { pelvicQuality[it].usable && pelvic[it].aboveRestKpa != null }
+        if (idx.size < 20) emptyList() else {
+            // Separate runs of usable pressure (a gap over 2 s starts a new run), each read on its own.
+            val runs = mutableListOf<MutableList<Int>>()
+            idx.forEach { i -> val last = runs.lastOrNull()?.lastOrNull(); if (last == null || pelvic[i].timestampMs - pelvic[last].timestampMs > 2_000L) runs += mutableListOf(i) else runs.last() += i }
+            runs.filter { it.size >= 20 }.flatMap { r ->
+                com.pulsepointlabs.sarahmonitor.core.PelvicSignal.pulses(
+                    r.map { pelvic[it].timestampMs }.toLongArray(), r.map { pelvic[it].aboveRestKpa!! }.toDoubleArray(), estimActive = estimActive
+                )
+            }
+        }
+    }
+
+    /** The expulsion pattern, if the pressure shows one (the climax's contractions). */
+    val expulsions: List<com.pulsepointlabs.sarahmonitor.core.ExpulsionTrain> by lazy {
+        val idx = pelvic.indices.filter { pelvicQuality[it].usable && pelvic[it].aboveRestKpa != null }
+        if (idx.size < 50) emptyList() else {
+            val t = idx.map { pelvic[it].timestampMs }.toLongArray(); val v = idx.map { pelvic[it].aboveRestKpa!! }.toDoubleArray()
+            val tone = com.pulsepointlabs.sarahmonitor.core.PelvicSignal.tone(t, v)
+            // One per climax: look in windows around each tone peak with pulses after it.
+            val out = mutableListOf<com.pulsepointlabs.sarahmonitor.core.ExpulsionTrain>()
+            var from = 0
+            while (from < pelvicPeaks.size) {
+                val rest = pelvicPeaks.subList(from, pelvicPeaks.size)
+                val e = com.pulsepointlabs.sarahmonitor.core.PelvicSignal.expulsion(t, tone, rest) ?: break
+                out += e
+                from += rest.indexOfFirst { it.peakMs > e.lastPulseMs }.let { if (it < 0) rest.size else it }
+            }
+            out
+        }
+    }
+
     val endMs: Long get() = session.endTimeMs ?: listOfNotNull(hr.lastOrNull()?.timestampMs, pelvic.lastOrNull()?.timestampMs, System.currentTimeMillis()).max()
 }
 

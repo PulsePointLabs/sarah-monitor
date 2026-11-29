@@ -81,6 +81,8 @@ object Howl {
 
     /** Called (from a background thread) when anything that matters changes: for the recording. */
     var onChange: (HowlState) -> Unit = {}
+    /** Every poll while it's delivering (about once a second): its play position, so pulses can be lined up with it. */
+    var onTick: (HowlState) -> Unit = {}
 
     private var prefs: android.content.SharedPreferences? = null
     private val lock = Mutex()
@@ -123,6 +125,7 @@ object Howl {
         state.value = s
         if (s.connected) history.value = (history.value + Triple(s.updatedAtMs, s.powerA, s.powerB)).takeLast(240)
         if (before.signature != s.signature) runCatching { onChange(s) }
+        if (s.connected && s.playing && !s.muted && (s.powerA > 0 || s.powerB > 0)) runCatching { onTick(s) }
     }
 
     private fun baseUrl(): String {

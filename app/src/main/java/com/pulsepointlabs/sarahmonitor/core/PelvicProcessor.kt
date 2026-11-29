@@ -100,13 +100,17 @@ class PelvicProcessor {
     private var stabilizeUntilMs: Long? = null
     /** Auto rest only looks at samples from here on (moved forward when the user resumes after a fault). */
     private var autoRestFromMs = Long.MIN_VALUE
+    /** Since when pressure has been back in the plausible range after a suspected displacement. */
+    private var recoveredSince: Long? = null
+    /** Rest was re-based this session (samples after it are stored as [PressureQuality.Rebased]). */
+    private var rebased = false
 
     @Synchronized
     fun reset() {
         trace.clear(); pulses.clear(); capture = null; captureValues.clear(); integrity.reset()
         holdOnsetMs = null; belowSinceMs = null; holdPeak = 0.0
         pulseCount = 0; sessionMax = null; longestHold = null; lastTimestamp = null; message = null
-        logging = false; fault = null; stabilizeUntilMs = null; autoRestFromMs = Long.MIN_VALUE
+        logging = false; fault = null; stabilizeUntilMs = null; autoRestFromMs = Long.MIN_VALUE; recoveredSince = null; rebased = false
     }
 
     /** Clears session statistics (counts, maxima) but keeps rest, reference and the logging state. */
@@ -223,7 +227,29 @@ class PelvicProcessor {
             stabilizeUntilMs = null
             event(timestampMs, "stable", "signal trusted again")
         }
-        if (issue != null && logging && fault == null && capture == null && !stabilizing) raise(timestampMs, issue, pressureKpa, above, rest)
+        if (issue == PressureIntegrity.Issue.BaselineShift && logging && fault == null && capture == null && !stabilizing) {
+            // The resting floor slid and stayed down: the rest follows it and analysis carries on (0.38). Before, this
+            // stopped all pressure analysis until he recaptured rest, which threw away the last builds and the climax.
+            val f = integrity.floor
+            if (f != null && capturedRest != null) {
+                capturedRest = capturedRest!! + f
+                rebased = true
+                integrity.reset()
+                event(timestampMs, "rest_rebased", "rest moved ${com.pulsepointlabs.sarahmonitor.core.Pressure.record(f)} to ${com.pulsepointlabs.sarahmonitor.core.Pressure.record(capturedRest!!)}")
+            }
+        } else if (issue != null && logging && fault == null && capture == null && !stabilizing) raise(timestampMs, issue, pressureKpa, above, rest)
+        // A suspected displacement clears itself once the signal is back where a seated sensor reads.
+        if (fault == PressureQuality.SuspectedDisplacement && above != null) {
+            if (above > -PressureIntegrity.shiftThreshold(restNoise)) {
+                val since = recoveredSince ?: timestampMs.also { recoveredSince = it }
+                if (timestampMs - since >= PressureIntegrity.RECOVER_MS) {
+                    fault = null; recoveredSince = null; integrity.reset()
+                    stabilizeUntilMs = timestampMs + 2_000L
+                    message = "Signal back to normal. Logging."
+                    event(timestampMs, "auto_resumed", "pressure back in range for ${PressureIntegrity.RECOVER_MS / 1000} s")
+                }
+            } else recoveredSince = null
+        }
 
         val quality = quality(timestampMs, rest)
         trace.addLast(PelvicPoint(timestampMs, pressureKpa, above, gap, quality))
@@ -243,6 +269,7 @@ class PelvicProcessor {
         fault != null -> fault!!
         !logging -> PressureQuality.Preview
         rest == null || stabilizeUntilMs?.let { t < it } == true -> PressureQuality.Stabilizing
+        rebased -> PressureQuality.Rebased
         else -> PressureQuality.Valid
     }
 
@@ -297,6 +324,7 @@ class PelvicProcessor {
                 } else {
                     capturedRest = mean
                     restNoise = sd
+                    rebased = false
                     reference = null
                     integrity.reset()
                     val cleared = fault

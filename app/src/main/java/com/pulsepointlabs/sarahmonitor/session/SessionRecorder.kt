@@ -40,6 +40,9 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
     private val ecgUv = ArrayList<Int>()
     private var lastEcgTs = Long.MIN_VALUE
     private var ecgChunks = mutableListOf<EcgChunkEntity>()
+    private val accT = ArrayList<Long>(); private val accX = ArrayList<Int>(); private val accY = ArrayList<Int>(); private val accZ = ArrayList<Int>()
+    private var accChunks = mutableListOf<AccChunkEntity>()
+    private var lastAccTs = Long.MIN_VALUE
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -57,7 +60,7 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
         val now = System.currentTimeMillis()
         val session = SessionEntity(id = UUID.randomUUID().toString(), title = title ?: defaultTitle(now), startTimeMs = now, category = category.name, details = details)
         withContext(Dispatchers.IO) { dao.upsertSession(session) }
-        synchronized(lock) { hr.clear(); rr.clear(); pelvic.clear(); emg.clear(); sensorEvents.clear(); ecgTs.clear(); ecgUv.clear(); ecgChunks.clear(); lastEcgTs = Long.MIN_VALUE }
+        synchronized(lock) { hr.clear(); rr.clear(); pelvic.clear(); emg.clear(); sensorEvents.clear(); ecgTs.clear(); ecgUv.clear(); ecgChunks.clear(); lastEcgTs = Long.MIN_VALUE; accT.clear(); accX.clear(); accY.clear(); accZ.clear(); accChunks.clear(); lastAccTs = Long.MIN_VALUE }
         _active.value = session
         session
     }
@@ -89,6 +92,7 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
             current
         }
         flushEcg(force = true, sessionId = session.id)
+        synchronized(lock) { packAcc(session.id) }
         flush(session.id)
         val endedAt = endAt ?: System.currentTimeMillis()
         return withContext(Dispatchers.IO) {
@@ -111,7 +115,7 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
         val s = withContext(Dispatchers.IO) { dao.getSession(id) } ?: return null
         val live = s.copy(endTimeMs = null)
         withContext(Dispatchers.IO) { dao.upsertSession(live) }
-        synchronized(lock) { hr.clear(); rr.clear(); pelvic.clear(); emg.clear(); sensorEvents.clear(); ecgTs.clear(); ecgUv.clear(); ecgChunks.clear(); lastEcgTs = Long.MIN_VALUE }
+        synchronized(lock) { hr.clear(); rr.clear(); pelvic.clear(); emg.clear(); sensorEvents.clear(); ecgTs.clear(); ecgUv.clear(); ecgChunks.clear(); lastEcgTs = Long.MIN_VALUE; accT.clear(); accX.clear(); accY.clear(); accZ.clear(); accChunks.clear(); lastAccTs = Long.MIN_VALUE }
         _active.value = live
         live
     }
@@ -119,7 +123,31 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
     /** Saves a session's details (live or past) without racing the summary refresh. */
     suspend fun updateDetails(id: String, json: String?) = withContext(Dispatchers.IO) { mutex.withLock { dao.setDetails(id, json) } }
 
-    fun onHeart(snapshot: HeartSnapshot, rrRows: List<RrSampleEntity>, stress: Int? = null, breathsPerMin: Double? = null) {
+    /** Raw H10 accelerometer at full rate, kept in chunks like the ECG (0.38+). */
+    fun onAcc(batch: List<com.pulsepointlabs.sarahmonitor.ble.AccelerometerSample>) {
+        val session = _active.value ?: return
+        synchronized(lock) {
+            batch.forEach {
+                if (it.timestampMs <= lastAccTs) return@forEach
+                lastAccTs = it.timestampMs
+                accT += it.timestampMs; accX += it.xMilliG; accY += it.yMilliG; accZ += it.zMilliG
+            }
+            if (accT.size >= ACC_CHUNK_SAMPLES) packAcc(session.id)
+        }
+    }
+
+    private fun packAcc(sessionId: String) {
+        if (accT.isEmpty()) return
+        val t = accT.toLongArray()
+        accChunks += AccChunkEntity(sessionId = sessionId, startMs = t.first(), endMs = t.last(), sampleCount = t.size,
+            data = AccCodec.encode(t.first(), t, accX.toIntArray(), accY.toIntArray(), accZ.toIntArray()))
+        accT.clear(); accX.clear(); accY.clear(); accZ.clear()
+    }
+
+    /** What the strap's motion and breathing read at this heartbeat packet (0.38+). */
+    data class BodyRead(val motionMg: Double? = null, val strokesPerMin: Double? = null, val stroking: Boolean? = null, val breathHold: Boolean? = null, val breathSource: String? = null)
+
+    fun onHeart(snapshot: HeartSnapshot, rrRows: List<RrSampleEntity>, stress: Int? = null, breathsPerMin: Double? = null, body: BodyRead = BodyRead()) {
         val session = _active.value ?: return
         val t = snapshot.updatedAtMs ?: return
         val bpm = snapshot.heartRate ?: return
@@ -127,7 +155,8 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
             hr += HrSampleEntity(
                 sessionId = session.id, timestampMs = t, bpm = bpm, rmssdMs = snapshot.rmssdMs, sdnnMs = snapshot.sdnnMs,
                 pnn50Percent = snapshot.pnn50Percent, load = snapshot.load.score, contact = snapshot.contact,
-                stress = stress, breathsPerMin = breathsPerMin
+                stress = stress, breathsPerMin = breathsPerMin,
+                motionMg = body.motionMg, strokesPerMin = body.strokesPerMin, stroking = body.stroking, breathHold = body.breathHold, breathSource = body.breathSource
             )
             rrRows.forEach {
                 rr += RrEntity(
@@ -184,8 +213,9 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
             out
         }
         val m = synchronized(lock) { emg.also { emg = mutableListOf() } }
+        val acc = synchronized(lock) { accChunks.also { accChunks = mutableListOf() } }
         val ev = synchronized(lock) { sensorEvents.also { sensorEvents = mutableListOf() } }
-        if (h.isEmpty() && r.isEmpty() && p.isEmpty() && e.isEmpty() && m.isEmpty() && ev.isEmpty()) return
+        if (h.isEmpty() && r.isEmpty() && p.isEmpty() && e.isEmpty() && m.isEmpty() && ev.isEmpty() && acc.isEmpty()) return
         withContext(Dispatchers.IO) {
             runCatching {
                 @Suppress("UNCHECKED_CAST")
@@ -194,6 +224,7 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
                 dao.insertPelvic(p as List<PelvicSampleEntity>); dao.insertEcg(e as List<EcgChunkEntity>)
                 if (m.isNotEmpty()) dao.insertEmg(m)
                 if (ev.isNotEmpty()) dao.insertSensorEvents(ev)
+                if (acc.isNotEmpty()) dao.insertAcc(acc)
             }
         }
     }
@@ -220,7 +251,7 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
             val b = dao.getSession(laterId) ?: return@withLock null
             if (a.active || b.active) return@withLock null
             dao.moveHr(a.id, b.id); dao.moveRr(a.id, b.id); dao.movePelvic(a.id, b.id); dao.moveSensorEvents(a.id, b.id)
-            dao.moveEmg(a.id, b.id); dao.moveEcg(a.id, b.id); dao.moveMarkers(a.id, b.id)
+            dao.moveEmg(a.id, b.id); dao.moveEcg(a.id, b.id); dao.moveAcc(a.id, b.id); dao.moveMarkers(a.id, b.id)
             val details = mergeDetails(a.details, b.details)
             val notes = listOf(a.notes, b.notes).filter { it.isNotBlank() }.joinToString("\n\n")
             val joined = b.copy(title = a.title, startTimeMs = minOf(a.startTimeMs, b.startTimeMs), endTimeMs = maxOf(a.endTimeMs ?: 0L, b.endTimeMs ?: 0L), details = details, notes = notes)
@@ -237,12 +268,15 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) { refreshLiveSummary() }
     }
 
-    /** Rewrites a mark's saved snapshot (e.g. a spoken climax he then confirmed or turned down). */
-    suspend fun updateMarkerSnapshot(sessionId: String, id: String, change: (org.json.JSONObject) -> Unit) = withContext(Dispatchers.IO) {
+    /**
+     * Rewrites a mark's saved snapshot (e.g. a spoken climax he then confirmed or turned down), and optionally moves
+     * it to [newTimestampMs] (a climax placed where the body shows it).
+     */
+    suspend fun updateMarkerSnapshot(sessionId: String, id: String, newTimestampMs: Long? = null, change: (org.json.JSONObject) -> Unit) = withContext(Dispatchers.IO) {
         val m = dao.getMarkers(sessionId).firstOrNull { it.id == id } ?: return@withContext
         val o = runCatching { org.json.JSONObject(m.snapshot ?: "{}") }.getOrDefault(org.json.JSONObject())
         change(o)
-        dao.upsertMarker(m.copy(snapshot = o.toString()))
+        dao.upsertMarker(m.copy(snapshot = o.toString(), timestampMs = newTimestampMs ?: m.timestampMs))
     }
 
     companion object {
@@ -267,6 +301,7 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
             runCatching { org.json.JSONObject(snapshot ?: "{}").optString("climax_status") }.getOrDefault("") !in setOf("unconfirmed", "rejected")
 
         private const val ECG_CHUNK_SAMPLES = 1_300 // about 10 s at 130 Hz
+        private const val ACC_CHUNK_SAMPLES = 500   // 20 s at 25 Hz (or 5 s at 100 Hz)
         private val titleFormat = DateTimeFormatter.ofPattern("EEE MMM d, h:mm a")
         fun defaultTitle(ms: Long): String = "Session · " + Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(titleFormat)
     }

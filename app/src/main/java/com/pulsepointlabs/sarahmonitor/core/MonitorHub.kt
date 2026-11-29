@@ -13,6 +13,9 @@ import com.pulsepointlabs.sarahmonitor.ble.CivetClient
 import com.pulsepointlabs.sarahmonitor.ble.OmronBleClient
 import com.pulsepointlabs.sarahmonitor.session.MarkerPreferences
 import com.pulsepointlabs.sarahmonitor.session.MarkerTypes
+import com.pulsepointlabs.sarahmonitor.core.LivePelvicSignal
+import com.pulsepointlabs.sarahmonitor.core.EdrEstimator
+import com.pulsepointlabs.sarahmonitor.core.StrokeDetector
 import com.pulsepointlabs.sarahmonitor.session.SessionEntity
 import com.pulsepointlabs.sarahmonitor.session.SessionRecorder
 import kotlinx.coroutines.CoroutineScope
@@ -122,6 +125,14 @@ object MonitorHub {
     }
 
     val emgProcessor = com.pulsepointlabs.sarahmonitor.emg.EmgProcessor()
+    /** Pelvic tone, pulses and the expulsion pattern, live (Phase 3). E-stim pulses are flagged. */
+    private val livePelvic = LivePelvicSignal { t ->
+        val h = com.pulsepointlabs.sarahmonitor.howl.Howl.state.value
+        h.connected && h.playing && !h.muted && (h.powerA > 0 || h.powerB > 0) && kotlin.math.abs(h.updatedAtMs - t) < 5_000L
+    }
+    /** Breathing from the ECG; stroking from the chest accelerometer. */
+    private val edr = EdrEstimator()
+    private val strokes = StrokeDetector()
     /** Arduino + MyoWare EMG over USB. */
     lateinit var emgClient: com.pulsepointlabs.sarahmonitor.emg.EmgClient; private set
     private val _emg = MutableStateFlow(com.pulsepointlabs.sarahmonitor.emg.EmgSnapshot())
@@ -284,27 +295,26 @@ object MonitorHub {
         sleepStore = com.pulsepointlabs.sarahmonitor.sleep.SleepStore(app)
         com.pulsepointlabs.sarahmonitor.emg.EmgSettings.load(app, emgProcessor)
         StressVoiceSettings.load(app)
-        var emgAccN = 0; var emgAcc1 = 0.0; var emgAcc2 = 0.0; var emgLastPublish = 0L
+        var emgN = 0; var emgPct1: Double? = null; var emgPct2: Double? = null; var emgLastPublish = 0L
         emgClient = com.pulsepointlabs.sarahmonitor.emg.EmgClient(app) { now, rows ->
             rows.forEachIndexed { i, v ->
                 // Lines in one USB read arrived 10 ms apart (100 Hz sketch).
                 val t = now - (rows.size - 1 - i) * 10L
                 emgProcessor.add(t, v)
-                emgAcc1 += v[0]; emgAcc2 += v.getOrElse(1) { 0 }; emgAccN++
-                if (emgAccN == 4) { // 25 Hz averages into the recording
-                    val snap = emgProcessor.snapshot(t)
-                    recorder.onEmg(com.pulsepointlabs.sarahmonitor.session.EmgSampleEntity(
-                        sessionId = "", timestampMs = t, ch1 = emgAcc1 / 4, ch2 = if (v.size > 1) emgAcc2 / 4 else null,
-                        pct1 = snap.channels.getOrNull(0)?.pct, pct2 = snap.channels.getOrNull(1)?.pct
-                    ))
-                    emgAcc1 = 0.0; emgAcc2 = 0.0; emgAccN = 0
-                }
+                // Every sample at the full 100 Hz goes into the recording (0.38; it used to be 25 Hz averages). The
+                // calibrated % is a smoothed envelope, so it's refreshed every 4th sample.
+                if (emgN++ % 4 == 0) { val snap = emgProcessor.snapshot(t); emgPct1 = snap.channels.getOrNull(0)?.pct; emgPct2 = snap.channels.getOrNull(1)?.pct }
+                recorder.onEmg(com.pulsepointlabs.sarahmonitor.session.EmgSampleEntity(
+                    sessionId = "", timestampMs = t, ch1 = v[0].toDouble(), ch2 = if (v.size > 1) v[1].toDouble() else null, pct1 = emgPct1, pct2 = emgPct2
+                ))
             }
             if (now - emgLastPublish >= 50L) {
                 emgLastPublish = now
                 val snap = emgProcessor.snapshot(now)
                 _emg.value = snap
-                arousal.onEmg(now, snap.peakPct)
+                // Which channel is strongest, and where its electrodes sit.
+                val strongest = snap.channels.withIndex().filter { it.value.pct != null }.maxByOrNull { it.value.pct!! }?.index
+                arousal.onEmg(now, snap.peakPct, strongest?.let { com.pulsepointlabs.sarahmonitor.emg.EmgSettings.placements.value.getOrNull(it) })
             }
         }
         scope.launch {
@@ -319,6 +329,9 @@ object MonitorHub {
         com.pulsepointlabs.sarahmonitor.howl.Howl.load(app)
         com.pulsepointlabs.sarahmonitor.howl.Howl.onChange = { s ->
             recorder.onSensorEvent(System.currentTimeMillis(), "howl", if (s.connected) "state" else "connection", if (s.connected) s.describe() else "disconnected" + (s.error?.let { ": $it" } ?: ""))
+        }
+        com.pulsepointlabs.sarahmonitor.howl.Howl.onTick = { s ->
+            recorder.onSensorEvent(s.updatedAtMs, "howl", "tick", "pos ${s.position?.let { "%.1f".format(java.util.Locale.US, it) } ?: "?"} s · A ${s.powerA} · B ${s.powerB} · ${s.activity?.label ?: s.title ?: "?"}")
         }
         com.pulsepointlabs.sarahmonitor.howl.Howl.start(scope)
         ResponseSettings.load(app)
@@ -353,7 +366,8 @@ object MonitorHub {
                 ))
                 _stress.value = st
                 stressVoice.onStress(reading.timestampMs, st, stressQuietReason(category, resp))
-                recorder.onHeart(snapshot, heartEngine.lastRr, st.score, st.breathsPerMin)
+                recorder.onHeart(snapshot, heartEngine.lastRr, st.score, resp.breathsPerMin ?: st.breathsPerMin,
+                    SessionRecorder.BodyRead(resp.motionMg, resp.strokesPerMin, resp.stroking, resp.breathHold.takeIf { resp.breathSource != null }, resp.breathSource))
                 val t = reading.timestampMs
                 recentRecorder.add(Metric.Hr, t, snapshot.heartRate?.toDouble())
                 recentRecorder.add(Metric.Rmssd, t, snapshot.rmssdMs)
@@ -367,6 +381,9 @@ object MonitorHub {
         scope.launch {
             h10.accelerometerBatches.collect { batch ->
                 heartEngine.addAccelerometer(batch)
+                recorder.onAcc(batch)
+                batch.forEach { strokes.add(it.timestampMs, it.xMilliG, it.yMilliG, it.zMilliG) }
+                batch.lastOrNull()?.let { arousal.onStroke(it.timestampMs, strokes.latest) }
                 batch.forEach {
                     sleepEngine.onAcc(it.timestampMs, it.xMilliG, it.yMilliG, it.zMilliG)
                     arousal.onMotion(it.timestampMs, kotlin.math.abs(kotlin.math.sqrt(it.xMilliG.toDouble() * it.xMilliG + it.yMilliG.toDouble() * it.yMilliG + it.zMilliG.toDouble() * it.zMilliG) - 1000.0))
@@ -374,7 +391,11 @@ object MonitorHub {
             }
         }
         scope.launch {
-            h10.ecgBatches.collect { recorder.onEcg(it) }
+            h10.ecgBatches.collect { batch ->
+                recorder.onEcg(batch)
+                batch.forEach { edr.add(it.timestampMs, it.microvolts) }
+                batch.lastOrNull()?.let { arousal.onBreath(it.timestampMs, edr.latest) }
+            }
         }
         scope.launch {
             var lastPublish = 0L
@@ -386,6 +407,11 @@ object MonitorHub {
                 audio.onPelvic(sample.timestampMs, snapshot)
                 // Only pressure that may be analyzed reaches the arousal read (not preview, calibration or a fault).
                 arousal.onPelvic(sample.timestampMs, snapshot.usableAboveRestKpa, snapshot.holding, snapshot.pulseCount, snapshot.lastPulse)
+                // Tone and pulses (pulses ride on held tone); the expulsion pattern sends the gauge straight up.
+                livePelvic.add(sample.timestampMs, snapshot.usableAboveRestKpa, snapshot.thresholdKpa / 5)
+                val wasExpulsion = _response.value.expulsion
+                arousal.onPelvicSignal(sample.timestampMs, livePelvic.tone, livePelvic.recent(sample.timestampMs, 60_000L), livePelvic.train, livePelvic.starting)
+                if ((livePelvic.train != null || livePelvic.starting) && !wasExpulsion) _response.value = arousal.current()
                 // Pressure can arrive faster than the screen refreshes; publish at most every 33 ms.
                 if (sample.monotonicMs - lastPublish >= 33L || snapshot.capture != null) {
                     lastPublish = sample.monotonicMs
@@ -586,6 +612,11 @@ object MonitorHub {
         val undo = arousal.undoPoint()
         var learned = false
         val climax = recorder.active.value != null && types.any { it in CLIMAX_TYPES } && arousal.isNewClimax(timestampMs)
+        // A climax is placed where the body shows it (the expulsion pattern, else the heart-rate peak): he says it
+        // 15–23 s after. His own time is kept as reported_at.
+        val anchor = if (climax && climaxConfirmed) arousal.climaxAnchor(timestampMs) else null
+        val reportedAt = timestampMs
+        @Suppress("NAME_SHADOWING") val timestampMs = anchor?.first ?: timestampMs
         val waitForYes = climax && !climaxConfirmed
         if (climax && climaxConfirmed) {
             // Marked climaxes teach the arousal engine this person's climax HR rise.
@@ -604,6 +635,7 @@ object MonitorHub {
                 gear?.let { g -> put("gear", org.json.JSONObject().put("id", g.id).put("type", g.type.name).put("label", g.label).put("values", org.json.JSONObject(g.values))) }
                 checkIn.stressFeedback?.let { put("stress_feedback", it) }
                 if (climax) put("climax_status", if (waitForYes) "unconfirmed" else "confirmed")
+                anchor?.let { put("reported_at", reportedAt).put("anchored_to", it.second) }
             }.toString()
         }.getOrNull()
         scope.launch {
@@ -704,12 +736,18 @@ object MonitorHub {
             val undo = arousal.undoPoint()
             var learned = false
             arousal.climaxSample()?.let { ResponseSettings.addClimax(it); learned = true }
-            arousal.onMarker(c.timestampMs, setOf("orgasm"))
+            val anchor = arousal.climaxAnchor(c.timestampMs)
+            arousal.onMarker(anchor?.first ?: c.timestampMs, setOf("orgasm"))
             _response.value = arousal.current()
             val sid = recorder.active.value?.id
             if (sid != null) {
                 pushMark(LastMark(c.markerId, sid, undo, learned, "Climax confirmed", deletes = false))
-                scope.launch { recorder.updateMarkerSnapshot(sid, c.markerId) { it.put("climax_status", "confirmed") } }
+                scope.launch {
+                    recorder.updateMarkerSnapshot(sid, c.markerId, anchor?.first) { o ->
+                        o.put("climax_status", "confirmed")
+                        anchor?.let { o.put("reported_at", c.timestampMs).put("anchored_to", it.second) }
+                    }
+                }
             }
             onDone(true)
             return
@@ -829,6 +867,7 @@ object MonitorHub {
         _stress.value = StressReading()
         _response.value = ResponseState()
         pelvicProcessor.resetStats()
+        livePelvic.reset(); edr.reset(); strokes.reset()
         trendRecorder.clear()
         recentRecorder.clear()
         _recent.value = RecentHistory()

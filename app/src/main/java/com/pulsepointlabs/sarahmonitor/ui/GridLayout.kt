@@ -51,6 +51,15 @@ object GridLayoutEngine {
     const val COLUMNS = 24
     /** Rows that fill one screen height on a wide display. */
     const val SCREEN_ROWS = 16
+    /** A layout taller than one screen fits it when every row keeps at least this share of its usual height. */
+    const val FIT_MIN = 0.65f
+
+    /**
+     * How many rows the screen shows for a layout [rows] tall: all of them when they stay readable (≥ [FIT_MIN] of
+     * the usual height; full screen on DeX used to cut the bottom cards off), else [SCREEN_ROWS] and the board
+     * scrolls. Pure; unit-tested.
+     */
+    fun fitRows(rows: Int): Int = if (rows > SCREEN_ROWS && SCREEN_ROWS.toFloat() / rows >= FIT_MIN) rows else SCREEN_ROWS
 
     val defaultLayout: List<CardSlot> = listOf(
         CardSlot(CardType.HeartRate, 0, 0, 5, 5),

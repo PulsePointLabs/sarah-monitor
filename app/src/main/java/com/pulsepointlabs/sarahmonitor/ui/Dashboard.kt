@@ -494,9 +494,12 @@ private fun GridDashboard(
     val density = LocalDensity.current
     val gapPx = with(density) { GAP_DP.dp.toPx() }
     val colPx = (with(density) { width.toPx() } + gapPx) / GridLayoutEngine.COLUMNS
-    // One screen holds SCREEN_ROWS rows. A taller layout (a card made big) scrolls instead of shrinking every row:
-    // shrinking squashed the other cards until their readings disappeared.
-    val rowPx = (with(density) { height.toPx() } + gapPx) / GridLayoutEngine.SCREEN_ROWS
+    // One screen holds SCREEN_ROWS rows. A layout a little taller than that fits the screen (rows at least
+    // FIT_MIN of their usual height: full screen on DeX cut the bottom cards off); a much taller one scrolls instead
+    // of squashing every card until its readings disappear. Sized from the saved layout, so a drag doesn't resize it.
+    val savedRows = slots.filter { it.visible }.maxOfOrNull { it.bottom } ?: 0
+    val fitRows = GridLayoutEngine.fitRows(savedRows)
+    val rowPx = (with(density) { height.toPx() } + gapPx) / fitRows
     val scrollStepPx = with(density) { SCROLL_STEP_DP.dp.toPx() }
     val edgePx = with(density) { EDGE_GRIP_DP.dp.toPx() }
     var drag by remember { mutableStateOf<DragState?>(null) }
@@ -532,7 +535,7 @@ private fun GridDashboard(
     val bottomRows = maxOf(
         preview.filter { it.visible }.maxOfOrNull { it.bottom } ?: 0,
         slots.filter { it.visible }.maxOfOrNull { it.bottom } ?: 0,
-        GridLayoutEngine.SCREEN_ROWS
+        fitRows
     )
     fun px(slot: CardSlot) = IntOffset((colPx * slot.x).roundToInt(), (rowPx * slot.y).roundToInt())
     fun Float.toDpValue(): Dp = with(density) { this@toDpValue.toDp() }
@@ -541,7 +544,7 @@ private fun GridDashboard(
         colNow * s.x, rowNow * s.y, colNow * (s.x + s.w) - gapPx, rowNow * (s.y + s.h) - gapPx
     )
 
-    Box(Modifier.fillMaxSize().then(if (bottomRows > GridLayoutEngine.SCREEN_ROWS) Modifier.verticalScroll(rememberScrollState()) else Modifier)) {
+    Box(Modifier.fillMaxSize().then(if (bottomRows > fitRows) Modifier.verticalScroll(rememberScrollState()) else Modifier)) {
         Box(
             Modifier
                 .fillMaxWidth()

@@ -18,8 +18,13 @@ enum class PressureQuality(val label: String, val usable: Boolean, val fault: Bo
     Valid("Logging", true),
     /** Pressure fell well below the relaxed rest: the sensor may have slipped or deflated. */
     SuspectedDisplacement("Possible sensor displacement", false, true),
-    /** The resting floor moved well below the captured rest and stayed there. */
+    /**
+     * The resting floor moved well below the captured rest and stayed there. Recorded by 0.25–0.37 as a fault that
+     * stopped analysis; from 0.38 the rest follows it instead ([Rebased]) and old recordings are re-based in review.
+     */
     BaselineShift("Rest level shifted", false, true),
+    /** Rest followed a slow shift of the resting floor (logging continued; above-rest is against the new rest). */
+    Rebased("Logging (rest re-based)", true),
     /** The user said the sensor had a problem (slipped, re-seated, re-inflated). */
     ReportedProblem("Sensor problem reported", false, true),
     /** Recorded before quality states existed (0.24 and earlier). */
@@ -55,15 +60,22 @@ class PressureIntegrity {
     private var shiftSince: Long? = null
     private var floorCache: Double? = null
     private var floorAt = Long.MIN_VALUE
+    /** The resting floor (20th percentile of above-rest over 30 s) when last computed. */
+    val floor: Double? get() = floorCache
+    /** When pressure was last near rest (for telling a sudden drop from a slow slide). */
+    private var nearRestAt: Long? = null
 
     fun reset() {
-        window.clear(); dropSince = null; shiftSince = null; floorCache = null; floorAt = Long.MIN_VALUE
+        window.clear(); dropSince = null; shiftSince = null; floorCache = null; floorAt = Long.MIN_VALUE; nearRestAt = null
     }
 
     /** Feeds one sample; returns the issue whose condition has lasted long enough, or null. */
     fun update(t: Long, pressureKpa: Double, aboveKpa: Double?, restKpa: Double?, restNoiseKpa: Double?, restCaptured: Boolean): Issue? {
         if (aboveKpa == null || restKpa == null) { dropSince = null; shiftSince = null; return null }
-        val drop = isDrop(pressureKpa, aboveKpa, restKpa, restNoiseKpa)
+        if (aboveKpa > -shiftThreshold(restNoiseKpa)) nearRestAt = t
+        // Only a sudden fall counts as the sensor moving: from near rest to far below it within a few seconds. A slow
+        // slide is the rest moving (handled as a shift, which re-bases).
+        val drop = isDrop(pressureKpa, aboveKpa, restKpa, restNoiseKpa) && (dropSince != null || nearRestAt.let { it == null || t - it <= SUDDEN_MS })
         // Displacement samples stay out of the floor: otherwise a slip would be reported again as a shifted rest.
         if (!drop) window.addLast(t to aboveKpa)
         while (window.isNotEmpty() && t - window.first().first > FLOOR_WINDOW_MS) window.removeFirst()
@@ -76,7 +88,8 @@ class PressureIntegrity {
         if (!spanOk) floorCache = null
         else if (floorCache == null || t - floorAt >= 500L) { floorCache = PelvicProcessor.percentile(window.map { it.second }, 0.2); floorAt = t }
         val floor = floorCache
-        val shifted = restCaptured && floor != null && floor <= -shiftThreshold(restNoiseKpa)
+        // The rest follows a slide of the resting floor (re-basing is harmless now, so smaller slides count too).
+        val shifted = restCaptured && floor != null && floor <= -rebaseThreshold(restNoiseKpa)
         shiftSince = if (shifted) shiftSince ?: t else null
         if (shiftSince != null && t - shiftSince!! >= SHIFT_PERSIST_MS) return Issue.BaselineShift
         return null
@@ -98,9 +111,16 @@ class PressureIntegrity {
         const val FLOOR_WINDOW_MS = 30_000L
         const val FLOOR_MIN_SPAN_MS = 20_000L
         const val SHIFT_PERSIST_MS = 15_000L
+        /** A fall from near rest to a displacement level within this long is "sudden". */
+        const val SUDDEN_MS = 3_000L
+        /** After a suspected displacement, this long back in the plausible range clears it on its own. */
+        const val RECOVER_MS = 5_000L
 
         fun dropThreshold(noise: Double?) = max(DROP_MIN_KPA, DROP_NOISE_MULT * (noise ?: 0.0))
         fun shiftThreshold(noise: Double?) = max(SHIFT_MIN_KPA, SHIFT_NOISE_MULT * (noise ?: 0.0))
+        /** A resting floor this far below the rest, held [SHIFT_PERSIST_MS], moves the rest (0.38). */
+        fun rebaseThreshold(noise: Double?) = max(REBASE_MIN_KPA, 4 * (noise ?: 0.0))
+        const val REBASE_MIN_KPA = 0.5
 
         fun isDrop(pressureKpa: Double, aboveKpa: Double, restKpa: Double, noise: Double?): Boolean =
             aboveKpa <= -dropThreshold(noise) ||

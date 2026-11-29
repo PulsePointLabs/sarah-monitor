@@ -20,7 +20,8 @@ object SessionRepository {
         val end = stored.endTimeMs ?: System.currentTimeMillis()
         val hr = dao.getHr(id)
         val rr = dao.getRr(id)
-        val pelvic = dao.getPelvic(id)
+        // Stretches an older version stopped analysing as "rest shifted" are re-based and analysed (raw untouched).
+        val pelvic = PressureReview.rebase(dao.getPelvic(id))
         val markers = dao.getMarkers(id)
         // A session that's still recording has no saved totals yet; work them out from what's recorded so far.
         val session = if (stored.active) SessionAnalysis.summarize(stored, hr, rr, pelvic, markers.size, markers) else stored
@@ -225,7 +226,7 @@ object SessionExport {
     fun csv(data: SessionData): String = buildString {
         val start = data.session.startTimeMs
         // New columns go at the end so existing column positions never move.
-        appendLine("local_time,elapsed_s,hr_bpm,rmssd_ms,sdnn_ms,pnn50_pct,load,stress_est,breaths_per_min,pressure_kpa,above_rest_kpa_mean,above_rest_kpa_max,holding,event,event_note,feeling_1_5,self_stress_0_10,event_snapshot_json,bp,glucose_mg_dl,auto_flags,pressure_quality,rest_kpa,event_source")
+        appendLine("local_time,elapsed_s,hr_bpm,rmssd_ms,sdnn_ms,pnn50_pct,load,stress_est,breaths_per_min,pressure_kpa,above_rest_kpa_mean,above_rest_kpa_max,holding,event,event_note,feeling_1_5,self_stress_0_10,event_snapshot_json,bp,glucose_mg_dl,auto_flags,pressure_quality,rest_kpa,event_source,motion_mg,strokes_per_min,stroking,breath_hold,breath_source,pelvic_pulses,pelvic_pulse_max_kpa,possibly_estim")
         val flags = SessionFlags.detect(data)
         val quality = data.pelvicQuality
         // floorDiv everywhere, so a reading from before the start lands on its own negative second instead of second 0.
@@ -236,6 +237,7 @@ object SessionExport {
         val mBySecond = data.markers.groupBy { second(it.timestampMs) }
         val bpBySecond = data.bp.groupBy { second(it.timestampMs) }
         val gBySecond = data.glucose.groupBy { second(it.timestampMs) }
+        val peaksBySecond = data.pelvicPeaks.groupBy { second(it.peakMs) }
         val seconds = (hrBySecond.keys + pBySecond.keys + mBySecond.keys + bpBySecond.keys + gBySecond.keys).sorted()
         seconds.forEach { sec ->
             val hr = hrBySecond[sec]?.lastOrNull()
@@ -268,7 +270,17 @@ object SessionExport {
             append(q(flags.filter { t + 999 >= it.startMs && t <= it.endMs }.map { it.kind.title }.distinct().joinToString(" | "))).append(',')
             append(worst?.name ?: "").append(',')
             append(p.lastOrNull()?.let { s -> s.aboveRestKpa?.let { "%.3f".format(Locale.US, s.pressureKpa - it) } } ?: "").append(',')
-            append(q(markers.joinToString(" | ") { EventSource.of(it.source).name }))
+            append(q(markers.joinToString(" | ") { EventSource.of(it.source).name })).append(',')
+            // 0.38: chest motion, stroking, breathing, and pelvic pulses riding on the tone.
+            append(hr?.motionMg?.let { "%.0f".format(Locale.US, it) } ?: "").append(',')
+            append(hr?.strokesPerMin?.let { "%.0f".format(Locale.US, it) } ?: "").append(',')
+            append(hr?.stroking?.let { if (it) "1" else "0" } ?: "").append(',')
+            append(hr?.breathHold?.let { if (it) "1" else "0" } ?: "").append(',')
+            append(hr?.breathSource ?: "").append(',')
+            val pk = peaksBySecond[sec].orEmpty()
+            append(if (p.isEmpty() && pk.isEmpty()) "" else pk.size.toString()).append(',')
+            append(pk.maxOfOrNull { it.amplitudeKpa }?.let { "%.2f".format(Locale.US, it) } ?: "").append(',')
+            append(if (pk.isEmpty()) "" else if (pk.any { it.possiblyEstim }) "1" else "0")
             appendLine()
         }
     }

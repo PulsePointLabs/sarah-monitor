@@ -1,0 +1,216 @@
+package com.pulsepointlabs.sarahmonitor.core
+
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sqrt
+
+/** What the chest strap's accelerometer says about stroking at a moment. */
+data class StrokeRead(
+    /** Rhythmic motion (stroking) going on. */
+    val stroking: Boolean,
+    /** Strokes per minute while stroking. */
+    val perMin: Double?,
+    /** Dynamic motion, 90th percentile of the last few seconds (milli-g). */
+    val motionMg: Double,
+    /** How periodic the motion is (autocorrelation 0–1). */
+    val rhythm: Double
+)
+
+/**
+ * Stroking from the H10 accelerometer (on the chest: the arm's rhythm shows up as small periodic chest motion).
+ * Every second it looks at the last [WINDOW_MS]: gravity removed, how big the motion is, and how periodic it is at a
+ * 40–240 per minute rhythm (autocorrelation). Stroking = periodic enough and big enough; otherwise a pause.
+ * Exploratory thresholds, set on synthetic signals; to be checked on his recordings. Pure; unit-tested.
+ */
+class StrokeDetector {
+    private val t = ArrayDeque<Long>()
+    private val m = ArrayDeque<Double>()
+    private var lastRun = 0L
+    var latest: StrokeRead? = null; private set
+
+    fun reset() { t.clear(); m.clear(); lastRun = 0L; latest = null }
+
+    fun add(ms: Long, xMg: Int, yMg: Int, zMg: Int): StrokeRead? {
+        t.addLast(ms); m.addLast(sqrt(xMg.toDouble() * xMg + yMg.toDouble() * yMg + zMg.toDouble() * zMg))
+        while (t.isNotEmpty() && ms - t.first() > WINDOW_MS) { t.removeFirst(); m.removeFirst() }
+        if (ms - lastRun < 1_000L || t.size < 50) return latest
+        lastRun = ms
+        latest = read(t.toLongArray(), m.toDoubleArray())
+        return latest
+    }
+
+    companion object {
+        const val WINDOW_MS = 8_000L
+        const val MIN_RHYTHM = 0.35
+        const val MIN_MOTION_MG = 12.0
+
+        /** One read of a window of acceleration magnitude (mg) sampled about evenly. */
+        fun read(t: LongArray, mag: DoubleArray): StrokeRead {
+            val n = mag.size
+            val rate = (n - 1) * 1000.0 / (t.last() - t.first()).coerceAtLeast(1)
+            // Gravity / posture: subtract a 1 s moving average.
+            val w = (rate).toInt().coerceAtLeast(3)
+            val dyn = DoubleArray(n)
+            var sum = 0.0
+            val q = ArrayDeque<Double>()
+            for (i in 0 until n) {
+                q.addLast(mag[i]); sum += mag[i]
+                if (q.size > w) sum -= q.removeFirst()
+                dyn[i] = mag[i] - sum / q.size
+            }
+            val absSorted = dyn.map { abs(it) }.sorted()
+            val p90 = absSorted[(absSorted.size * 0.9).toInt().coerceAtMost(absSorted.size - 1)]
+            val mean = dyn.average()
+            val v = dyn.map { it - mean }
+            val var0 = v.sumOf { it * it }
+            val minLag = (rate * 0.25).toInt().coerceAtLeast(1)
+            val maxLag = (rate * 1.5).toInt().coerceAtMost(n / 2)
+            val r = DoubleArray(maxLag + 2)
+            if (var0 > 0) for (lag in minLag..maxLag) {
+                var c = 0.0
+                for (i in 0 until n - lag) c += v[i] * v[i + lag]
+                r[lag] = c / var0 * n / (n - lag)
+            }
+            val best = (minLag..maxLag).maxOfOrNull { r[it] } ?: 0.0
+            // The period is the first strong peak (a multiple of it scores about as well and would halve the rate).
+            val bestLag = (minLag..maxLag).firstOrNull { lag -> r[lag] >= 0.85 * best && r[lag] >= r[lag - 1] && r[lag] >= r[lag + 1] } ?: 0
+            val stroking = best >= MIN_RHYTHM && p90 >= MIN_MOTION_MG && bestLag > 0
+            return StrokeRead(stroking, if (stroking) 60.0 * rate / bestLag else null, p90, best.coerceIn(0.0, 1.0))
+        }
+    }
+}
+
+/** Breathing at a moment: rate, whether he's holding his breath, and where it came from. */
+data class BreathRead(val perMin: Double?, val holding: Boolean, val source: String)
+
+/**
+ * Breathing derived from the ECG (ECG-derived respiration): each breath changes the heart's electrical axis and the
+ * chest's impedance, so the R-wave height rises and falls with it. R waves are found in the H10's 130 Hz ECG, their
+ * heights tracked, and breaths counted from that slow wave. A breath hold shows as the wave going flat for 8 s or more
+ * (point of no return / emission often comes with one).
+ *
+ * The old rate (from RR intervals only) sat on a floor of 8–9/min and was missing about half the time. Pure;
+ * unit-tested on synthetic ECG.
+ */
+class EdrEstimator {
+    private val ecgT = ArrayDeque<Long>()
+    private val ecgV = ArrayDeque<Double>()
+    private val beats = ArrayDeque<Pair<Long, Double>>()       // (R time, R height)
+    private var lastR = -1_000_000L
+    private var thresh = 0.0
+    private var lastRun = 0L
+    var latest: BreathRead? = null; private set
+
+    fun reset() { ecgT.clear(); ecgV.clear(); beats.clear(); lastR = -1_000_000L; thresh = 0.0; lastRun = 0L; latest = null }
+
+    fun add(ms: Long, microvolts: Int): BreathRead? {
+        ecgT.addLast(ms); ecgV.addLast(microvolts.toDouble())
+        while (ecgT.isNotEmpty() && ms - ecgT.first() > 2_000L) { ecgT.removeFirst(); ecgV.removeFirst() }
+        detect()
+        while (beats.isNotEmpty() && ms - beats.first().first > HISTORY_MS) beats.removeFirst()
+        if (ms - lastRun >= 1_000L) { lastRun = ms; latest = read(beats.toList(), ms) }
+        return latest
+    }
+
+    /** R detection on the last ~0.3 s: a steep peak well above the recent ones, at least 300 ms after the last. */
+    private fun detect() {
+        val n = ecgV.size
+        if (n < 12) return
+        val i = n - 6   // look at a sample with ~40 ms of signal after it
+        val x = ecgV[i]
+        var isPeak = true
+        for (k in (i - 5)..(i + 5)) if (k != i && ecgV[k] > x) { isPeak = false; break }
+        thresh *= 0.9995
+        if (!isPeak) return
+        // Height above the baseline 120–250 ms before.
+        val ti = ecgT[i]
+        var base = 0.0; var bn = 0
+        for (k in 0 until i) { val dt = ti - ecgT[k]; if (dt in 120..250) { base += ecgV[k]; bn++ } }
+        if (bn == 0) return
+        // The true peak usually falls between samples at 130 Hz; reading the sample itself makes the height wander
+        // as the beat drifts against the sampling, which looks like breathing. Interpolate the peak (parabola).
+        val y0 = ecgV[i - 1]; val y2 = ecgV[i + 1]
+        val den = y0 - 2 * x + y2
+        val off = if (abs(den) > 1e-9) (0.5 * (y0 - y2) / den).coerceIn(-0.5, 0.5) else 0.0
+        val h = (x - 0.25 * (y0 - y2) * off) - base / bn
+        if (h < max(thresh * 0.45, 150.0) || ti - lastR < 300) return
+        thresh = max(thresh, h)
+        lastR = ti
+        beats.addLast(ti to h)
+    }
+
+    companion object {
+        const val HISTORY_MS = 120_000L
+        const val RATE_WINDOW_MS = 40_000L
+
+        /** Rate and hold from R heights (time, height). Pure. */
+        fun read(beats: List<Pair<Long, Double>>, now: Long): BreathRead? {
+            val win = beats.filter { now - it.first <= RATE_WINDOW_MS }
+            if (win.size < 20) return null
+            // Resample the R-height wave at 4 Hz, remove its slow drift (8 s mean), smooth it (1 s).
+            val start = win.first().first; val end = win.last().first
+            val n = ((end - start) / 250).toInt()
+            if (n < 40) return null
+            val wave = DoubleArray(n) { k ->
+                val tk = start + k * 250L
+                val j = win.indexOfFirst { it.first >= tk }.let { if (it <= 0) 1 else it }
+                val (t0, h0) = win[j - 1]; val (t1, h1) = win[j]
+                h0 + (h1 - h0) * ((tk - t0).toDouble() / (t1 - t0).coerceAtLeast(1))
+            }
+            fun movAvg(a: DoubleArray, w: Int) = DoubleArray(a.size) { k -> var s = 0.0; var c = 0; for (q in (k - w / 2)..(k + w / 2)) if (q in a.indices) { s += a[q]; c++ }; s / c }
+            val slow = movAvg(wave, 32)
+            val resp = movAvg(DoubleArray(n) { wave[it] - slow[it] }, 4)
+            val sd = sqrt(resp.sumOf { it * it } / n)
+            if (sd <= 0) return BreathRead(null, false, "ecg")
+            // Breaths: peaks above +0.3 SD at least 1.5 s apart (≤ 40/min).
+            var count = 0; var lastPeak = -100
+            for (k in 1 until n - 1) if (resp[k] > 0.3 * sd && resp[k] >= resp[k - 1] && resp[k] > resp[k + 1] && k - lastPeak >= 6) { count++; lastPeak = k }
+            val minutes = n * 0.25 / 60.0
+            val rate = (count / minutes).takeIf { it in 3.0..45.0 }
+            // Hold: the last 8 s nearly flat next to the breathing before it.
+            val tail = resp.takeLast(32)
+            val tailSd = sqrt(tail.sumOf { it * it } / tail.size)
+            val before = resp.dropLast(32)
+            val beforeSd = if (before.size >= 40) sqrt(before.sumOf { it * it } / before.size) else null
+            val holding = beforeSd != null && tailSd < 0.3 * beforeSd
+            return BreathRead(rate, holding, "ecg")
+        }
+
+        /** The breathing rate to use: ECG-derived when there is one, then chest motion, then the RR-based estimate. */
+        fun best(ecg: BreathRead?, chest: Double?, rr: Double?): BreathRead? = when {
+            ecg?.perMin != null -> ecg
+            chest != null -> BreathRead(chest, ecg?.holding ?: false, "chest")
+            rr != null -> BreathRead(rr, ecg?.holding ?: false, "rr")
+            ecg != null -> ecg
+            else -> null
+        }
+    }
+}
+
+/** Synthetic signals for tests (never real data). */
+object BodyFixtures {
+    /** 130 Hz ECG at [bpm] whose R heights swell and shrink at [breathsPerMin], flat (held) from [holdFromMs]. */
+    fun ecg(seconds: Int, bpm: Double = 70.0, breathsPerMin: Double = 15.0, holdFromMs: Long? = null): Pair<LongArray, IntArray> {
+        val n = seconds * 130
+        val t = LongArray(n) { (it * 1000L) / 130 }
+        val beatMs = 60_000.0 / bpm
+        val v = IntArray(n) { i ->
+            val ms = t[i].toDouble()
+            val inBeat = ms % beatMs                       // ms into this beat
+            val held = holdFromMs != null && ms >= holdFromMs
+            val mod = if (held) 1.0 else 1.0 + 0.15 * kotlin.math.sin(2 * Math.PI * ms / 60_000.0 * breathsPerMin)
+            // A QRS about 60 ms wide (R at 150 ms into the beat) and a T wave at 380 ms: real widths, not rate-scaled.
+            val r = 1100 * mod * kotlin.math.exp(-((inBeat - 150) * (inBeat - 150)) / (2 * 12.0 * 12.0))
+            val tw = 200 * kotlin.math.exp(-((inBeat - 380) * (inBeat - 380)) / (2 * 40.0 * 40.0))
+            (r + tw + 20 * kotlin.math.sin(ms / 3.0)).toInt()
+        }
+        return t to v
+    }
+
+    /** 25 Hz accelerometer: still, or stroking at [perMin] (chest rocks [mg] milli-g). */
+    fun acc(seconds: Int, perMin: Double?, mg: Double = 60.0): List<Triple<Long, Int, Int>> = (0 until seconds * 25).map { i ->
+        val ms = i * 40L
+        val z = 1000 + (perMin?.let { mg * kotlin.math.sin(2 * Math.PI * ms / 60_000.0 * it) } ?: 0.0) + 3 * kotlin.math.sin(ms / 7.0)
+        Triple(ms, 0, z.toInt())
+    }
+}

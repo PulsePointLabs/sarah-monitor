@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -118,6 +120,21 @@ fun EmgSection() {
                     draft, { draft = it; EmgSettings.setName(i, it.take(24), MonitorHub.emgProcessor) },
                     label = { Text("A$i name") }, singleLine = true, modifier = Modifier.weight(1f)
                 )
+            }
+        }
+        // Where the electrodes sit, per channel (what a rise on it means).
+        val places by EmgSettings.placements.collectAsState()
+        places.forEachIndexed { i, place ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("A$i on", color = MonitorColors.label, fontSize = 13.sp, modifier = Modifier.width(48.dp))
+                EmgSettings.PLACEMENTS.forEach { opt ->
+                    val on = opt == place
+                    Text(
+                        opt, color = if (on) MonitorColors.background else MonitorColors.text, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.background(if (on) (if (i == 0) EmgColor else Emg2Color) else MonitorColors.panelBorder, RoundedCornerShape(12.dp))
+                            .then(Modifier.clickable { EmgSettings.setPlacement(i, opt) }).padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
         snap.channels.forEachIndexed { i, c -> ChannelMeter(c, if (i == 0) EmgColor else Emg2Color) }

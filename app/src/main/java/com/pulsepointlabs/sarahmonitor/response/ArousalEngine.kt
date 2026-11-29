@@ -48,8 +48,16 @@ data class NearClimaxBuild(
     val recoveryS: Int? = null,
     /** He said "near climax" (or similar) during it. */
     val voiced: Boolean = false,
-    /** Stroking per minute at the peak, from the chest strap (null until Phase 3's motion read). */
-    val strokesPerMin: Double? = null
+    /** Stroking per minute at the peak, from the chest strap. */
+    val strokesPerMin: Double? = null,
+    /** RMSSD at the peak as a % of his resting RMSSD. */
+    val rmssdPctOfRest: Int? = null,
+    /** Pelvic tone at the peak, kPa above rest. */
+    val tonePeak: Double? = null,
+    /** Breath held around the peak. */
+    val breathHeld: Boolean = false,
+    /** Stroking had stopped when it eased off (a pause) vs kept going. */
+    val easedWhileStroking: Boolean? = null
 ) {
     val durationS: Int get() = (((endMs ?: peakMs) - startMs) / 1000).toInt()
 }
@@ -141,7 +149,24 @@ data class ResponseState(
     /** Moving about (walking, cleaning up): HR rises from that, not arousal. */
     val moving: Boolean = false,
     /** Where the resting HR comes from: "captured" (his quiet minute), "history" (earlier sessions) or "session". */
-    val restSource: String? = null
+    val restSource: String? = null,
+    /** Each signal family's vote toward climax (0–100), for the ones connected. */
+    val votes: Map<String, Int> = emptyMap(),
+    /** The families voting 50+ right now ("which signals agree"). */
+    val agreeing: List<String> = emptyList(),
+    /** This build's HR rise against the highest earlier build's (1.2 = 20% higher). */
+    val stackVsLast: Double? = null,
+    /** Pelvic tone (the slow part of the pressure), kPa above rest. */
+    val toneKpa: Double? = null,
+    /** The expulsion pattern is showing (pulses on falling tone after a tone peak). */
+    val expulsion: Boolean = false,
+    val stroking: Boolean? = null,
+    val strokesPerMin: Double? = null,
+    val breathHold: Boolean = false,
+    /** Where the breathing rate came from: "ecg", "chest" or "rr". */
+    val breathSource: String? = null,
+    /** RMSSD now as a % of his resting RMSSD (his rest is low, about 10–14 ms). */
+    val rmssdPctOfRest: Int? = null
 )
 
 /**
@@ -204,6 +229,19 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     private var renewSince: Long? = null
     private val timeline = ArrayList<TimelinePoint>()
     private var state = ResponseState()
+    // Phase 3 inputs: pelvic tone / pulses / expulsion, breathing, stroking.
+    private var toneKpa: Double? = null
+    private var toneAt = 0L
+    private var pelvicPulses: List<com.pulsepointlabs.sarahmonitor.core.PelvicPulsePeak> = emptyList()
+    private var expTrain: com.pulsepointlabs.sarahmonitor.core.ExpulsionTrain? = null
+    private var lastExpulsion: com.pulsepointlabs.sarahmonitor.core.ExpulsionTrain? = null
+    private var expStartingAt = 0L
+    private var breath: com.pulsepointlabs.sarahmonitor.core.BreathRead? = null
+    private var breathAt = 0L
+    private var stroke: com.pulsepointlabs.sarahmonitor.core.StrokeRead? = null
+    private var strokeAt = 0L
+    private val restRmssdValues = ArrayDeque<Double>()
+    private val restBreathValues = ArrayDeque<Double>()
 
     @Synchronized
     fun setProfile(p: PersonalProfile) { profile = p }
@@ -220,6 +258,8 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         buildMaxHr = null; buildArmed = true; closedAt = 0L; closedAtHr = null
         approachSmooth = null; arousalSmooth = null; rrRecent.clear(); motion.clear()
         capturedRest = null; baselineLow = null; restSource = null; renewSince = null
+        toneKpa = null; toneAt = 0L; pelvicPulses = emptyList(); expTrain = null; lastExpulsion = null; expStartingAt = 0L
+        breath = null; breathAt = 0L; stroke = null; strokeAt = 0L; restRmssdValues.clear(); restBreathValues.clear()
         timeline.clear(); state = ResponseState()
     }
 
@@ -289,6 +329,44 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     @Synchronized
     fun onRr(rr: List<Int>) { rr.forEach { rrRecent.addLast(it) }; while (rrRecent.size > 120) rrRecent.removeFirst() }
 
+    /**
+     * Pelvic tone and pulses from [com.pulsepointlabs.sarahmonitor.core.LivePelvicSignal] (usable pressure only).
+     * [starting] = the first pulses of an expulsion pattern (the gauge goes straight to the top).
+     */
+    @Synchronized
+    fun onPelvicSignal(t: Long, tone: Double?, pulses: List<com.pulsepointlabs.sarahmonitor.core.PelvicPulsePeak>, train: com.pulsepointlabs.sarahmonitor.core.ExpulsionTrain?, starting: Boolean) {
+        toneKpa = tone; if (tone != null) toneAt = t
+        pelvicPulses = pulses
+        expTrain = train
+        if (train != null) lastExpulsion = train
+        val refractory = refractoryUntil?.let { t < it } == true
+        if ((starting || train != null) && !refractory) {
+            if (starting) expStartingAt = t
+            // Straight to the top, now (not at the next heartbeat packet).
+            approachSmooth = 100.0
+            state = state.copy(approach = 100, expulsion = true)
+        }
+    }
+
+    @Synchronized
+    fun onBreath(t: Long, b: com.pulsepointlabs.sarahmonitor.core.BreathRead?) { breath = b; if (b != null) breathAt = t }
+
+    @Synchronized
+    fun onStroke(t: Long, s: com.pulsepointlabs.sarahmonitor.core.StrokeRead?) { stroke = s; if (s != null) strokeAt = t }
+
+    /**
+     * Where a climax he reported at [reportedAt] actually happened, if the body shows it: the first pulse of an
+     * expulsion pattern in the 90 s before (pelvic sensor), else the heart-rate peak in the 45 s before (he says
+     * "climax" 15–23 s after it). Null = keep his time. Returns (time, "expulsion" | "hr_peak").
+     */
+    @Synchronized
+    fun climaxAnchor(reportedAt: Long): Pair<Long, String>? {
+        lastExpulsion?.takeIf { it.firstPulseMs in (reportedAt - 90_000L)..(reportedAt + 5_000L) }?.let { return it.firstPulseMs to "expulsion" }
+        val base = baseline() ?: return null
+        val peak = smooth.filter { it.first in (reportedAt - 45_000L)..reportedAt }.maxByOrNull { it.second } ?: return null
+        return if (peak.second - base >= profile.climaxHrDelta * 0.5 && reportedAt - peak.first >= 3_000L) peak.first to "hr_peak" else null
+    }
+
     /** Chest-strap accelerometer: dynamic acceleration in milli-g. */
     @Synchronized
     fun onMotion(t: Long, dynamicMg: Double) {
@@ -298,7 +376,8 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
 
     /** Strongest calibrated EMG channel, % of its comfortable hold. */
     @Synchronized
-    fun onEmg(t: Long, pct: Double?) { emgPct = pct; emgAt = t }
+    fun onEmg(t: Long, pct: Double?, placement: String? = null) { emgPct = pct; emgAt = t; emgPlacement = placement }
+    private var emgPlacement: String? = null
 
     @Synchronized
     fun onPelvic(t: Long, aboveRestKpa: Double?, holding: Boolean, pulseCount: Int, lastPulse: PelvicPulse?) {
@@ -468,23 +547,56 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         arousalSmooth = arousalSmooth?.let { it + 0.12 * (arousal - it) } ?: arousal
         val arousalI = arousalSmooth!!.roundToInt().coerceIn(0, 100)
 
-        // Approach-to-climax 0–100.
-        var approach = 0.0
-        if (delta != null) approach += (delta / climaxDelta * 62).coerceIn(0.0, 70.0)
-        if (slope > 1.0) approach += (slope * 2.2).coerceIn(0.0, 14.0)
-        approach += when (hrvSignal) { "compressed" -> 12.0; "tightening" -> 7.0; "opening" -> -6.0; else -> 0.0 }
-        approach += (ppm * 1.2).coerceIn(0.0, 12.0)
-        if (holding) approach += 4
-        if (train != null) approach += 10
+        // Approach-to-climax 0–100. Every signal family votes 0–1; heart rate is held to 35 of the 100 and the others
+        // share the other 65 by what's connected. (Before 0.38 heart rate alone could make 70 of it, so a near-climax
+        // build and the climax looked the same.)
         val emg = emgPct?.takeIf { t - emgAt < 3_000L }
-        // EMG adds like Sarah's live prediction: a rise of 18%+ counts, up to +12.
-        if (emg != null && emg >= 18) approach += (emg * 0.16).coerceAtMost(12.0)
-        if (dropFromPeak > 8) approach -= 12
         // Walking about (cleaning up, fetching something) raises HR on its own: without pelvic evidence that's
         // not arousal, so it can't read as "approaching".
         val motionNow = motion.map { it.second }.sorted().let { if (it.isEmpty()) null else it[(it.size * 0.9).toInt().coerceAtMost(it.size - 1)] }
-        val moving = motionNow != null && motionNow >= com.pulsepointlabs.sarahmonitor.hrv.MovementAnalyzer.MILD_MOTION_DYNAMIC_MG
-        if (moving && train == null && ppm < 4) approach = min(approach, 40.0)
+        val st = stroke?.takeIf { t - strokeAt < 5_000L }
+        // Stroking moves the chest rhythmically: that's not "up and about".
+        val moving = motionNow != null && motionNow >= com.pulsepointlabs.sarahmonitor.hrv.MovementAnalyzer.MILD_MOTION_DYNAMIC_MG && st?.stroking != true
+        val tone = toneKpa?.takeIf { t - toneAt < 5_000L }
+        val expulsion = expTrain?.takeIf { t - it.lastPulseMs <= 15_000L }
+        val starting = t - expStartingAt < 5_000L
+        val ppmAll = max(ppm, pelvicPulses.count { t - it.peakMs <= 60_000L })
+        val br = breath?.takeIf { t - breathAt < 10_000L }
+        // His resting RMSSD and breathing, from while HR is near rest.
+        if (delta != null && delta < 6) {
+            rNow?.let { restRmssdValues.addLast(it); while (restRmssdValues.size > 600) restRmssdValues.removeFirst() }
+            br?.perMin?.let { restBreathValues.addLast(it); while (restBreathValues.size > 600) restBreathValues.removeFirst() }
+        }
+        val restR = restRmssdValues.takeIf { it.size >= 30 }?.sorted()?.let { it[it.size / 2] }
+        val restB = restBreathValues.takeIf { it.size >= 20 }?.sorted()?.let { it[it.size / 2] }
+        val votes = linkedMapOf<String, Double>()
+        if (delta != null) votes["heart rate"] = (delta / climaxDelta + max(0.0, slope - 1.0) * 0.02).coerceIn(0.0, 1.0)
+        if (rNow != null && (restR != null && restR >= 3 || ratio != null))
+            votes["HRV"] = (if (restR != null && restR >= 3) (1 - rNow / restR) / 0.6 else (1 - ratio!!) / 0.5).coerceIn(0.0, 1.0)
+        if (tone != null) votes["pelvic tone"] = (tone / 4.0).coerceIn(0.0, 1.0)
+        if (tone != null || pelvic.isNotEmpty()) votes["pelvic pulses"] = if (expulsion != null || train != null || starting) 1.0 else (ppmAll / 10.0).coerceIn(0.0, 1.0)
+        // EMG means most on the perineum (tonic rise = point of no return); abdominal bracing less; elsewhere least.
+        if (emg != null) votes["EMG"] = (((emg - 10) / 50) * when (emgPlacement) { "Perineum", null -> 1.0; "Lower abdomen" -> 0.6; else -> 0.4 }).coerceIn(0.0, 1.0)
+        if (br != null) votes["breathing"] = when {
+            br.holding -> 1.0
+            br.perMin != null && restB != null -> ((br.perMin / restB - 1) / 0.6).coerceIn(0.0, 1.0)
+            else -> 0.0
+        }
+        if (st != null) votes["stroking"] = if (st.stroking) (0.5 + ((st.perMin ?: 60.0) - 60.0) / 240.0).coerceIn(0.5, 1.0) else 0.0
+        val others = votes.keys.filter { it != "heart rate" }
+        val otherW = others.sumOf { FAMILY_WEIGHTS.getValue(it) }
+        var approach = (votes["heart rate"] ?: 0.0) * HR_SHARE +
+            if (otherW > 0) others.sumOf { votes.getValue(it) * FAMILY_WEIGHTS.getValue(it) } / otherW * (100.0 - HR_SHARE) else 0.0
+        // Heart rate on its own can't claim near climax.
+        if (others.isEmpty()) approach = min((votes["heart rate"] ?: 0.0) * 60.0, 60.0)
+        val agreeing = votes.filter { it.value >= 0.5 }.keys.toList()
+        // Against this session's earlier builds: higher than the last top build nudges it up (stacking).
+        val prevTop = builds.filter { it.ended == "eased off" }.mapNotNull { it.hrRise }.maxOrNull()
+        val stackVsLast = if (delta != null && prevTop != null && prevTop > 3) delta / prevTop else null
+        if (stackVsLast != null && stackVsLast > 1) approach += min(5.0, (stackVsLast - 1) * 20)
+        // Easing off pulls it down, but not while pulses or a hold are going on.
+        if (dropFromPeak > 8 && !holding && train == null && expulsion == null && !starting) approach -= 12
+        if (moving && train == null && expulsion == null && ppmAll < 4) approach = min(approach, 40.0)
         // After a climax, the body building again (approach back over 60, or HR climbing back toward his climax
         // range) for 20 s means it wasn't one, or he's going again: back to the build phases. Before this, one
         // false climax locked the rest of the session in Recovery with the meter capped at 15.
@@ -500,14 +612,19 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         val refractory = refractoryUntil?.let { t < it } == true
         if (refractory) approach = min(approach, 15.0)
         // Caps: a fresh build or early session can't claim "near climax" on HR alone.
-        val confirmations = listOf(
+        val confirmations = max(listOf(
             (delta ?: 0.0) >= 12 && buildS >= 60, hrvSignal == "compressed" || hrvSignal == "tightening",
-            slope >= 1.5 && buildS >= 45, ppm >= 4, train != null, holding, (emg ?: 0.0) >= 18
-        ).count { it }
+            slope >= 1.5 && buildS >= 45, ppmAll >= 4, train != null || expulsion != null, holding, (emg ?: 0.0) >= 18
+        ).count { it }, agreeing.size)
         val minutes = (t - (start ?: t)) / 60_000.0
         if (buildS < 45 && confirmations < 2) approach = min(approach, 45.0)
         if (minutes < 5 && confirmations < 3) approach = min(approach, 50.0)
-        approachSmooth = approachSmooth?.let { it + 0.12 * (approach.coerceIn(0.0, 100.0) - it) } ?: approach.coerceIn(0.0, 100.0)
+        // The expulsion pattern: straight to the top.
+        if ((expulsion != null || starting) && !refractory) approach = 100.0
+        // Fast up (about a second), slow down (about 8 s): it used to lag ~8 s, as long as expulsion lasts.
+        val target = approach.coerceIn(0.0, 100.0)
+        approachSmooth = approachSmooth?.let { prev -> prev + (if (target > prev) 0.5 else 0.12) * (target - prev) } ?: target
+        if ((expulsion != null || starting) && !refractory) approachSmooth = 100.0
         // No slow fade from "close" after he's come: it drops at once.
         if (refractory) approachSmooth = min(approachSmooth!!, 15.0)
         val approachI = approachSmooth!!.roundToInt().coerceIn(0, 100)
@@ -518,10 +635,14 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         // Climax signature → candidate for the user to confirm. One detected climax per 15 minutes at most (a
         // detector that found three in one session was counting aftershocks), and none in the refractory period.
         val candidateOk = !refractory && (lastCandidateAt == null || t - lastCandidateAt!! > CANDIDATE_GAP_MS) && (climaxAt == null || t - climaxAt!! > 90_000L)
-        if (train != null && (approachI >= 55 || (delta ?: 0.0) >= climaxDelta * 0.6) && candidateOk) {
+        if (expulsion != null && candidateOk) {
+            lastCandidateAt = t
+            candidate = ClimaxCandidate(expulsion.firstPulseMs, "probable",
+                "${expulsion.count} pelvic pulses on falling tone, gaps widening ${"%.1f".format(expulsion.firstGapS)} → ${"%.1f".format(expulsion.lastGapS)} s (expulsion pattern)")
+        } else if (train != null && (approachI >= 55 || (delta ?: 0.0) >= climaxDelta * 0.6) && candidateOk) {
             lastCandidateAt = t
             candidate = ClimaxCandidate(t, "probable", "${train.first} rhythmic contractions about ${"%.1f".format(train.second)} s apart at high arousal")
-        } else if (train == null && pelvic.isEmpty() && peakApproach >= 85 && dropFromPeak >= 10 && candidateOk && !moving) {
+        } else if (train == null && pelvic.isEmpty() && tone == null && peakApproach >= 85 && dropFromPeak >= 10 && candidateOk && !moving) {
             lastCandidateAt = t
             candidate = ClimaxCandidate(t, "possible", "HR peaked near your climax range, then dropped ${dropFromPeak.roundToInt()} bpm")
         }
@@ -565,7 +686,13 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         if (pAvg != null) signals += "Pelvic floor ${com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(pAvg)} above rest (30 s avg)" + if (ppm > 0) ", $ppm contractions/min" else ""
         if (train != null) signals += "Rhythmic contraction train: ${train.first} at ~${"%.1f".format(train.second)} s"
         if (holding) signals += "Holding a contraction"
-        emg?.let { signals += "EMG ${it.roundToInt()}% of your calibrated hold" }
+        tone?.let { signals += "Pelvic tone ${com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(it)} above rest" }
+        if (expulsion != null) signals += "Expulsion pattern: ${expulsion.count} pulses on falling tone, gaps widening"
+        else if (starting) signals += "Pulses starting on falling tone"
+        if (br?.holding == true) signals += "Breath held"
+        st?.let { signals += if (it.stroking) "Stroking about ${it.perMin?.roundToInt()} a minute" else "Pause in stroking" }
+        if (agreeing.isNotEmpty()) signals += "Agreeing: " + agreeing.joinToString(", ")
+        emg?.let { signals += "EMG ${it.roundToInt()}% of your calibrated hold" + (emgPlacement?.let { p -> " (${p.lowercase()})" } ?: "") }
         if (buildS >= 30) signals += "Building for ${buildS / 60}:${"%02d".format(buildS % 60)}"
         if (plateauS >= 30) signals += "Plateau for ${plateauS / 60}:${"%02d".format(plateauS % 60)}"
         if (!profile.learned) signals += "Approach uses a generic 30 bpm climax rise until you've marked a couple of climaxes"
@@ -587,7 +714,9 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             peakApproach >= 60 && dropFromPeak >= 4 -> (dropFromPeak * 5 + if (hrvSignal == "opening") 20 else 0).coerceAtMost(90.0)
             else -> 0.0
         }.roundToInt().coerceIn(0, 100)
-        val breaths = com.pulsepointlabs.sarahmonitor.sleep.SleepMath.breathsFromRr(rrRecent.toList())
+        val rrBreaths = com.pulsepointlabs.sarahmonitor.sleep.SleepMath.breathsFromRr(rrRecent.toList())
+        val breathBest = com.pulsepointlabs.sarahmonitor.core.EdrEstimator.best(br, null, rrBreaths)
+        val breaths = breathBest?.perMin
         val motionMg = motion.map { it.second }.sorted().let { if (it.isEmpty()) null else it[(it.size * 0.9).toInt().coerceAtMost(it.size - 1)] }
 
         // Near-climax builds: one opens when approach reaches BUILD_OPEN, HR holds a good share of his climax rise, or
@@ -609,8 +738,11 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         } else {
             var b = o
             if (approachI >= b.peakApproach) b = b.copy(
-                peakMs = t, peakApproach = approachI, peakHr = hrNow, hrRise = delta, rmssdAtPeak = rNow, rmssdRatioAtPeak = ratio, breathsAtPeak = breaths
+                peakMs = t, peakApproach = approachI, peakHr = hrNow, hrRise = delta, rmssdAtPeak = rNow, rmssdRatioAtPeak = ratio, breathsAtPeak = breaths,
+                rmssdPctOfRest = if (rNow != null && restR != null && restR > 0) (rNow / restR * 100).roundToInt() else null,
+                tonePeak = listOfNotNull(b.tonePeak, tone).maxOrNull(), strokesPerMin = st?.perMin ?: b.strokesPerMin
             )
+            if (br?.holding == true) b = b.copy(breathHeld = true)
             pAvg?.let { buildPelvicSum += it; buildPelvicN++ }
             b = b.copy(
                 pelvicAvg = if (buildPelvicN > 0) buildPelvicSum / buildPelvicN else null,
@@ -628,7 +760,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
                 buildArmed = false; closedAt = t; closedAtHr = hrNow
                 // A blip that never got anywhere isn't a build.
                 if (b.peakApproach < 30 && rise < riseNeeded && !b.voiced) openBuild = null
-                else closeBuild(b.copy(endMs = t, ended = "eased off"))
+                else closeBuild(b.copy(endMs = t, ended = "eased off", easedWhileStroking = st?.stroking))
             }
         }
         // How fast the last eased-off build settled: peak to 10 bpm below it (given up after 5 minutes).
@@ -655,7 +787,11 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             peakHr = recentPeak, confirmations = confirmations, breathsPerMin = breaths, motionMg = motionMg, emgPct = emg,
             candidate = candidate, timeline = timeline.toList(), sessionStartMs = start, learned = profile.learned,
             sinceClimaxS = firstClimaxAt?.let { ((t - it) / 1000).toInt() }, refractory = refractory, moving = moving,
-            restSource = restSource
+            restSource = restSource,
+            votes = votes.mapValues { (it.value * 100).roundToInt() }, agreeing = agreeing, stackVsLast = stackVsLast,
+            toneKpa = tone, expulsion = (expulsion != null || starting) && !refractory, stroking = st?.stroking, strokesPerMin = st?.perMin,
+            breathHold = br?.holding == true, breathSource = breathBest?.source,
+            rmssdPctOfRest = if (rNow != null && restR != null && restR > 0) (rNow / restR * 100).roundToInt() else null
         )
     }
 
@@ -665,6 +801,10 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         private const val CANDIDATE_GAP_MS = 15 * 60_000L
         /** Without a captured rest, "rest" stays within this of his usual resting HR. */
         const val HISTORY_MARGIN = 6.0
+        /** Heart rate's share of the approach score (the plan: about 35%). */
+        const val HR_SHARE = 35.0
+        /** How much each other family counts, relative to each other (shared out over the other 65). */
+        val FAMILY_WEIGHTS = mapOf("HRV" to 20.0, "pelvic tone" to 18.0, "pelvic pulses" to 12.0, "EMG" to 10.0, "breathing" to 12.0, "stroking" to 8.0)
         private val GOING_AGAIN = setOf("near", "arousal", "plateau")
         /** A near-climax build opens at this approach (or on a held share of his climax rise). */
         const val BUILD_OPEN = 45

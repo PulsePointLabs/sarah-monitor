@@ -423,6 +423,39 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - `NoEdgingWordsTest` scans every string literal in the app for edge/edging (allows his-words regexes, old-data ids,
   "never call it edging", and screen geometry). `NearClimaxBuildsTest` incl. his §7 shapes (5 builds; 3 builds).
 
+## 0.38.0 (Phase 3: signal processing; DeX full screen fits)
+
+- CIVET rest: a slow slide of the resting floor (≥ 0.5 kPa or 4× noise, 15 s) re-bases the rest (`rest_rebased`,
+  quality `Rebased`, usable) instead of the old BaselineShift fault that stopped analysis (it threw away his 11-26 last
+  builds + climax). Displacement only for a *sudden* fall (from near rest within 3 s); it clears itself after 5 s back
+  in range (`auto_resumed`). Review re-bases stored BaselineShift stretches (`PressureReview.rebase`, raw untouched).
+- `core/PelvicSignal.kt`: tone (3 s mean) / pulses (local 20th-pct baseline ±1.5 s, peaks ≥ 0.25 kPa or 4× noise,
+  ≥ 400 ms apart, parabolic peak interpolation, width/area/interval; force approximate at 10 Hz). `expulsion()`:
+  ≥ 5 pulses, first gaps 0.45–1.6 s, widening, tone falling, tone peak in the 20 s before. `expulsionStart()`: first
+  3 pulses on a high held tone (live gauge). `LivePelvicSignal` re-reads 60 s every 300 ms (pulses ~0.7 s late).
+  E-stim: pulses flagged `possiblyEstim` while Howl is delivering; Howl play position logged every second
+  (`howl/tick`); its API gives no waveform, so true pulse-locking isn't possible.
+- `core/BodySignals.kt`: `StrokeDetector` (chest ACC: 8 s autocorrelation 40–240/min, stroking vs pause),
+  `EdrEstimator` (ECG R-height breathing, parabolic R peak; breath hold = flat ≥ 8 s). Breathing = ECG, else chest,
+  else RR (`breathSource`).
+- Engine scoring: families vote 0–1 (HR, HRV vs his resting RMSSD, tone, pulses, EMG by placement, breathing incl.
+  hold, stroking); HR = 35 of 100, others share 65 by what's connected; HR alone ≤ 60. Fast up (0.5) / slow down
+  (0.12); no drop penalty during pulses/hold; +≤5 when this build tops the earlier ones (`stackVsLast`). Expulsion →
+  approach 100 at once (≤ 3 s after the first pulse in the fixture) and a probable candidate (still needs his Yes).
+- Climax placement: `climaxAnchor` → first expulsion pulse (90 s before), else the HR peak (45 s before); marker
+  moved there with `reported_at` + `anchored_to` in the snapshot.
+- Storage: DB v8: hr_samples + motionMg, strokesPerMin, stroking, breathHold, breathSource; `acc_chunks` raw ACC at
+  full rate (`AccCodec`); EMG every 100 Hz sample (was 25 Hz averages). CSV adds motion_mg, strokes_per_min, stroking,
+  breath_hold, breath_source, pelvic_pulses, pelvic_pulse_max_kpa, possibly_estim (at the end).
+- EMG placement picker (Perineum / Lower abdomen / Other) in Settings → EMG. Matrix "Agreement" names the agreeing
+  families; Respiration card shows Strokes and Breath (held/free). Sarah gets tone, expulsion, breath hold, stroking,
+  agreeing, build vs earlier, RMSSD % of rest.
+- DeX: a layout up to ~24 rows now fits the screen (`GridLayoutEngine.fitRows`, rows ≥ 65% of usual height); only a
+  much taller one scrolls. Full screen cut the bottom cards off (Ben's screenshot).
+- Tests: PelvicSignalTest, RestRebaseTest, BodySignalsTest, ClimaxSignatureTest (13 pulses found; gauge ≤ 3 s; anchor
+  at the signature / HR peak; CSV), fitRows. 294 total. Not verified on real sensors (no strap/CIVET on the emulator):
+  stroke and breath thresholds are set on synthetic signals and need his recordings.
+
 ## Open / unverified
 
 - **Displacement thresholds are unvalidated** (drop ≥3 kPa below rest for 1 s, or losing 70% of preload). Run the
