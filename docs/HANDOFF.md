@@ -456,6 +456,28 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
   at the signature / HR peak; CSV), fitRows. 294 total. Not verified on real sensors (no strap/CIVET on the emulator):
   stroke and breath thresholds are set on synthetic signals and need his recordings.
 
+## 0.39.0 (Phase 4: session report)
+
+- Masturbation / sexual / hybrid sessions open as a report: tabs Summary · Builds · Climax · Moments · Telemetry
+  (`review/SessionReportUi.kt`; left rail on DeX and phone landscape, top row in portrait; each tab keeps its own
+  scroll). Telemetry = the old synced charts with the phase ribbon on top.
+- `session/SessionReport.kt` (pure, `SessionReportTest`): replays the engine (HR, RMSSD, pressure, tone/pulses,
+  breathing/stroking from hr_samples, markers) → phase spans, builds, climax (stages: plateau → PONR/emission (tone ≥
+  80% of its peak) → expulsion (the train) → aftershocks (pulses ≤ 60 s after) → resolution (HR within 10 of rest),
+  pattern regular / regular + irregular, force decay, HR peak/rise/drop60, RMSSD low, breath hold, e-stim), moments
+  (his raw words, measures fields, phase, HR ±60 s, tone), headline numbers, ejaculate from the wrap-up.
+- Summary: phase ribbon (B1…Bn, Climax, event pins; tap → Telemetry at that time), tiles, Sarah's research read
+  (Claude, `READ_PROMPT` + `metricsJson` numbers only; saved as sensor_event device "report" kind "sarah_read";
+  Regenerate), methods footer. Builds: stacking chart + verdict (closeness and HR rise), overlays aligned on peaks
+  (HR, RMSSD, tone), a card per build with a plain read vs the one before. Climax: placement line, stage bar,
+  full-rate pressure with tone and numbered pulses, pulse bars + gap line vs the Bohlen reference band, pulse table,
+  aligned HR/RMSSD/breathing/motion/EMG, what he said, vs his last climaxes (n shown). No CIVET: one strap-only line.
+- Voice: Measures gained erection_ehs, sensation, stim_site, stim_method, activity, landmark, resistance_0_10,
+  hegar_mm, cramp_site (Claude prompt asks for them). "I reached orgasm" after the fact → banner offers Wrap-up.
+- Contraction counts use the pulses on tone (`SessionData.contractionCount`); the old hold count said 0 at a climax.
+- Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
+- Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
+
 ## Open / unverified
 
 - **Displacement thresholds are unvalidated** (drop ≥3 kPa below rest for 1 s, or losing 70% of preload). Run the

@@ -1,5 +1,6 @@
 package com.pulsepointlabs.sarahmonitor.ui
 
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -92,7 +93,8 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
             SettingsPage.Recording -> listOf(
                 SettingsTab("Dictation") { VoiceSection(onMessage) },
                 SettingsTab("OBS") { ObsSection() },
-                SettingsTab("API keys") { ApiKeysSection(onMessage); Column { extra() } }
+                SettingsTab("API keys") { ApiKeysSection(onMessage); Column { extra() } },
+                SettingsTab("Sample session") { SampleSessionSection(onMessage) }
             )
         }
     }
@@ -502,5 +504,25 @@ private fun OverlayLook(st: com.pulsepointlabs.sarahmonitor.overlay.OverlayProfi
             }
         }
         }
+    }
+}
+
+
+/** Adds a synthetic session (clearly titled) for checking the session report without a real one. */
+@Composable
+private fun SampleSessionSection(onMessage: (String) -> Unit) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    SettingsSection("Sample session", MonitorColors.label) {
+        Text(
+            "Adds \"${com.pulsepointlabs.sarahmonitor.session.SampleSession.TITLE}\" to Sessions: made-up numbers shaped like a real night " +
+                "(three near-climax builds stacking, then a climax with 13 pelvic pulses), so you can look over the report. Delete it like any session.",
+            color = MonitorColors.label, fontSize = 13.sp
+        )
+        androidx.compose.material3.OutlinedButton(onClick = {
+            scope.launch {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.pulsepointlabs.sarahmonitor.session.SampleSession.add(com.pulsepointlabs.sarahmonitor.core.MonitorHub.recorder.dao) }
+                onMessage("Sample session added to Sessions")
+            }
+        }) { Text("Add a sample session", fontSize = 15.sp) }
     }
 }

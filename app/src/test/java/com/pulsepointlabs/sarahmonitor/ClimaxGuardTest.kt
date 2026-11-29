@@ -152,4 +152,9 @@ class ClimaxGuardTest {
         assertEquals(1, j.getJSONArray("gear").length())
         assertEquals("climax", j.getJSONObject("wrapUp").getString("outcome"))
     }
+
+    @Test fun afterTheFactOffersTheWrapUp() {
+        listOf("I reached orgasm", "I just came", "that was a big orgasm", "I've cum").forEach { assertTrue(it, VoiceCommand.afterTheFact(it)) }
+        listOf("I'm cumming", "near climax", "orgasm now").forEach { assertFalse(it, VoiceCommand.afterTheFact(it)) }
+    }
 }

@@ -224,9 +224,14 @@ object MonitorHub {
                 // In-app banner while the app is in front; the system toast only when it isn't (e.g. OBS in front on DeX).
                 if (com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings.appInFront.value) {
                     val askClimax = (e.types.any { it in CLIMAX_TYPES }) && !plainClimax
+                    // "I reached orgasm" after the fact: it's placed at the climax; offer the wrap-up instead of Undo.
+                    val wrapUpOffer = e.types.any { it in CLIMAX_TYPES } && com.pulsepointlabs.sarahmonitor.session.VoiceCommand.afterTheFact(raw)
+                    val sid = recorder.active.value?.id
                     _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice(
                         "Sarah logged", filed + if (askClimax) " · climax? tap Yes on the Phase card" else "", e.note,
-                        how.trim().removeSurrounding("(", ")").ifBlank { null }, actionLabel = "Undo", action = { undoLastMark() }
+                        how.trim().removeSurrounding("(", ")").ifBlank { null },
+                        actionLabel = if (wrapUpOffer && sid != null) "Wrap-up" else "Undo",
+                        action = if (wrapUpOffer && sid != null) ({ wrapUp.value = sid }) else ({ undoLastMark() })
                     )
                 } else android.os.Handler(android.os.Looper.getMainLooper()).post {
                     android.widget.Toast.makeText(appContext, "✓ Sarah logged: $filed\n“${e.note}”$how", android.widget.Toast.LENGTH_LONG).show()

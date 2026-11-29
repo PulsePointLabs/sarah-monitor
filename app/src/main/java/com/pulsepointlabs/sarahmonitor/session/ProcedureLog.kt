@@ -26,7 +26,25 @@ data class Measures(
     /** What and how much, in his words: "indica vape, two hits", "second beer", "16 oz cold brew". */
     val substanceDetail: String? = null,
     /** How strongly he feels it, 0-10 (buzzed / high / intoxicated / wired), only when he gave a number or a clear word. */
-    val effect: Int? = null
+    val effect: Int? = null,
+    /** Erection Hardness Score 1–4 (1 larger but not hard, 2 hard but not hard enough, 3 hard enough, 4 fully hard). */
+    val erectionEhs: Int? = null,
+    /** A sensation in his words ("warmth", "pressure", "tingling"). */
+    val sensation: String? = null,
+    /** Where stimulation is ("glans", "frenulum", "shaft", "prostate"). */
+    val stimSite: String? = null,
+    /** How: hand, sleeve, vibrator, prostate toy, e-stim (with pattern). */
+    val stimMethod: String? = null,
+    /** What he's doing: stroking, pause, lube, toy, screen change, position change. */
+    val activity: String? = null,
+    /** Anatomical landmark reached or passed (meatus … bladder). */
+    val landmark: String? = null,
+    /** Resistance 0–10. */
+    val resistance: Int? = null,
+    /** Hegar dilator size in mm. */
+    val hegarMm: Int? = null,
+    /** Where a cramp is ("left lower quadrant"). */
+    val crampSite: String? = null
 ) {
     val empty: Boolean get() = this == Measures()
 
@@ -42,6 +60,15 @@ data class Measures(
         substance?.let { put("substance", it) }
         substanceDetail?.let { put("substance_detail", it) }
         effect?.let { put("effect_0_10", it) }
+        erectionEhs?.let { put("erection_ehs", it) }
+        sensation?.let { put("sensation", it) }
+        stimSite?.let { put("stim_site", it) }
+        stimMethod?.let { put("stim_method", it) }
+        activity?.let { put("activity", it) }
+        landmark?.let { put("landmark", it) }
+        resistance?.let { put("resistance_0_10", it) }
+        hegarMm?.let { put("hegar_mm", it) }
+        crampSite?.let { put("cramp_site", it) }
     }
 
     /** In Ben's units (US): "+8 oz · depth 4.5 in · urge 6/10". Stored values stay in mL and cm. */
@@ -54,8 +81,14 @@ data class Measures(
         arousal?.let { add("arousal $it/10") }
         fullness?.let { add("fullness $it/10") }
         erection?.let { add("erection: $it") }
+        erectionEhs?.let { add("EHS $it") }
         substance?.let { add(it + (substanceDetail?.let { d -> " ($d)" } ?: "")) }
         effect?.let { add("feeling it $it/10") }
+        landmark?.let { add(it) }
+        resistance?.let { add("resistance $it/10") }
+        hegarMm?.let { add("Hegar $it") }
+        crampSite?.let { add("cramp $it") }
+        stimMethod?.let { add(it) }
     }.joinToString(" · ")
 
     /** Said back out loud: "16 ounces in, depth 4.5 inches, urge 6 out of 10". */
@@ -70,6 +103,10 @@ data class Measures(
         erection?.let { add("erection $it") }
         substanceDetail?.let { add(it) } ?: substance?.let { add(it) }
         effect?.let { add("feeling it $it out of 10") }
+        erectionEhs?.let { add("erection $it of 4") }
+        resistance?.let { add("resistance $it out of 10") }
+        landmark?.let { add(it) }
+        hegarMm?.let { add("size $it") }
     }.joinToString(", ")
 
     /** The same numbers in US units, for Sarah (so she talks in ounces and inches). */
@@ -85,6 +122,15 @@ data class Measures(
         substance?.let { put("substance", it) }
         substanceDetail?.let { put("substance_detail", it) }
         effect?.let { put("effect_0_10", it) }
+        erectionEhs?.let { put("erection_ehs", it) }
+        sensation?.let { put("sensation", it) }
+        stimSite?.let { put("stim_site", it) }
+        stimMethod?.let { put("stim_method", it) }
+        activity?.let { put("activity", it) }
+        landmark?.let { put("landmark", it) }
+        resistance?.let { put("resistance_0_10", it) }
+        hegarMm?.let { put("hegar_mm", it) }
+        crampSite?.let { put("cramp_site", it) }
     }
 
     /** Fill gaps from [other] (Claude's read first, keyword read for anything it left out). */
@@ -94,12 +140,16 @@ data class Measures(
         return Measures(
         if (hasVolume) totalMl else other.totalMl, if (hasVolume) addedMl else other.addedMl, depthCm ?: other.depthCm,
         urge ?: other.urge, discomfort ?: other.discomfort, arousal ?: other.arousal, fullness ?: other.fullness, erection ?: other.erection,
-        substance ?: other.substance, substanceDetail ?: other.substanceDetail, effect ?: other.effect
+        substance ?: other.substance, substanceDetail ?: other.substanceDetail, effect ?: other.effect,
+        erectionEhs ?: other.erectionEhs, sensation ?: other.sensation, stimSite ?: other.stimSite, stimMethod ?: other.stimMethod,
+        activity ?: other.activity, landmark ?: other.landmark, resistance ?: other.resistance, hegarMm ?: other.hegarMm, crampSite ?: other.crampSite
         )
     }
 
     companion object {
         fun fmt(d: Double) = if (d % 1.0 == 0.0) d.toInt().toString() else ((d * 10).roundToInt() / 10.0).toString()
+
+        private fun str(o: JSONObject, k: String) = o.optString(k).trim().takeIf { it.isNotBlank() && it != "null" }?.take(40)
 
         fun fromJson(o: JSONObject?): Measures {
             if (o == null) return Measures()
@@ -112,7 +162,10 @@ data class Measures(
                 o.optString("erection").trim().takeIf { it.isNotBlank() && it != "null" }?.take(40),
                 o.optString("substance").trim().lowercase().takeIf { it.isNotBlank() && it != "null" }?.take(20),
                 o.optString("substance_detail").trim().takeIf { it.isNotBlank() && it != "null" }?.take(60),
-                score("effect_0_10")
+                score("effect_0_10"),
+                int("erection_ehs")?.takeIf { it in 1..4 },
+                str(o, "sensation"), str(o, "stim_site"), str(o, "stim_method"), str(o, "activity"), str(o, "landmark"),
+                score("resistance_0_10"), int("hegar_mm")?.takeIf { it in 4..40 }, str(o, "cramp_site")
             )
         }
     }

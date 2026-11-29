@@ -204,6 +204,14 @@ fun ReviewScreen(
             runCatching { com.pulsepointlabs.sarahmonitor.response.ResponseEpisodes.detect(d, com.pulsepointlabs.sarahmonitor.response.ResponseSettings.profile.value) }.getOrDefault(emptyList())
         }
     }
+    // The report (masturbation / sexual sessions): phases, numbered builds, the climax, moments.
+    val reportLane = responseLane && category != com.pulsepointlabs.sarahmonitor.session.SessionCategory.Exploration
+    val report by androidx.compose.runtime.produceState<com.pulsepointlabs.sarahmonitor.session.SessionReport?>(null, d.session.id, d.hr.size / 60, d.markers.size, d.sensorEvents.size, reportLane) {
+        value = if (!reportLane) null else withContext(Dispatchers.Default) {
+            runCatching { com.pulsepointlabs.sarahmonitor.session.SessionReports.compute(d, com.pulsepointlabs.sarahmonitor.response.ResponseSettings.profile.value) }.getOrNull()
+        }
+    }
+    var tab by remember(sessionId) { mutableStateOf(ReportTab.Summary) }
     var showFlags by remember { mutableStateOf(true) }
     var selectedFlag by remember(sessionId) { mutableStateOf<SessionFlag?>(null) }
     var selectedEpisode by remember(sessionId) { mutableStateOf<com.pulsepointlabs.sarahmonitor.response.ResponseEpisode?>(null) }
@@ -364,7 +372,7 @@ fun ReviewScreen(
             onResume = if (!d.session.active && liveSession == null) ({ MonitorHub.resumeSession(sessionId) { s -> if (s != null) { onMessage("Continuing \"${s.title}\""); reload++ } } }) else null,
             onJoin = joinable?.let { j -> { confirmJoin = j } }
         )
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val telemetry: @Composable () -> Unit = { BoxWithConstraints(Modifier.fillMaxSize()) {
             if (maxWidth >= 900.dp && maxHeight >= 500.dp) {
                 val chartRoom = maxHeight.value - 150f - (if (d.hasEcg && cursor != null) 200f else 0f)
                 val fits = entries.isNotEmpty() && chartRoom / entries.size >= 80f
@@ -385,6 +393,40 @@ fun ReviewScreen(
                         scope.launch { withContext(Dispatchers.IO) { dao.setNotes(sessionId, notes) }; reload++ }
                     }
                 }
+            }
+        } }
+        val r = report
+        if (!reportLane) telemetry()
+        else BoxWithConstraints(Modifier.fillMaxSize()) {
+            // Side rail on DeX and in phone landscape (where a top row would eat half the height).
+            val wide = maxWidth >= 900.dp || (maxWidth >= 600.dp && maxWidth > maxHeight)
+            // Tap the ribbon (or a moment): the synced charts, centred on that moment.
+            val jump: (Long) -> Unit = { t -> cursor = t; viewport = viewport.centeredOn(t, minOf(viewport.spanMs, 4 * 60_000L), fullStart, fullEnd); tab = ReportTab.Telemetry }
+            val body: @Composable () -> Unit = {
+                when {
+                    tab == ReportTab.Telemetry -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        r?.let { PhaseRibbon(it, d, jump) }
+                        Box(Modifier.weight(1f)) { telemetry() }
+                    }
+                    r == null -> Text("Working out the report…", color = MonitorColors.label, fontSize = 15.sp)
+                    // Each tab keeps its own scroll position (they shared one, so a tab could open scrolled past its top).
+                    else -> androidx.compose.runtime.key(tab) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        when (tab) {
+                            ReportTab.Summary -> SummaryTab(r, d, jump) { reload++ }
+                            ReportTab.Builds -> BuildsTab(r, d)
+                            ReportTab.Climax -> ClimaxTab(r, d)
+                            ReportTab.Moments -> MomentsTab(r, d, jump)
+                            ReportTab.Telemetry -> Unit
+                        }
+                    } }
+                }
+            }
+            if (wide) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReportTabs(tab, true) { tab = it }
+                Box(Modifier.weight(1f).fillMaxSize()) { body() }
+            } else Column(Modifier.fillMaxSize()) {
+                ReportTabs(tab, false) { tab = it }
+                Box(Modifier.weight(1f).fillMaxSize()) { body() }
             }
         }
     }
@@ -565,7 +607,7 @@ private fun SummaryCard(d: SessionData, flags: List<SessionFlag>) {
             add(TileSpec("Events", d.markers.size.toString(), "", MonitorColors.text))
             if (d.pelvic.isNotEmpty()) {
                 add(TileSpec("Pressure peak", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(pelvic.maxKpa), com.pulsepointlabs.sarahmonitor.core.Pressure.label, MonitorColors.pelvic))
-                add(TileSpec("Contractions", pelvic.pulses.size.toString(), "", MonitorColors.pelvic))
+                add(TileSpec("Contractions", d.contractionCount.toString(), "", MonitorColors.pelvic))
                 add(TileSpec("Longest hold", fmt(pelvic.longestHoldS, 1), "s", MonitorColors.pelvic))
             }
             d.bp.lastOrNull()?.let { add(TileSpec("Last BP", "${it.systolic}/${it.diastolic}", "mmHg", bpColor(it.systolic, it.diastolic))) }
