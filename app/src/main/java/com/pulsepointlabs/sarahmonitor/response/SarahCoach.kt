@@ -111,6 +111,45 @@ object ResponseSettings {
     }
 
     fun resetProfile() { profile.value = PersonalProfile(); edit { remove("climaxes") } }
+
+    /** Undo: forgets the climax just added. */
+    fun removeLastClimax() {
+        val next = profile.value.samples.dropLast(1)
+        profile.value = PersonalProfile(next)
+        val a = JSONArray()
+        next.forEach { s -> a.put(JSONObject().put("hr", s.hrDelta).apply { s.pelvicPeakKpa?.let { put("pelvic", it) }; s.rmssdRatio?.let { put("rmssd", it) } }) }
+        edit { putString("climaxes", a.toString()) }
+    }
+
+    /**
+     * One time, in 0.36: the learned climax profile is cleared. Before 0.36 "near climax" said aloud was logged as an
+     * orgasm, so the profile learned near-climax heart-rate rises as climaxes. It relearns from confirmed ones only.
+     * True the first time (show Ben why), false after.
+     */
+    fun resetPoisonedProfileOnce(): Boolean {
+        val p = prefs ?: return false
+        if (p.getBoolean("profile_reset_036", false)) return false
+        val had = profile.value.samples.isNotEmpty()
+        resetProfile()
+        edit { putBoolean("profile_reset_036", true) }
+        return had
+    }
+
+    /** Resting HR from earlier sessions (median of the last 10), or null. */
+    fun restHistory(): Double? {
+        val v = prefs?.getString("rest_history", "").orEmpty().split(',').mapNotNull { it.toDoubleOrNull() }
+        return if (v.isEmpty()) null else v.sorted()[v.size / 2]
+    }
+
+    fun addRest(hr: Double) {
+        if (hr !in 35.0..130.0) return
+        val v = (prefs?.getString("rest_history", "").orEmpty().split(',').mapNotNull { it.toDoubleOrNull() } + hr).takeLast(10)
+        edit { putString("rest_history", v.joinToString(",") { "%.1f".format(java.util.Locale.US, it) }) }
+    }
+
+    /** The resting HR a session used, so continuing it picks up the same rest (not one learned while aroused). */
+    fun sessionRest(id: String): Double? = prefs?.getFloat("rest_$id", -1f)?.toDouble()?.takeIf { it > 0 }
+    fun setSessionRest(id: String, hr: Double) = edit { putFloat("rest_$id", hr.toFloat()) }
 }
 
 /**

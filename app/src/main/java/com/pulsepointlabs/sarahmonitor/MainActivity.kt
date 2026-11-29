@@ -403,6 +403,9 @@ private fun MonitorScreen(
     val pending by MonitorHub.pendingSetup.collectAsState()
     var pendingAsk by remember { mutableStateOf(false) }
     val wrapUpId by MonitorHub.wrapUp.collectAsState()
+    // "Start new" on the Continuing banner.
+    val askStart by MonitorHub.askStart.collectAsState()
+    LaunchedEffect(askStart) { if (askStart) { MonitorHub.askStart.value = false; chooseCategory = true } }
     val obsOn by com.pulsepointlabs.sarahmonitor.core.ObsSettings.enabled.collectAsState()
     var markAt by remember { mutableStateOf<Long?>(null) }
     val session by MonitorHub.session.collectAsState()
@@ -466,7 +469,7 @@ private fun MonitorScreen(
                 recording = session,
                 arranging = arranging,
                 onScreen = { screen = it; reviewId = null },
-                onRecord = { if (session != null) confirmStop = true else if (pending != null) pendingAsk = true else chooseCategory = true },
+                onRecord = { if (session != null) confirmStop = true else if (pending != null) pendingAsk = true else MonitorHub.recordPressed { chooseCategory = true } },
                 onMark = ::mark,
                 onDevices = { screen = Screen.Settings; reviewId = null },
                 onCards = { showCards = true },

@@ -186,6 +186,15 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE endTimeMs IS NULL ORDER BY startTimeMs DESC LIMIT 1") suspend fun getActiveSession(): SessionEntity?
     @Query("SELECT * FROM sessions WHERE endTimeMs IS NOT NULL ORDER BY endTimeMs DESC LIMIT 1") suspend fun latestFinished(): SessionEntity?
     @Query("DELETE FROM sessions WHERE id = :id") suspend fun deleteSession(id: String)
+    /** The session that started just before [startMs] (for joining a session split by a restart). */
+    @Query("SELECT * FROM sessions WHERE startTimeMs < :startMs ORDER BY startTimeMs DESC LIMIT 1") suspend fun sessionBefore(startMs: Long): SessionEntity?
+    @Query("UPDATE hr_samples SET sessionId = :to WHERE sessionId = :from") suspend fun moveHr(from: String, to: String)
+    @Query("UPDATE rr_samples SET sessionId = :to WHERE sessionId = :from") suspend fun moveRr(from: String, to: String)
+    @Query("UPDATE pelvic_samples SET sessionId = :to WHERE sessionId = :from") suspend fun movePelvic(from: String, to: String)
+    @Query("UPDATE sensor_events SET sessionId = :to WHERE sessionId = :from") suspend fun moveSensorEvents(from: String, to: String)
+    @Query("UPDATE emg_samples SET sessionId = :to WHERE sessionId = :from") suspend fun moveEmg(from: String, to: String)
+    @Query("UPDATE ecg_chunks SET sessionId = :to WHERE sessionId = :from") suspend fun moveEcg(from: String, to: String)
+    @Query("UPDATE markers SET sessionId = :to WHERE sessionId = :from") suspend fun moveMarkers(from: String, to: String)
 
     @Insert suspend fun insertHr(rows: List<HrSampleEntity>)
     @Insert suspend fun insertRr(rows: List<RrEntity>)

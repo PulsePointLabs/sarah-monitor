@@ -12,6 +12,7 @@ import com.pulsepointlabs.sarahmonitor.response.SarahCoach
 import com.pulsepointlabs.sarahmonitor.ble.CivetClient
 import com.pulsepointlabs.sarahmonitor.ble.OmronBleClient
 import com.pulsepointlabs.sarahmonitor.session.MarkerPreferences
+import com.pulsepointlabs.sarahmonitor.session.MarkerTypes
 import com.pulsepointlabs.sarahmonitor.session.SessionEntity
 import com.pulsepointlabs.sarahmonitor.session.SessionRecorder
 import kotlinx.coroutines.CoroutineScope
@@ -192,7 +193,8 @@ object MonitorHub {
                 val voice = org.json.JSONObject().put("raw", raw).put("bucket", e.bucket).put("parsed_by", e.parsedBy).put("heard_by", heardBy)
                     .put("intensity", e.intensity ?: org.json.JSONObject.NULL).put("site", e.site ?: org.json.JSONObject.NULL)
                     .put("measures", e.measures.toJson()).put("question", e.question).put("answer", e.answer ?: org.json.JSONObject.NULL)
-                markEvent(at, e.types, e.note, com.pulsepointlabs.sarahmonitor.session.CheckIn(gearId = e.gearId), extra = "voice" to voice)
+                val plainClimax = com.pulsepointlabs.sarahmonitor.session.VoiceCommand.explicitClimax(raw) || com.pulsepointlabs.sarahmonitor.session.VoiceCommand.explicitClimax(e.note)
+                markEvent(at, e.types, e.note, com.pulsepointlabs.sarahmonitor.session.CheckIn(gearId = e.gearId), extra = "voice" to voice, climaxConfirmed = plainClimax, banner = false)
                 // Her memory of the conversation: what he said (and how it was filed), then what she said back.
                 com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", e.note, com.pulsepointlabs.sarahmonitor.session.MarkerTypes.label(e.types), at)
                 e.answer?.let { com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", it) }
@@ -210,7 +212,11 @@ object MonitorHub {
                 }
                 // In-app banner while the app is in front; the system toast only when it isn't (e.g. OBS in front on DeX).
                 if (com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings.appInFront.value) {
-                    _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice("Sarah logged", filed, e.note, how.trim().removeSurrounding("(", ")").ifBlank { null })
+                    val askClimax = (e.types.any { it in CLIMAX_TYPES }) && !plainClimax
+                    _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice(
+                        "Sarah logged", filed + if (askClimax) " · climax? tap Yes on the Phase card" else "", e.note,
+                        how.trim().removeSurrounding("(", ")").ifBlank { null }, actionLabel = "Undo", action = { undoLastMark() }
+                    )
                 } else android.os.Handler(android.os.Looper.getMainLooper()).post {
                     android.widget.Toast.makeText(appContext, "✓ Sarah logged: $filed\n“${e.note}”$how", android.widget.Toast.LENGTH_LONG).show()
                 }
@@ -223,6 +229,7 @@ object MonitorHub {
             answer = { q -> com.pulsepointlabs.sarahmonitor.response.SarahChat.reply(q, "question", null, null) ?: coach.answer(q) },
             chat = { said, filed, numbers -> com.pulsepointlabs.sarahmonitor.response.SarahChat.reply(said, "note", filed, numbers) },
             tally = { com.pulsepointlabs.sarahmonitor.session.ProcedureLog.state(sessionEvents(), System.currentTimeMillis()).toString() },
+            undo = { undoLastMark() },
             endSession = {
                 if (recorder.active.value != null) {
                     markEvent(System.currentTimeMillis(), setOf("event"), "Ended the session by voice.")
@@ -247,6 +254,13 @@ object MonitorHub {
         // A recording still running after a restart: bring its details back.
         scope.launch {
             recorder.active.collect { s -> if (s != null && _sessionDetails.value.empty) _sessionDetails.value = com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(s.details) }
+        }
+        if (ResponseSettings.resetPoisonedProfileOnce()) scope.launch {
+            delay(4_000L)
+            _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice(
+                "Climax profile reset", "relearning", "",
+                "Saying \"near climax\" used to log an orgasm, so it had learned near-climax heart rates as climaxes. It relearns from climaxes you confirm."
+            )
         }
         val baselineStore = LoadBaselineStore(app)
         restingBaseline = baselineStore.load()
@@ -493,8 +507,14 @@ object MonitorHub {
         scope.launch {
             val fresh = recorder.active.value == null
             if (fresh) resetSession()
-            recorder.start(category, title, details?.takeIf { !it.empty }?.toJson())
-            if (fresh) noteStartState()
+            val s = recorder.start(category, title, details?.takeIf { !it.empty }?.toJson())
+            if (fresh) {
+                noteStartState()
+                arousal.setRest(null, com.pulsepointlabs.sarahmonitor.response.ResponseSettings.restHistory())
+                _restCaptured.value = false
+                wrapUp.value = null
+            }
+            s
         }
     }
 
@@ -505,6 +525,11 @@ object MonitorHub {
             resetSession()
             val s = recorder.resume(id)
             if (s != null) {
+                // The rest this session already used, not one learned again from a body that's still aroused.
+                val rest = com.pulsepointlabs.sarahmonitor.response.ResponseSettings.sessionRest(id)
+                arousal.setRest(rest, com.pulsepointlabs.sarahmonitor.response.ResponseSettings.restHistory())
+                _restCaptured.value = rest != null
+                wrapUp.value = null
                 _sessionDetails.value = com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(s.details)
                 applyContext(com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(s.category))
                 noteStartState()
@@ -513,12 +538,22 @@ object MonitorHub {
         }
     }
 
-    fun stopSession(onStopped: (SessionEntity?) -> Unit = {}) {
+    fun stopSession(onStopped: (SessionEntity?) -> Unit = {}) = stopSession(true, null, onStopped)
+
+    private fun stopSession(askWrapUp: Boolean, endAt: Long?, onStopped: (SessionEntity?) -> Unit) {
+        val rest = arousal.restNow()
+        val captured = _restCaptured.value
         scope.launch {
-            val s = recorder.stop()
+            val s = recorder.stop(endAt)
+            if (s != null && rest != null) {
+                com.pulsepointlabs.sarahmonitor.response.ResponseSettings.setSessionRest(s.id, rest)
+                // A long session's measured rest joins his history (a captured one already did).
+                if (!captured && s.durationMs >= 10 * 60_000L && arousal.current().restSource == "session") com.pulsepointlabs.sarahmonitor.response.ResponseSettings.addRest(rest)
+            }
+            synchronized(marks) { marks.clear() }
             // Sexual / exploration sessions (not Kegel sets) get a wrap-up check-in.
             val cat = com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(s?.category)
-            if (s != null && cat != null && cat.sexual) wrapUp.value = s.id
+            if (askWrapUp && s != null && cat != null && cat.sexual) wrapUp.value = s.id
             _sessionDetails.value = com.pulsepointlabs.sarahmonitor.session.SessionDetails()
             // Callers change screens in this callback: that must happen on the main thread (doing it from here
             // could crash the app when a session ended).
@@ -527,11 +562,26 @@ object MonitorHub {
     }
 
     /** Marks an event at [timestampMs] (the moment the button was pressed). Returns false if not recording. */
-    fun markEvent(timestampMs: Long, types: Set<String>, note: String, checkIn: com.pulsepointlabs.sarahmonitor.session.CheckIn = com.pulsepointlabs.sarahmonitor.session.CheckIn(), extra: Pair<String, org.json.JSONObject>? = null, onDone: (Boolean) -> Unit = {}) {
-        // Marked climaxes teach the arousal engine this person's climax HR rise.
-        // (Only a new one: describing the same climax again doesn't count twice.)
-        if (recorder.active.value != null && ("orgasm" in types || "ejaculation" in types) && arousal.isNewClimax(timestampMs)) arousal.climaxSample()?.let { ResponseSettings.addClimax(it) }
-        arousal.onMarker(timestampMs, types)
+    fun markEvent(
+        timestampMs: Long, types: Set<String>, note: String,
+        checkIn: com.pulsepointlabs.sarahmonitor.session.CheckIn = com.pulsepointlabs.sarahmonitor.session.CheckIn(),
+        extra: Pair<String, org.json.JSONObject>? = null,
+        /** False for a spoken climax word he didn't plainly say is happening: saved, but the phase waits for his Yes. */
+        climaxConfirmed: Boolean = true,
+        /** Show the "Marked" banner with Undo (spoken notes show Sarah's own banner). */
+        banner: Boolean = true,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val undo = arousal.undoPoint()
+        var learned = false
+        val climax = recorder.active.value != null && types.any { it in CLIMAX_TYPES } && arousal.isNewClimax(timestampMs)
+        val waitForYes = climax && !climaxConfirmed
+        if (climax && climaxConfirmed) {
+            // Marked climaxes teach the arousal engine this person's climax HR rise.
+            // (Only a new one: describing the same climax again doesn't count twice.)
+            arousal.climaxSample()?.let { ResponseSettings.addClimax(it); learned = true }
+        }
+        arousal.onMarker(timestampMs, if (waitForYes) types - CLIMAX_TYPES else types)
         _response.value = arousal.current()
         // "Sensor problem" (slipped, re-seated, re-inflated): pressure analysis stops until recalibrated or resumed.
         if ("sensor_issue" in types && recorder.active.value != null) pelvicProcessor.reportProblem(timestampMs, note)
@@ -542,11 +592,19 @@ object MonitorHub {
                 extra?.let { put(it.first, it.second) }
                 gear?.let { g -> put("gear", org.json.JSONObject().put("id", g.id).put("type", g.type.name).put("label", g.label).put("values", org.json.JSONObject(g.values))) }
                 checkIn.stressFeedback?.let { put("stress_feedback", it) }
+                if (climax) put("climax_status", if (waitForYes) "unconfirmed" else "confirmed")
             }.toString()
         }.getOrNull()
         scope.launch {
             val marker = recorder.addMarker(timestampMs, types, note, checkIn, snapshot)
             if (marker != null) {
+                pushMark(LastMark(marker.id, marker.sessionId, undo, learned, MarkerTypes.label(types)))
+                if (waitForYes) {
+                    arousal.offerClimax(timestampMs, "You said: “${note.take(60)}”", marker.id)
+                    _response.value = arousal.current()
+                }
+                if (banner && extra?.first != "voice" && com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings.appInFront.value && !note.startsWith("Ended the session"))
+                    _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice("Marked", MarkerTypes.label(types), note, actionLabel = "Undo", action = { undoLastMark() })
                 MarkerPreferences.remember(appContext, types, note)
                 // Typed / tapped notes are part of what he told Sarah too (spoken ones are added with her reply).
                 if (extra?.first != "voice" && note.isNotBlank()) com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", note, com.pulsepointlabs.sarahmonitor.session.MarkerTypes.label(types), timestampMs)
@@ -625,16 +683,129 @@ object MonitorHub {
     /** Latest strap orientation, for the position calibration taps. */
     fun currentGravity(): DoubleArray? = sleepEngine.lastGravity
 
-    /** The user confirms a detected climax: marks it at the moment it was detected. */
+    /**
+     * He confirms a climax: a detected one is marked at the moment it was detected; a spoken one (already saved) now
+     * counts: phase, climax count and the learned profile.
+     */
     fun confirmClimax(onDone: (Boolean) -> Unit = {}) {
         val c = _response.value.candidate ?: return
+        if (c.confidence == "voice" && c.markerId != null) {
+            val undo = arousal.undoPoint()
+            var learned = false
+            arousal.climaxSample()?.let { ResponseSettings.addClimax(it); learned = true }
+            arousal.onMarker(c.timestampMs, setOf("orgasm"))
+            _response.value = arousal.current()
+            val sid = recorder.active.value?.id
+            if (sid != null) {
+                pushMark(LastMark(c.markerId, sid, undo, learned, "Climax confirmed", deletes = false))
+                scope.launch { recorder.updateMarkerSnapshot(sid, c.markerId) { it.put("climax_status", "confirmed") } }
+            }
+            onDone(true)
+            return
+        }
         markEvent(c.timestampMs, setOf("orgasm"), "Climax signature confirmed: ${c.reason}", onDone = onDone)
     }
 
     fun dismissClimax() {
+        val c = _response.value.candidate
         arousal.dismissCandidate()
         _response.value = arousal.current().copy(candidate = null)
+        val sid = recorder.active.value?.id
+        if (c?.confidence == "voice" && c.markerId != null && sid != null) scope.launch { recorder.updateMarkerSnapshot(sid, c.markerId) { it.put("climax_status", "rejected") } }
     }
+
+    private val CLIMAX_TYPES = setOf("orgasm", "ejaculation")
+
+    /** The last mark (or climax confirm), so it can be undone. */
+    private data class LastMark(
+        val markerId: String, val sessionId: String, val engine: com.pulsepointlabs.sarahmonitor.response.MarkUndo,
+        val learned: Boolean, val label: String, val deletes: Boolean = true
+    )
+    /** The last few marks, newest last: "scratch that" twice takes back two. */
+    private val marks = ArrayDeque<LastMark>()
+    private fun pushMark(m: LastMark) = synchronized(marks) { marks.addLast(m); while (marks.size > 5) marks.removeFirst() }
+
+    /**
+     * Undo the last mark ("Undo" on the banner, or "Sarah, scratch that"): removes it from the recording and puts
+     * the climax count, phase and learned profile back. Returns what was undone, or null if there was nothing.
+     */
+    fun undoLastMark(): String? {
+        val m = synchronized(marks) { marks.removeLastOrNull() } ?: return null
+        if (recorder.active.value?.id != m.sessionId) { synchronized(marks) { marks.clear() }; return null }
+        arousal.restore(m.engine)
+        if (m.learned) ResponseSettings.removeLastClimax()
+        _response.value = arousal.current()
+        scope.launch {
+            if (m.deletes) recorder.deleteMarker(m.markerId)
+            else recorder.updateMarkerSnapshot(m.sessionId, m.markerId) { it.put("climax_status", "unconfirmed") }
+        }
+        if (m.deletes) synchronized(recentEvents) { recentEvents.removeLastOrNull(); loggedEvents.removeLastOrNull() }
+        return m.label
+    }
+
+    // ---- Resting heart rate: a quiet minute before he starts (skippable). ----
+    private val _restCapture = MutableStateFlow<Int?>(null)
+    /** Seconds left while capturing his resting HR. */
+    val restCapture: StateFlow<Int?> = _restCapture
+    private val _restCaptured = MutableStateFlow(false)
+    /** This session has a captured (or carried-over) resting HR. */
+    val restCaptured: StateFlow<Boolean> = _restCaptured
+
+    /** Captures 45 s of resting HR (lying still before starting); arousal is then measured from it. */
+    fun captureRest() {
+        if (_restCapture.value != null || recorder.active.value == null) return
+        scope.launch {
+            val got = ArrayList<Int>()
+            val until = System.currentTimeMillis() + REST_CAPTURE_MS
+            while (System.currentTimeMillis() < until && recorder.active.value != null) {
+                _restCapture.value = ((until - System.currentTimeMillis()) / 1000).toInt().coerceAtLeast(0)
+                _heart.value.heartRate?.let { got += it }
+                delay(1_000L)
+            }
+            _restCapture.value = null
+            if (got.size >= 20) {
+                val rest = got.sorted()[got.size / 2].toDouble()
+                arousal.setRest(rest, ResponseSettings.restHistory())
+                ResponseSettings.addRest(rest)
+                recorder.active.value?.id?.let { ResponseSettings.setSessionRest(it, rest) }
+                _restCaptured.value = true
+                _response.value = arousal.current()
+            }
+        }
+    }
+
+    // ---- Continue, not split: Record within 15 min of stopping picks the same session back up. ----
+    /** Ask the screen to show "Start recording" (the banner's "Start new"). */
+    val askStart = MutableStateFlow(false)
+
+    /**
+     * Record pressed: if the last session stopped under 15 minutes ago it continues (a restart after a glitch used to
+     * split the climax off from its builds); otherwise [choose] opens the start dialog.
+     */
+    fun recordPressed(choose: () -> Unit) {
+        scope.launch {
+            val r = kotlinx.coroutines.withContext(Dispatchers.IO) { recorder.dao.latestFinished() }
+            val endedAt = r?.endTimeMs
+            val cat = com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(r?.category)
+            if (r == null || endedAt == null || System.currentTimeMillis() - endedAt > CONTINUE_WITHIN_MS || cat?.pickable == false) {
+                launch(Dispatchers.Main) { choose() }
+                return@launch
+            }
+            val mins = ((System.currentTimeMillis() - endedAt) / 60_000L).toInt()
+            resumeSession(r.id) { s ->
+                if (s != null) _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice(
+                    "Continuing", s.title, "", "Stopped ${if (mins < 1) "just now" else "$mins min ago"}: same session, so builds and climax stay together.",
+                    actionLabel = "Start new", action = {
+                        // Put it back the way it was, then let him pick a new one.
+                        stopSession(false, endedAt) { askStart.value = true }
+                    }
+                )
+            }
+        }
+    }
+
+    private const val REST_CAPTURE_MS = 45_000L
+    private const val CONTINUE_WITHIN_MS = 15 * 60_000L
 
     /** Starts a fresh monitoring period: clears HR/HRV/Load stats, pelvic counts and the trend graphs. */
     fun resetSession() {

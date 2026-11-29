@@ -8,6 +8,7 @@ import com.pulsepointlabs.sarahmonitor.response.ResponsePhase
 import com.pulsepointlabs.sarahmonitor.response.ResponseState
 import com.pulsepointlabs.sarahmonitor.ui.partition
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -40,9 +41,11 @@ class ArousalEngineTest {
         }
         val at = e.onHeart(785_000L, 110, 13.0, 75)
         assertNotNull(at.candidate)
-        assertEquals(ResponsePhase.Climax, at.phase)
-        // Confirmed by marking → recovery as HR falls.
+        // A detected signature asks; it doesn't change the phase on its own (0.36).
+        assertNotEquals(ResponsePhase.Climax, at.phase)
+        // Confirmed by marking → climax, then recovery as HR falls.
         e.onMarker(786_000L, setOf("orgasm"))
+        assertEquals(ResponsePhase.Climax, e.current().phase)
         assertEquals(1, e.current().climaxes)
         val rec = run(e, 790, 900, { s -> (110 - (s - 790) / 3).coerceAtLeast(80) }, { 30.0 })
         assertTrue(rec.any { it.phase == ResponsePhase.Recovery })

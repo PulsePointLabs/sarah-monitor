@@ -81,7 +81,8 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
         }
     }
 
-    suspend fun stop(): SessionEntity? {
+    /** Stops recording. [endAt] puts the end back where it was (undoing a "continue" that wasn't wanted). */
+    suspend fun stop(endAt: Long? = null): SessionEntity? {
         val session = mutex.withLock {
             val current = _active.value ?: return null
             _active.value = null
@@ -89,7 +90,7 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
         }
         flushEcg(force = true, sessionId = session.id)
         flush(session.id)
-        val endedAt = System.currentTimeMillis()
+        val endedAt = endAt ?: System.currentTimeMillis()
         return withContext(Dispatchers.IO) {
             // Read-modify-write under the lock, so a details edit at the same moment isn't lost.
             mutex.withLock {
@@ -208,7 +209,63 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
         return marker
     }
 
+    /**
+     * Joins [earlierId] into [laterId] (a session split by a restart): every sample, event and mark moves over, the
+     * session starts when the earlier one did and keeps its name, and the details are combined (the earlier setup,
+     * the later wrap-up). The earlier session then no longer exists on its own.
+     */
+    suspend fun merge(earlierId: String, laterId: String): SessionEntity? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val a = dao.getSession(earlierId) ?: return@withLock null
+            val b = dao.getSession(laterId) ?: return@withLock null
+            if (a.active || b.active) return@withLock null
+            dao.moveHr(a.id, b.id); dao.moveRr(a.id, b.id); dao.movePelvic(a.id, b.id); dao.moveSensorEvents(a.id, b.id)
+            dao.moveEmg(a.id, b.id); dao.moveEcg(a.id, b.id); dao.moveMarkers(a.id, b.id)
+            val details = mergeDetails(a.details, b.details)
+            val notes = listOf(a.notes, b.notes).filter { it.isNotBlank() }.joinToString("\n\n")
+            val joined = b.copy(title = a.title, startTimeMs = minOf(a.startTimeMs, b.startTimeMs), endTimeMs = maxOf(a.endTimeMs ?: 0L, b.endTimeMs ?: 0L), details = details, notes = notes)
+            val summarized = dao.getMarkers(joined.id).let { m -> SessionAnalysis.summarize(joined, dao.getHr(joined.id), dao.getRr(joined.id), dao.getPelvic(joined.id), m.size, m) }
+            dao.upsertSession(summarized)
+            dao.deleteSession(a.id)
+            summarized
+        }
+    }
+
+    /** Undo: removes a mark from the recording. */
+    suspend fun deleteMarker(id: String) {
+        withContext(Dispatchers.IO) { dao.deleteMarker(id) }
+        scope.launch(Dispatchers.IO) { refreshLiveSummary() }
+    }
+
+    /** Rewrites a mark's saved snapshot (e.g. a spoken climax he then confirmed or turned down). */
+    suspend fun updateMarkerSnapshot(sessionId: String, id: String, change: (org.json.JSONObject) -> Unit) = withContext(Dispatchers.IO) {
+        val m = dao.getMarkers(sessionId).firstOrNull { it.id == id } ?: return@withContext
+        val o = runCatching { org.json.JSONObject(m.snapshot ?: "{}") }.getOrDefault(org.json.JSONObject())
+        change(o)
+        dao.upsertMarker(m.copy(snapshot = o.toString()))
+    }
+
     companion object {
+        /** Details of two joined sessions: the earlier one's, with anything only the later one has added. Pure. */
+        fun mergeDetails(earlier: String?, later: String?): String? {
+            val a = runCatching { org.json.JSONObject(earlier ?: "{}") }.getOrDefault(org.json.JSONObject())
+            val b = runCatching { org.json.JSONObject(later ?: "{}") }.getOrDefault(org.json.JSONObject())
+            b.keys().forEach { k ->
+                val v = a.opt(k)
+                val empty = v == null || v == org.json.JSONObject.NULL || (v is String && v.isBlank()) ||
+                    (v is org.json.JSONArray && v.length() == 0) || (v is org.json.JSONObject && v.length() == 0)
+                if (empty) a.put(k, b.get(k))
+            }
+            return if (a.length() == 0) null else a.toString()
+        }
+
+        /**
+         * Whether a saved mark counts as a climax for the response read: a spoken one he didn't confirm (or turned
+         * down) doesn't. Pure.
+         */
+        fun climaxCounts(snapshot: String?): Boolean =
+            runCatching { org.json.JSONObject(snapshot ?: "{}").optString("climax_status") }.getOrDefault("") !in setOf("unconfirmed", "rejected")
+
         private const val ECG_CHUNK_SAMPLES = 1_300 // about 10 s at 130 Hz
         private val titleFormat = DateTimeFormatter.ofPattern("EEE MMM d, h:mm a")
         fun defaultTitle(ms: Long): String = "Session · " + Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(titleFormat)

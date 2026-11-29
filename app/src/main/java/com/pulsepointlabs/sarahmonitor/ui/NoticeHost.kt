@@ -33,8 +33,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-/** A short in-app banner: [title] · [filed] on top, his words below, and an optional quiet footnote. */
-data class Notice(val title: String, val filed: String, val words: String, val footnote: String? = null, val atMs: Long = System.currentTimeMillis())
+/**
+ * A short in-app banner: [title] · [filed] on top, his words below, an optional quiet footnote, and an optional button
+ * ([actionLabel], e.g. "Undo").
+ */
+data class Notice(
+    val title: String, val filed: String, val words: String, val footnote: String? = null, val atMs: Long = System.currentTimeMillis(),
+    val actionLabel: String? = null, val action: (() -> Unit)? = null
+)
 
 /**
  * Banner at the top of the app for [notice]; disappears by itself after a few seconds, or on tap.
@@ -44,7 +50,8 @@ data class Notice(val title: String, val filed: String, val words: String, val f
 fun NoticeHost(notice: Notice?, onDismiss: (Notice) -> Unit, modifier: Modifier = Modifier) {
     var shown by remember { mutableStateOf<Notice?>(null) }
     if (notice != null) shown = notice
-    LaunchedEffect(notice) { if (notice != null) { delay(6_000L); onDismiss(notice) } }
+    // A banner with a button (Undo) stays long enough to reach it.
+    LaunchedEffect(notice) { if (notice != null) { delay(if (notice.action != null) 15_000L else 6_000L); onDismiss(notice) } }
     Box(modifier.fillMaxWidth().safeDrawingPadding().padding(top = 52.dp), contentAlignment = Alignment.TopCenter) {
         AnimatedVisibility(
             visible = notice != null,
@@ -62,15 +69,22 @@ fun NoticeHost(notice: Notice?, onDismiss: (Notice) -> Unit, modifier: Modifier 
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.Top
             ) {
-                Text("🎙", fontSize = 20.sp)
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(if (n.title.startsWith("Sarah")) "🎙" else "✎", fontSize = 20.sp)
+                Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("✓ ${n.title}", color = MonitorColors.good, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Text(n.filed, color = MonitorColors.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
-                    Text("“${n.words}”", color = MonitorColors.text, fontSize = 15.sp, lineHeight = 20.sp)
-                    n.footnote?.let { Text(it, color = MonitorColors.label, fontSize = 11.sp, fontStyle = FontStyle.Italic) }
+                    if (n.words.isNotBlank()) Text("“${n.words}”", color = MonitorColors.text, fontSize = 15.sp, lineHeight = 20.sp)
+                    n.footnote?.let { Text(it, color = MonitorColors.label, fontSize = 13.sp, fontStyle = FontStyle.Italic) }
                 }
+                if (n.action != null && n.actionLabel != null) Text(
+                    n.actionLabel, color = MonitorColors.background, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                        .background(MonitorColors.warn, RoundedCornerShape(10.dp))
+                        .clickable { n.action.invoke(); onDismiss(n) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                )
             }
         }
     }

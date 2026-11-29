@@ -321,6 +321,36 @@ fun ReviewScreen(
         }
     }
 
+    // A session split by a restart: the one just before, if it ended within an hour of this one starting.
+    val joinable by androidx.compose.runtime.produceState<com.pulsepointlabs.sarahmonitor.session.SessionEntity?>(null, sessionId, reload, d.session.active, liveSession?.id) {
+        value = if (d.session.active || liveSession?.id == sessionId) null else withContext(Dispatchers.IO) { dao.sessionBefore(d.session.startTimeMs) }
+            ?.takeIf { p -> !p.active && d.session.startTimeMs - (p.endTimeMs ?: 0L) in 0..60 * 60_000L }
+    }
+    var confirmJoin by remember { mutableStateOf<com.pulsepointlabs.sarahmonitor.session.SessionEntity?>(null) }
+    confirmJoin?.let { p ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmJoin = null },
+            containerColor = MonitorColors.panel,
+            title = { Text("Join with the session before?", color = MonitorColors.text) },
+            text = {
+                val gap = ((d.session.startTimeMs - (p.endTimeMs ?: d.session.startTimeMs)) / 60_000L).toInt()
+                Text(
+                    "\"${p.title}\" stopped ${if (gap < 1) "just" else "$gap min"} before this one started. Joining makes them one session " +
+                        "(all readings, events and notes together, under the earlier name). It can't be split again.",
+                    color = MonitorColors.label, fontSize = 15.sp
+                )
+            },
+            confirmButton = { TextButton(onClick = {
+                confirmJoin = null
+                scope.launch {
+                    val j = MonitorHub.recorder.merge(p.id, sessionId)
+                    onMessage(if (j != null) "Joined into one session" else "Couldn't join those")
+                    reload++
+                }
+            }) { Text("Join") } },
+            dismissButton = { TextButton(onClick = { confirmJoin = null }) { Text("Cancel") } }
+        )
+    }
     Column(modifier) {
         ReviewHeader(
             d,
@@ -331,7 +361,8 @@ fun ReviewScreen(
             onResearch = { pendingZip = d; zipLauncher.launch(SessionExport.fileStem(d) + "-research.zip") },
             onDelete = { confirmDelete = true },
             // Continue recording into this session (only when nothing else is recording).
-            onResume = if (!d.session.active && liveSession == null) ({ MonitorHub.resumeSession(sessionId) { s -> if (s != null) { onMessage("Continuing \"${s.title}\""); reload++ } } }) else null
+            onResume = if (!d.session.active && liveSession == null) ({ MonitorHub.resumeSession(sessionId) { s -> if (s != null) { onMessage("Continuing \"${s.title}\""); reload++ } } }) else null,
+            onJoin = joinable?.let { j -> { confirmJoin = j } }
         )
         BoxWithConstraints(Modifier.fillMaxSize()) {
             if (maxWidth >= 900.dp && maxHeight >= 500.dp) {
@@ -442,7 +473,7 @@ fun ReviewScreen(
 }
 
 @Composable
-private fun ReviewHeader(d: SessionData, onBack: () -> Unit, onRename: () -> Unit, onAskAi: () -> Unit, onCsv: () -> Unit, onResearch: () -> Unit, onDelete: () -> Unit, onResume: (() -> Unit)? = null) {
+private fun ReviewHeader(d: SessionData, onBack: () -> Unit, onRename: () -> Unit, onAskAi: () -> Unit, onCsv: () -> Unit, onResearch: () -> Unit, onDelete: () -> Unit, onResume: (() -> Unit)? = null, onJoin: (() -> Unit)? = null) {
     val start = Instant.ofEpochMilli(d.session.startTimeMs).atZone(ZoneId.systemDefault())
     BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
         val narrow = maxWidth < 600.dp
@@ -461,21 +492,22 @@ private fun ReviewHeader(d: SessionData, onBack: () -> Unit, onRename: () -> Uni
                         fontSize = 12.sp
                     )
                 }
-                if (!narrow) Actions(onAskAi, onCsv, onResearch, onDelete, onResume)
+                if (!narrow) Actions(onAskAi, onCsv, onResearch, onDelete, onResume, onJoin)
             }
-            if (narrow) Box(Modifier.padding(start = 8.dp)) { Actions(onAskAi, onCsv, onResearch, onDelete, onResume) }
+            if (narrow) Box(Modifier.padding(start = 8.dp)) { Actions(onAskAi, onCsv, onResearch, onDelete, onResume, onJoin) }
         }
     }
 }
 
 @Composable
-private fun Actions(onAskAi: () -> Unit, onCsv: () -> Unit, onResearch: () -> Unit, onDelete: () -> Unit, onResume: (() -> Unit)?) {
+private fun Actions(onAskAi: () -> Unit, onCsv: () -> Unit, onResearch: () -> Unit, onDelete: () -> Unit, onResume: (() -> Unit)?, onJoin: (() -> Unit)? = null) {
     // Wraps to a second line rather than squeezing a button until its label runs down the screen letter by letter.
     androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (onResume != null) androidx.compose.material3.Button(
             onClick = onResume,
             colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MonitorColors.pelvic, contentColor = MonitorColors.background)
         ) { Text("↻ Continue", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+        if (onJoin != null) OutlinedButton(onClick = onJoin) { Text("⇤ Join previous", fontSize = 13.sp, maxLines = 1, softWrap = false) }
         OutlinedButton(onClick = onAskAi) { Text("✦ Ask AI", fontSize = 13.sp, maxLines = 1, softWrap = false) }
         // One button, two exports: keeps the row the same width on a phone.
         Box {

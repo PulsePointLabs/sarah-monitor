@@ -136,7 +136,12 @@ object ResponseEpisodes {
                 pIdx++
             }
             while (mIdx < markers.size && markers[mIdx].timestampMs <= t) {
-                engine.onMarker(markers[mIdx].timestampMs, com.pulsepointlabs.sarahmonitor.session.MarkerTypes.split(markers[mIdx].types)); mIdx++
+                val m = markers[mIdx]
+                // A spoken climax he never confirmed (or turned down) isn't replayed as one.
+                val types = com.pulsepointlabs.sarahmonitor.session.MarkerTypes.split(m.types).let { t ->
+                    if (com.pulsepointlabs.sarahmonitor.session.SessionRecorder.climaxCounts(m.snapshot)) t else t - setOf("orgasm", "ejaculation")
+                }
+                engine.onMarker(m.timestampMs, types); mIdx++
             }
             engine.onHeart(t, h.bpm, h.rmssdMs, h.load)
         }

@@ -107,6 +107,9 @@ fun PhaseCard() {
     val exploring = ctx == SessionContext.Exploration
     val (label, base) = if (exploring) explorationState(st) else st.phase.label to phaseColor(st.phase)
     val color by animateColorAsState(base, tween(600), label = "phaseColor")
+    val session by MonitorHub.recorder.active.collectAsState()
+    val capturing by MonitorHub.restCapture.collectAsState()
+    val captured by MonitorHub.restCaptured.collectAsState()
     com.pulsepointlabs.sarahmonitor.ui.FitColumn(Modifier.fillMaxSize()) {
         fixed { CardTitle(if (exploring) "Response" else "Phase", color) {
             st.phaseSinceMs?.let { Text(mmss(now - it), color = MonitorColors.label, fontSize = s.sp(11f), fontFamily = FontFamily.Monospace) }
@@ -117,6 +120,18 @@ fun PhaseCard() {
             val sizeDp = minOf(byWidth, maxHeight.value * 0.62f, 64f).coerceAtLeast(14f)
             Text(label, color = color, fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { sizeDp.dp.toSp() }, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
         } }
+        // His resting HR, offered early in a session (skippable): arousal is measured from it instead of from
+        // whatever the session started at.
+        val early = st.sessionStartMs?.let { now - it < 20 * 60_000L } ?: true
+        if (session != null && !captured && (capturing != null || (early && st.phase in setOf(ResponsePhase.Baseline, ResponsePhase.Warming)))) {
+            fixed { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    capturing?.let { "Lie still… ${it}s" } ?: "Resting HR",
+                    color = MonitorColors.label, fontSize = s.sp(14f), modifier = Modifier.weight(1f), maxLines = 1
+                )
+                if (capturing == null) Pill("Capture", MonitorColors.hr, true) { MonitorHub.captureRest() }
+            } }
+        }
         st.candidate?.takeIf { !exploring }?.let { c ->
             fixed { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Climax?", color = ClimaxPink, fontSize = s.sp(14f), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))

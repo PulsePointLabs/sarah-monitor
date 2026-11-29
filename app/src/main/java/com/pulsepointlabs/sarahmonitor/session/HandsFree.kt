@@ -116,7 +116,7 @@ object VoiceCommand {
         Regex("\\b(pinch|pain|burn(?:ing)?|sting(?:ing)?|hurt|discomfort|sore)") to ("discomfort" to "sensation"),
         Regex("\\b(edg(?:e|ing)|backing off|backed off)") to ("edge" to "near_climax"),
         Regex("\\b(close to|near(?:ly)?|almost) (?:orgasm|climax|cumming|coming)|\\bpoint of no return") to ("near" to "near_climax"),
-        Regex("\\b(orgasm(?:ing)?|cumming|climax(?:ing)?)") to ("orgasm" to "climax"),
+        Regex("\\b(orgasm(?:ing)?|cum|cumming|climax(?:ing)?)") to ("orgasm" to "climax"),
         Regex("\\bejaculat") to ("ejaculation" to "climax"),
         Regex("\\b(softer|soft|losing (?:my )?erection|flaccid|harder|firmer|erection|swollen|flush(?:ed|ing)?|scrot|testicle|retract)") to ("finding" to "body_finding"),
         Regex("\\b(arous(?:al|ed)|turned on|building|plateau)") to ("arousal" to "arousal_change"),
@@ -125,6 +125,61 @@ object VoiceCommand {
     )
 
     private val SENSOR_WORDS = Regex("\\b(probe|sensor|civet|balloon)\\b")
+
+    // ---- Climax words: only a climax when he says it IS happening or just happened. ----
+    private val CLIMAX_TYPES = setOf("orgasm", "ejaculation")
+    private val CLIMAX_WORD = Regex("\\b(orgasm\\w*|cum|cumm?ing|climax\\w*|ejaculat\\w*)\\b")
+    /** Words that make a climax word "not happening": near it, about to, not yet, backing off. */
+    private val QUALIFIER = Regex("\\b(near|nearly|almost|close|closer|about to|getting there|not|don't|dont|didn't|didnt|never|no|without|edge|edging|backing off|backed off|verge|brink|approaching|pre|want to|wanna|trying not to)\\b")
+    private val AFTER_QUALIFIER = Regex("^\\W*(?:\\w+\\W+)?(yet|soon)\\b")
+    /** Talking about climaxes in general ("I have near-climax episodes"): a note, not an event. */
+    private val ABOUT = Regex("\\b(climaxes|orgasms|episodes|in general)\\b")
+    private val EXPLICIT = Regex(
+        "\\b(?:i'?m|i am)\\s+(?:cumming|coming|climaxing|orgasming|ejaculating)\\b" +
+            "|\\b(?:cumming|coming|climaxing|orgasming|ejaculating|orgasm|climax)\\s+(?:right\\s+)?now\\b" +
+            "|\\bi\\s+(?:just\\s+)?(?:came|climaxed|orgasmed|ejaculated)\\b" +
+            "|\\bi\\s+(?:just\\s+)?(?:had|reached|hit)\\s+(?:an?\\s+|my\\s+)?(?:orgasm|climax)\\b" +
+            "|\\b(?:having|having an|having a)\\s+(?:an?\\s+)?(?:orgasm|climax)\\b" +
+            "|^\\W*(?:ejaculating|cumming|climaxing|orgasming|orgasm|climax)\\W*$"
+    )
+    private val ERECTION = Regex("\\b(erect\\w*|hard|harder|firm|firmer|soft|softer|softening|flaccid|boner|chub)\\b")
+    private val NEAR_PHRASE = Regex("\\b(close to|near(?:ly)?|almost) (?:orgasm|climax|cumm?ing|coming|cum)|\\bnear[- ]climax|\\bpoint of no return|\\bgetting (?:really |so )?close|\\bi'?m (?:so |really )?close\\b|\\bedg(?:e|ing)\\b|\\bback(?:ing|ed) off")
+
+    /** He plainly says a climax is happening or just happened ("I'm cumming", "orgasm now", "I came"). Pure; unit-tested. */
+    fun explicitClimax(command: String): Boolean {
+        val c = command.lowercase().replace('’', '\'')
+        // A plain phrase, not one qualified just before it ("getting close to orgasm now" isn't "orgasm now").
+        return EXPLICIT.findAll(c).any { m -> !QUALIFIER.containsMatchIn(c.substring(maxOf(0, m.range.first - 32), m.range.first)) } &&
+            !Regex("\\b(?:not|don't|dont|never|almost|nearly)\\s+(?:\\w+\\s+)?(?:cumming|coming|climaxing)").containsMatchIn(c)
+    }
+
+    private fun qualified(c: String, at: IntRange): Boolean =
+        QUALIFIER.containsMatchIn(c.substring(maxOf(0, at.first - 32), at.first)) || AFTER_QUALIFIER.containsMatchIn(c.substring(at.last + 1))
+
+    /**
+     * The climax rules, applied to both the keyword reading and Claude's: orgasm / ejaculation only when he says it IS
+     * happening or just happened. "Near climax", "close to orgasm", "almost cumming", "not cumming yet", "backing off"
+     * are near, never a climax; talking about climaxes in general is a note; erection words aren't "near climax".
+     * (Before 0.36 "near climax" logged an orgasm and wrecked the session.) Pure; unit-tested.
+     */
+    fun guardClimax(command: String, types: Set<String>, allowed: Set<String>): Set<String> {
+        val c = command.lowercase().replace('’', '\'')
+        val explicit = explicitClimax(c)
+        val words = CLIMAX_WORD.findAll(c).toList()
+        val plain = words.any { !qualified(c, it.range) }
+        var t = types
+        if (!explicit && ABOUT.containsMatchIn(c)) {
+            t = t - CLIMAX_TYPES - "near" - "edge"
+        } else if (!explicit && !plain && t.any { it in CLIMAX_TYPES }) {
+            t = t - CLIMAX_TYPES
+            if (words.isNotEmpty() && "near" in allowed) t = t + "near"
+        }
+        if ("near" in t && words.isEmpty() && ERECTION.containsMatchIn(c) && !NEAR_PHRASE.containsMatchIn(c)) {
+            t = t - "near"
+            if ("finding" in allowed) t = t + "finding"
+        }
+        return t.ifEmpty { setOf("event") }
+    }
 
     private val DEVICE_WORDS = mapOf(
         GearType.Foley to Regex("\\b(foley|catheter|cath)\\b"), GearType.Sound to Regex("\\bsound(?:ing)?\\b"),
@@ -138,8 +193,8 @@ object VoiceCommand {
         val hits = RULES.filter { (r, _) -> r.containsMatchIn(lower) }.map { it.second }.filter { it.first in allowed }
         // Nothing matched: a plain Event. (Falling back to the first offered type filed everything in a sexual
         // session as a Symptom.)
-        val types = hits.map { it.first }.distinct().take(3).toSet().ifEmpty { setOf("event") }
-        val bucket = hits.firstOrNull()?.second ?: "general"
+        val types = guardClimax(command, hits.map { it.first }.distinct().take(3).toSet().ifEmpty { setOf("event") }, allowed)
+        val bucket = hits.firstOrNull { (t, _) -> t in types }?.second ?: "general"
         // The CIVET probe/sensor is the measuring instrument, not a session device: when he talks about it (or a
         // balloon without naming the catheter), don't fall back to the only device listed (that filed CIVET notes
         // under the Foley).
@@ -167,6 +222,12 @@ object VoiceCommand {
     private val NEGATED = Regex("\\b(?:don't|do not|dont|not|never|yet|later|before|until|almost|about to|going to|gonna|when)\\b")
 
     private val NEVER_MIND = Regex("^(?:okay |ok )?(?:stop|stop talking|be quiet|quiet|shush|hush|never ?mind|cancel|nothing|that's all|forget it)(?: please)?$")
+
+    private val UNDO = Regex("^(?:okay |ok |no |oops )?(?:undo|scratch|delete|remove|erase|take back|cancel|strike)(?: that| it| this| the last (?:one|note|mark|event|thing))(?: one)?(?: please)?$|^undo(?: please)?$|^(?:that was|that's) wrong(?:,? (?:undo|scratch) (?:that|it))?$")
+
+    /** "Sarah, undo" / "scratch that" / "delete that": removes the last mark. Pure; unit-tested. */
+    fun undoes(command: String): Boolean =
+        UNDO.matches(command.lowercase().replace(Regex("[^a-z' ]"), " ").replace(Regex("\\s+"), " ").trim())
 
     /** "Sarah, stop" / "never mind": she's already gone quiet; nothing to log. */
     fun dismisses(command: String): Boolean =
@@ -224,6 +285,7 @@ You categorize a short spoken note from a paramedic logging his own body during 
 This session is: ${sessionType ?: "not stated"}. Pick types that fit this kind of session. In a masturbation, sexual or exploration session, notes about stimulation, a sleeve or toy, pleasure, arousal, sensations, getting close, edging or climax use those sexual types (stimulation, arousal, sensation, near, edge, orgasm, finding…), never Symptom. Symptom is only for an unpleasant physical complaint (headache, nausea, dizziness, palpitations, pain that isn't part of the activity). If nothing fits, use event. His raw words are saved separately; you classify them and give a clean written copy.
 Allowed event types (id: label — what it means):
 ${allowed.joinToString("\n") { "- ${it.id}: ${it.label}" + (it.hint.takeIf { h -> h.isNotBlank() }?.let { h -> " — $h" } ?: "") }}
+Climax rules (these matter most): use orgasm or ejaculation ONLY when he says a climax IS happening right now or just happened ("I'm cumming", "orgasm now", "I came"). Near, close, almost, about to, getting there, not yet, backing off = near, never orgasm. Talking about climaxes or near-climaxes in general ("I have near-climax episodes") is a note, not a climax or near event. Erection words ("near full erection", "getting hard") are about the erection (finding), not near climax.
 Choosing types: read the whole note for what he means, not single words. Pick the one type that best fits; add a second (at most three) only when the note clearly covers two different things, for example what he is doing and how he feels ("getting ready to resume chores, feeling fairly relaxed" = activity + state). Never use recovery for simply feeling relaxed or calm. Substance use (cannabis such as indica or sativa, alcohol such as beer, caffeine, nicotine, a medication) is substance, including how strongly he feels it ("feeling pretty buzzed from the beer", "overstimulated from the caffeine" = substance + state); note what it is in "measures".
 Devices in use (id: label): ${gear.joinToString("; ") { "${it.id}: ${it.label}" }.ifBlank { "none" }}.
 The CIVET rectal pressure probe/sensor is the measuring instrument, not one of these devices: if he is talking about the probe, the sensor or a balloon without naming the catheter, set "device" to null. Use "sensor_issue" (if allowed) when the sensor slipped, came out, moved, deflated or was re-seated or re-inflated.
@@ -235,12 +297,14 @@ Reply with JSON only: {"types":[1-3 ids from the allowed list],"device":id or nu
 
     fun parseClaude(json: String, command: String, allowed: Set<String>, gear: List<GearItem>): SpokenEvent? = runCatching {
         val o = JSONObject(json.substring(json.indexOf('{'), json.lastIndexOf('}') + 1))
-        val types = (0 until (o.optJSONArray("types")?.length() ?: 0)).map { o.getJSONArray("types").getString(it) }.filter { it in allowed }.toSet()
-        if (types.isEmpty()) return null
+        val claimed = (0 until (o.optJSONArray("types")?.length() ?: 0)).map { o.getJSONArray("types").getString(it) }.filter { it in allowed }.toSet()
+        if (claimed.isEmpty()) return null
+        // Claude has filed "I'm not edging, I have near-climax episodes" as a climax: the same rules hold here.
+        val types = guardClimax(command, claimed, allowed)
         val device = o.optString("device").takeIf { id -> gear.any { it.id == id } }
         SpokenEvent(
             types, device, (acceptClean(o.optString("clean"), command) ?: tidy(command)).ifBlank { return null },
-            o.optString("bucket").takeIf { it in BUCKETS } ?: "general",
+            (o.optString("bucket").takeIf { it in BUCKETS } ?: "general").let { b -> if (b == "climax" && types.none { it in CLIMAX_TYPES }) (if ("near" in types) "near_climax" else "general") else b },
             o.optInt("intensity", -1).takeIf { !o.isNull("intensity") && it in 0..10 },
             o.optString("site").takeIf { it.isNotBlank() && it != "null" },
             o.optString("confirm").trim().ifBlank { "Logged." }.replace(Regex("(?i)\\bsarah\\b"), "").trim(),
@@ -272,6 +336,8 @@ class HandsFree(
     private val gear: () -> List<GearItem>,
     /** She heard "Sarah": stop talking (media is paused here). */
     private val hush: () -> Unit = {},
+    /** Undo the last mark; what was undone, or null. */
+    private val undo: () -> String? = { null },
     /** "Sarah, end the session." */
     private val endSession: () -> Unit = {},
     /** Her spoken answer to a question he asked, from the whole session so far (null = couldn't answer). */
@@ -407,6 +473,13 @@ class HandsFree(
             speak("Okay. Ending the session.")
             _status.value = _status.value.copy(message = "Session ended by voice", lastLogged = VoiceCommand.verbatim(command))
             endSession()
+            return
+        }
+        if (VoiceCommand.undoes(command)) {
+            cue(false)
+            val what = undo()
+            speak(if (what != null) "Removed." else "Nothing to undo.")
+            _status.value = _status.value.copy(message = "Listening for \"Sarah…\"", lastLogged = if (what != null) "Undone: $what" else _status.value.lastLogged)
             return
         }
         if (VoiceCommand.dismisses(command)) {

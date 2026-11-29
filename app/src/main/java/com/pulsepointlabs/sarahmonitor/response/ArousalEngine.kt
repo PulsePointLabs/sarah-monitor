@@ -34,8 +34,18 @@ data class TimelinePoint(
     val plateau: Int = 0, val recovery: Int = 0, val hr: Double? = null, val baseline: Double? = null, val rmssd: Double? = null
 )
 
-/** A detected climax waiting for the user to confirm (confirming marks it and teaches the profile). */
-data class ClimaxCandidate(val timestampMs: Long, val confidence: String, val reason: String)
+/**
+ * A climax waiting for him to confirm (confirming marks it and teaches the profile). [confidence] "probable" /
+ * "possible" = detected from the body; "voice" = he said a climax word without plainly saying it's happening, and the
+ * marker ([markerId]) is already saved.
+ */
+data class ClimaxCandidate(val timestampMs: Long, val confidence: String, val reason: String, val markerId: String? = null)
+
+/** What a mark changed in the engine, so Undo can put it back. */
+data class MarkUndo(
+    val climaxes: Int, val climaxAt: Long?, val firstClimaxAt: Long?, val refractoryUntil: Long?, val edges: Int,
+    val phase: ResponsePhase, val phaseSince: Long?, val candidate: ClimaxCandidate?, val approachSmooth: Double?, val lastCandidateAt: Long?
+)
 
 data class ResponseState(
     val phase: ResponsePhase = ResponsePhase.Baseline,
@@ -87,7 +97,9 @@ data class ResponseState(
     /** After a climax: no "approaching again" reads for a good while (see [ArousalEngine.REFRACTORY_MS]). */
     val refractory: Boolean = false,
     /** Moving about (walking, cleaning up): HR rises from that, not arousal. */
-    val moving: Boolean = false
+    val moving: Boolean = false,
+    /** Where the resting HR comes from: "captured" (his quiet minute), "history" (earlier sessions) or "session". */
+    val restSource: String? = null
 )
 
 /**
@@ -129,6 +141,14 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     private var climaxes = 0
     private var candidate: ClimaxCandidate? = null
     private var lastCandidateAt: Long? = null
+    /** His resting HR captured this session (a quiet minute), and from earlier sessions. */
+    private var capturedRest: Double? = null
+    private var historyRest: Double? = null
+    /** The resting HR in use; it can come down but never goes up during a session (arousal can't raise "rest"). */
+    private var baselineLow: Double? = null
+    private var restSource: String? = null
+    /** Since when the body has looked like a new build after a climax (then it wasn't one, or he's going again). */
+    private var renewSince: Long? = null
     private val timeline = ArrayList<TimelinePoint>()
     private var state = ResponseState()
 
@@ -144,7 +164,40 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         phase = ResponsePhase.Baseline; phaseSince = null; peakApproachAt = null; peakApproach = 0; peakHr = 0.0
         climaxAt = null; firstClimaxAt = null; refractoryUntil = null; edges = 0; climaxes = 0; candidate = null; lastCandidateAt = null
         approachSmooth = null; arousalSmooth = null; rrRecent.clear(); motion.clear()
+        capturedRest = null; baselineLow = null; restSource = null; renewSince = null
         timeline.clear(); state = ResponseState()
+    }
+
+    /**
+     * Resting heart rate to measure arousal from: [captured] = a quiet minute he took this session (or the rest a
+     * continued session already used); [history] = his usual rest from earlier sessions. Either beats learning "rest"
+     * from a session that started aroused (a restart learned 106 bpm and read 1 out of 100 at climax).
+     */
+    @Synchronized
+    fun setRest(captured: Double?, history: Double?) {
+        historyRest = history
+        if (captured != null) { capturedRest = captured; baselineLow = captured }
+    }
+
+    /** The resting HR in use right now, if there is one. */
+    @Synchronized
+    fun restNow(): Double? = baseline()
+
+    /** He said a climax word but not plainly that it's happening: ask him, don't change the phase yet. */
+    @Synchronized
+    fun offerClimax(t: Long, reason: String, markerId: String?) {
+        candidate = ClimaxCandidate(t, "voice", reason, markerId)
+    }
+
+    /** The state a mark is about to change, for Undo. */
+    @Synchronized
+    fun undoPoint(): MarkUndo = MarkUndo(climaxes, climaxAt, firstClimaxAt, refractoryUntil, edges, phase, phaseSince, candidate, approachSmooth, lastCandidateAt)
+
+    @Synchronized
+    fun restore(u: MarkUndo) {
+        climaxes = u.climaxes; climaxAt = u.climaxAt; firstClimaxAt = u.firstClimaxAt; refractoryUntil = u.refractoryUntil
+        edges = u.edges; phase = u.phase; phaseSince = u.phaseSince; candidate = u.candidate; approachSmooth = u.approachSmooth
+        lastCandidateAt = u.lastCandidateAt; renewSince = null
     }
 
     @Synchronized
@@ -231,11 +284,26 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     fun dismissCandidate() { candidate = null }
 
     private fun baseline(): Double? {
-        if (hrCount < 60) return null
-        // 15th percentile of the session so far: robust to a session that starts already aroused.
-        var seen = 0
-        hrHistogram.forEachIndexed { v, n -> seen += n; if (seen >= hrCount * 0.15) return v.toDouble() }
-        return null
+        // 15th percentile of the session so far (after a minute of data).
+        val pct = if (hrCount < 60) null else run {
+            var seen = 0
+            var v15: Double? = null
+            for (v in hrHistogram.indices) { seen += hrHistogram[v]; if (seen >= hrCount * 0.15) { v15 = v.toDouble(); break } }
+            v15
+        }
+        var value = capturedRest?.let { c -> pct?.let { minOf(c, it) } ?: c } ?: pct ?: historyRest ?: return null
+        // Without a captured rest, never more than a little above his usual rest: a session that starts aroused (or
+        // a restart mid-session) would otherwise learn an aroused "rest".
+        if (capturedRest == null) historyRest?.let { value = minOf(value, it + HISTORY_MARGIN) }
+        // And it never ratchets up during the session (once it's measured: his usual rest alone only stands in until then).
+        val low = if (capturedRest != null || pct != null) (baselineLow?.let { minOf(it, value) } ?: value).also { baselineLow = it } else value
+        restSource = when {
+            capturedRest != null && low >= capturedRest!! - 0.5 -> "captured"
+            pct != null && pct <= low + 0.5 -> "session"
+            historyRest != null -> "history"
+            else -> "session"
+        }
+        return low
     }
 
     private fun median(h: IntArray, n: Int): Double? {
@@ -338,6 +406,17 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         val motionNow = motion.map { it.second }.sorted().let { if (it.isEmpty()) null else it[(it.size * 0.9).toInt().coerceAtMost(it.size - 1)] }
         val moving = motionNow != null && motionNow >= com.pulsepointlabs.sarahmonitor.hrv.MovementAnalyzer.MILD_MOTION_DYNAMIC_MG
         if (moving && train == null && ppm < 4) approach = min(approach, 40.0)
+        // After a climax, the body building again (approach back over 60, or HR climbing back toward his climax
+        // range) for 20 s means it wasn't one, or he's going again: back to the build phases. Before this, one
+        // false climax locked the rest of the session in Recovery with the meter capped at 15.
+        if (climaxAt != null && t - climaxAt!! > 60_000L && !moving &&
+            slope > 0.5 && (approach >= 60 || (delta ?: 0.0) >= climaxDelta * 0.6)) {
+            if (renewSince == null) renewSince = t
+            if (t - renewSince!! >= 20_000L) {
+                climaxAt = null; refractoryUntil = null; renewSince = null; candidate = null
+                setPhase(ResponsePhase.Building, t)
+            }
+        } else renewSince = null
         // After a climax: refractory. Not "approaching another" while he recovers.
         val refractory = refractoryUntil?.let { t < it } == true
         if (refractory) approach = min(approach, 15.0)
@@ -367,7 +446,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             lastCandidateAt = t
             candidate = ClimaxCandidate(t, "possible", "HR peaked near your climax range, then dropped ${dropFromPeak.roundToInt()} bpm")
         }
-        if (candidate != null && t - candidate!!.timestampMs > 180_000L) candidate = null
+        if (candidate != null && t - candidate!!.timestampMs > (if (candidate!!.confidence == "voice") 300_000L else 180_000L)) candidate = null
 
         // Plateau: elevated and steady for a minute.
         val steadyElevated = delta != null && delta >= 12 && abs(slope) <= 1.5
@@ -379,7 +458,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         val afterClimax = climaxAt != null && !inClimax
         when {
             inClimax -> setPhase(ResponsePhase.Climax, t)
-            candidate?.confidence == "probable" && t - candidate!!.timestampMs < 45_000L -> setPhase(ResponsePhase.Climax, t)
+            // (A detected climax no longer flips the phase on its own: it waits for his Yes.)
             afterClimax -> setPhase(ResponsePhase.Recovery, t)
             approachI >= 75 -> setPhase(ResponsePhase.Approaching, t)
             phase == ResponsePhase.Approaching && approachI < 60 && dropFromPeak >= 8 -> { edges++; setPhase(ResponsePhase.BackingOff, t) }
@@ -397,7 +476,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         }
 
         // Why — plain-English signals.
-        if (delta != null) signals += "HR ${"%+d".format(delta.roundToInt())} over your baseline ${base!!.roundToInt()}" + (if (abs(slope) >= 1) ", ${if (slope > 0) "rising" else "falling"} ${"%.1f".format(abs(slope))} bpm per 30 s" else ", steady")
+        if (delta != null) signals += "HR ${"%+d".format(delta.roundToInt())} over your " + (if (restSource == "captured") "resting" else if (restSource == "history") "usual resting" else "baseline") + " ${base!!.roundToInt()}" + (if (abs(slope) >= 1) ", ${if (slope > 0) "rising" else "falling"} ${"%.1f".format(abs(slope))} bpm per 30 s" else ", steady")
         else signals += "Learning your baseline (first minute)"
         when (hrvSignal) {
             "compressed" -> signals += "HRV compressed (RMSSD ${(ratio!! * 100).roundToInt()}% of session median)"
@@ -445,7 +524,8 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             signals = signals, plateau = plateauI, recovery = recoveryScore, dropFromPeak = dropFromPeak, drop30 = drop30, drop60 = drop60,
             peakHr = recentPeak, confirmations = confirmations, breathsPerMin = breaths, motionMg = motionMg, emgPct = emg,
             candidate = candidate, timeline = timeline.toList(), sessionStartMs = start, learned = profile.learned,
-            sinceClimaxS = firstClimaxAt?.let { ((t - it) / 1000).toInt() }, refractory = refractory, moving = moving
+            sinceClimaxS = firstClimaxAt?.let { ((t - it) / 1000).toInt() }, refractory = refractory, moving = moving,
+            restSource = restSource
         )
     }
 
@@ -453,6 +533,8 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         /** After a climax, how long nothing reads as "approaching again" (he can lift it by saying he's building). */
         const val REFRACTORY_MS = 30 * 60_000L
         private const val CANDIDATE_GAP_MS = 15 * 60_000L
+        /** Without a captured rest, "rest" stays within this of his usual resting HR. */
+        const val HISTORY_MARGIN = 6.0
         private val GOING_AGAIN = setOf("near", "edge", "arousal", "plateau")
     }
 

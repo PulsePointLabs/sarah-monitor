@@ -377,6 +377,33 @@ bedside-monitor dashboards, floating overlays and a review screen.
 - Tested on the phone emulator without relaunching between steps: 3 swaps in portrait, corner resize, rotate,
   landscape swap, force-stop + relaunch → all kept, no crash. DeX code not changed this round.
 
+## 0.36.0 (master fix plan, Phase 1: no false climaxes, no wrecked sessions)
+
+Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is Phase 1.
+- `VoiceCommand.guardClimax` (pure, `ClimaxGuardTest`): orgasm/ejaculation only when he says it IS happening or just
+  happened. Near/close/almost/about to/not yet/backing off → near; talking about climaxes in general → note; erection
+  words aren't near climax. Applied to the keyword reading AND Claude's (Claude's prompt has the same rules).
+- `VoiceCommand.explicitClimax`: "I'm cumming", "orgasm now", "I came", bare "ejaculating" count at once; any other
+  spoken climax word is saved (snapshot `climax_status: unconfirmed`) and offered as a `ClimaxCandidate("voice")` →
+  the Phase card's Climax? Yes/No. Yes = phase, count and profile; No = `rejected`. Review replay skips unconfirmed /
+  rejected (`SessionRecorder.climaxCounts`).
+- A detected (pelvic) climax signature no longer flips the phase; it waits for Yes.
+- After a climax, a renewed build (HR rising, approach ≥ 60 or HR ≥ 60% of his climax rise, 20 s, not moving) clears the
+  climax and the 30-min refractory: back to Building. A false climax used to cap the meter at 15 for half an hour.
+- Undo: banner button (15 s) on every mark and voice note, and "Sarah, undo / scratch that / delete that". Last 5
+  marks; restores the engine (`MarkUndo`), deletes the marker, drops the learned profile sample.
+- Learned climax profile reset once (`profile_reset_036`) with a banner: it had learned near-climax HR rises.
+- Rest HR: "Resting HR · Capture" on the Phase card early in a session (45 s, median). Without it, rest = session 15th
+  percentile capped at his usual rest + 6 (`rest_history`), and it never ratchets up. A continued session reuses its
+  own rest (`rest_<id>`).
+- Record within 15 min of stopping continues the same session (banner with "Start new", which puts the end back).
+  Review: "Join previous" merges a session into the one that stopped < 1 h before it (`SessionRecorder.merge`).
+- Checked, no change: Sarah's voice in notes (name catcher deaf while she talks, "Sarah" hushes her, her lines wait
+  during a note); heavy breathing can only hold a note ~6 s past the last word, breath-only clips are dropped.
+- Tested: 269 unit tests; phone emulator: continue + Start new, Capture row, tap-mark Orgasm + Undo (back to Baseline,
+  0 climaxes), Join previous; DeX: Mark card Orgasm + Undo banner. Not testable here: voice paths (keys on his phone),
+  live HR capture (no strap on the emulator).
+
 ## Open / unverified
 
 - **Displacement thresholds are unvalidated** (drop ≥3 kPa below rest for 1 s, or losing 70% of preload). Run the
