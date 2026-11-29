@@ -65,11 +65,22 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** The tabs of the masturbation / sexual-session report. Telemetry is the full synced charts. */
-enum class ReportTab(val label: String) { Summary("Summary"), Builds("Builds"), Climax("Climax"), Moments("Moments"), Telemetry("Telemetry") }
+enum class ReportTab(val label: String) {
+    Summary("Summary"), Builds("Builds"), Climax("Climax"), Procedure("Procedure"), Moments("Moments"), Trends("Trends"), Telemetry("Telemetry");
+
+    companion object {
+        /** Climax tabs only when a masturbation / sex activity is part of it; Procedure when there's a procedure (or nothing else). */
+        fun forSession(climaxLogic: Boolean, procedure: Boolean): List<ReportTab> = buildList {
+            if (climaxLogic) addAll(listOf(Summary, Builds, Climax))
+            if (procedure || !climaxLogic) add(Procedure)
+            addAll(listOf(Moments, Trends, Telemetry))
+        }
+    }
+}
 
 /** Tabs down the left on a wide screen (DeX), across the top on a phone. */
 @Composable
-fun ReportTabs(selected: ReportTab, wide: Boolean, onSelect: (ReportTab) -> Unit) {
+fun ReportTabs(selected: ReportTab, wide: Boolean, tabs: List<ReportTab> = ReportTab.entries, onSelect: (ReportTab) -> Unit) {
     @Composable
     fun tab(t: ReportTab, m: Modifier) {
         val on = t == selected
@@ -81,9 +92,9 @@ fun ReportTabs(selected: ReportTab, wide: Boolean, onSelect: (ReportTab) -> Unit
         )
     }
     // The rail scrolls if the window is short (phone landscape), so no tab is ever cut off.
-    if (wide) Column(Modifier.width(150.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) { ReportTab.entries.forEach { tab(it, Modifier.fillMaxWidth()) } }
+    if (wide) Column(Modifier.width(150.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) { tabs.forEach { tab(it, Modifier.fillMaxWidth()) } }
     else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ReportTab.entries.forEach { tab(it, Modifier) }
+        tabs.forEach { tab(it, Modifier) }
     }
 }
 
@@ -586,14 +597,14 @@ private fun Aligned(title: String, from: Long, to: Long, at: Long, series: List<
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MomentsTab(r: SessionReport, d: SessionData, onJump: (Long) -> Unit) {
+fun MomentsTab(r: SessionReport, d: SessionData, onJump: (Long) -> Unit, phases: Boolean = true) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (r.moments.isEmpty()) Card("Moments") { Text("Nothing was logged in this session.", color = MonitorColors.label, fontSize = 15.sp) }
         r.moments.forEach { m ->
             Card("${clock(m.marker.timestampMs)} · ${m.marker.label}", color = markerColor(m.marker.types), modifier = Modifier.clickable { onJump(m.marker.timestampMs) }) {
                 if (m.words.isNotBlank()) Text("“${m.words}”", color = MonitorColors.text, fontSize = 15.sp, lineHeight = 21.sp, fontStyle = FontStyle.Italic)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    m.phase?.let { Chip(it.label, phaseColor(it)) }
+                    m.phase?.takeIf { phases }?.let { Chip(it.label, phaseColor(it)) }
                     m.fields.forEach { (k, v) -> Chip("$k $v", MonitorColors.sdnn) }
                     m.hrAt?.let { Chip("HR ${it.roundToInt()}" + (m.hrChange60?.let { c -> " (${if (c >= 0) "+" else ""}${c.roundToInt()} next min)" } ?: ""), MonitorColors.hr) }
                     m.toneAt?.let { Chip("tone ${Pressure.withUnit(it)}", MonitorColors.pelvic) }

@@ -94,10 +94,11 @@ fun Dashboard(
     /** Phone layout (portrait or landscape): fit-to-screen rows instead of the free grid. */
     compact: Boolean = false
 ) {
-    // Howl's card is part of the board only while Howl is connected (its saved place is kept).
-    val howlOn = com.pulsepointlabs.sarahmonitor.howl.Howl.state.collectAsStateCompat()
-    val shown = if (howlOn) slots else GridLayoutEngine.compact(slots.map { if (it.type == CardType.Howl) it.copy(visible = false) else it })
-    val keep: (List<CardSlot>) -> Unit = { new -> onChange(if (howlOn) new else new.map { n -> if (n.type == CardType.Howl) slots.firstOrNull { it.type == CardType.Howl } ?: n else n }) }
+    // A sensor that isn't in use has no card (it comes back the moment it connects). Saved places are kept.
+    val inUse by com.pulsepointlabs.sarahmonitor.core.MonitorHub.sensorsInUse.collectAsState()
+    val hidden = CardType.entries.filter { t -> t.sensor != null && t.sensor !in inUse }.toSet()
+    val shown = if (hidden.isEmpty()) slots else GridLayoutEngine.compact(slots.map { if (it.type in hidden) it.copy(visible = false) else it })
+    val keep: (List<CardSlot>) -> Unit = { new -> onChange(if (hidden.isEmpty()) new else new.map { n -> if (n.type in hidden) slots.firstOrNull { it.type == n.type } ?: n else n }) }
     BoxWithConstraints(modifier) {
         if (compact) {
             FitDashboard(shown, maxWidth.value, maxHeight.value, keep)
@@ -105,7 +106,8 @@ fun Dashboard(
             Column(Modifier.fillMaxSize()) {
                 if (arranging) ArrangeBanner { onArrangingChange(false) }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    GridDashboard(shown, arranging, onArrangingChange, keep, maxWidth, maxHeight)
+                    // While arranging, the real places; otherwise neighbors stretch over a hidden sensor card's hole.
+                    GridDashboard(if (arranging || hidden.isEmpty()) shown else GridLayoutEngine.fillGaps(shown), arranging, onArrangingChange, keep, maxWidth, maxHeight)
                 }
             }
         }

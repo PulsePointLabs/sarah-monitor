@@ -225,9 +225,13 @@ fun SessionDetailsDialog(
     /** Devices from last time, offered as one tap (never pre-filled). */
     lastGear: List<GearItem> = emptyList()
 ) {
-    var d by remember { mutableStateOf(initial) }
+    // Activities: what he picked, else what the category and gear say (older sessions).
+    var d by remember { mutableStateOf(initial.let { if (it.activities.isEmpty()) it.copy(activities = com.pulsepointlabs.sarahmonitor.session.Activity.of(category, it)) else it }) }
+    val showActivities = mode != DetailsMode.WrapUp && category != null && category != SessionCategory.General && category != SessionCategory.Kegel
+    // Gear for the category plus whatever the picked activities use (catheterized masturbation gets the catheter).
+    val gearTypes = (DetailForms.gearFor(category) + d.activities.mapNotNull { it.gear }).distinct()
     val showPre = mode != DetailsMode.WrapUp
-    val showGear = mode != DetailsMode.WrapUp && DetailForms.gearFor(category).isNotEmpty()
+    val showGear = mode != DetailsMode.WrapUp && gearTypes.isNotEmpty()
     val showPost = mode != DetailsMode.Setup
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // Clear of the status bar, cutout and keyboard: "Start now" sat under the clock where taps don't land.
@@ -249,10 +253,19 @@ fun SessionDetailsDialog(
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val before: @Composable () -> Unit = {
                     if (mode == DetailsMode.Setup) HandsFreeRow()
+                    if (showActivities) Block("What you're doing", accent) {
+                        Text("Pick everything this session involves: quick marks, Sarah and the wrap-up follow it.", color = MonitorColors.label, fontSize = 13.sp)
+                        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.pulsepointlabs.sarahmonitor.session.Activity.entries.forEach { a ->
+                                val on = a in d.activities
+                                Pill(a.label, on, accent) { d = d.copy(activities = if (on) d.activities - a else d.activities + a) }
+                            }
+                        }
+                    }
                     if (showPre) Block("Before", MonitorColors.sdnn) { FieldsForm(DetailForms.pre, d.pre, MonitorColors.sdnn) { d = d.copy(pre = it) } }
                 }
-                val after: @Composable () -> Unit = { if (showPost) Block("After", MonitorColors.good) { FieldsForm(DetailForms.post(category), d.post, MonitorColors.good) { d = d.copy(post = it) } } }
-                val devices: @Composable () -> Unit = { if (showGear) Block("Devices & products", deviceColor) { GearEditor(d.gear, DetailForms.gearFor(category), lastGear) { d = d.copy(gear = it) } } }
+                val after: @Composable () -> Unit = { if (showPost) Block("After", MonitorColors.good) { FieldsForm(DetailForms.post(category, d.activities), d.post, MonitorColors.good) { d = d.copy(post = it) } } }
+                val devices: @Composable () -> Unit = { if (showGear) Block("Devices & products", deviceColor) { GearEditor(d.gear, gearTypes, lastGear) { d = d.copy(gear = it) } } }
                 if (maxWidth >= 900.dp) {
                     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) { before(); after() }

@@ -41,7 +41,8 @@ class SessionDetailsTest {
         assertTrue(GearType.Sleeve in masturbation && GearType.Estim in masturbation)
         assertFalse(GearType.Foley in masturbation)
         assertTrue(GearType.Foley in exploration && GearType.Enema in exploration && GearType.Sound in exploration)
-        assertFalse(GearType.Sleeve in exploration)
+        // Masturbating while catheterized: the sleeve, vibrator and hand are there too (0.40); and a straight catheter.
+        assertTrue(GearType.Sleeve in exploration && GearType.Vibrator in exploration && GearType.Hand in exploration && GearType.StraightCath in exploration)
         assertTrue(DetailForms.post(SessionCategory.Masturbation).any { it.key == "ejac_volume" })
         assertTrue(DetailForms.post(SessionCategory.Exploration).any { it.key == "aftereffects" })
         assertFalse(DetailForms.post(SessionCategory.Exploration).any { it.key == "ejac_volume" })

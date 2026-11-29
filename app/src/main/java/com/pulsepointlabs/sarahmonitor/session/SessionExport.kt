@@ -101,10 +101,11 @@ object SessionExport {
             val loads = data.hr.mapNotNull { it.load }
             if (loads.isNotEmpty()) appendLine("- Load (0–100): average ${f0(loads.average())}, max ${loads.max()}")
             appendLine()
-            appendLine("## Pelvic pressure")
-            if (data.pelvic.isEmpty()) appendLine("- Not recorded.") else {
+            // A sensor that wasn't used doesn't appear at all (no "not recorded" lines).
+            if (data.pelvic.isNotEmpty()) {
+                appendLine("## Pelvic pressure")
                 appendLine("- Peak above rest: ${com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(pelvic.maxKpa)}; average above rest ${com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(pelvic.averageKpa)} (usable pressure only)")
-                appendLine("- Contractions: ${pelvic.pulses.size}; longest hold ${f1(pelvic.longestHoldS)} s")
+                appendLine("- Contractions: ${data.contractionCount} (pulses on top of the tone); longest hold ${f1(pelvic.longestHoldS)} s")
                 pelvic.pulses.take(40).forEach { appendLine("  - ${elapsed(it.startMs)}: ${f1(it.durationS)} s, peak ${com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(it.peakKpa)}") }
                 if (pelvic.pulses.size > 40) appendLine("  - …${pelvic.pulses.size - 40} more in the CSV")
                 if (pelvic.sustained.isNotEmpty()) {
@@ -182,19 +183,26 @@ object SessionExport {
                         (if (f.alongside.isNotEmpty()) "; alongside ${f.alongside.joinToString(", ") { it.lowerTitle }}" else "")
                 )
             }
-            appendLine()
-            appendLine("## Blood pressure")
-            if (data.bp.isEmpty()) appendLine("- No readings during the session (±15 min).")
-            // Readings before the start or after the end say so: they are context, not measurements taken during it.
-            data.bp.forEach { appendLine("- ${at(it.timestampMs).format(clock)} (${SessionAnalysis.bpTiming(it.timestampMs, data) ?: elapsed(it.timestampMs)}): ${it.systolic}/${it.diastolic}${it.pulse?.let { p -> ", pulse $p" } ?: ""}${it.positionLabel?.let { p -> ", $p" } ?: ""}") }
-            appendLine()
-            appendLine("## Glucose")
-            if (data.glucose.isEmpty()) appendLine("- No readings from 2 h before to 15 min after.")
-            data.glucose.forEach { appendLine("- ${at(it.timestampMs).format(dateTime)}: ${f0(it.mgDl)} mg/dL (${it.source})") }
+            if (data.bp.isNotEmpty()) {
+                appendLine()
+                appendLine("## Blood pressure")
+                // Readings before the start or after the end say so: they are context, not measurements taken during it.
+                data.bp.forEach { appendLine("- ${at(it.timestampMs).format(clock)} (${SessionAnalysis.bpTiming(it.timestampMs, data) ?: elapsed(it.timestampMs)}): ${it.systolic}/${it.diastolic}${it.pulse?.let { p -> ", pulse $p" } ?: ""}${it.positionLabel?.let { p -> ", $p" } ?: ""}") }
+            }
+            if (data.glucose.isNotEmpty()) {
+                appendLine()
+                appendLine("## Glucose")
+                data.glucose.forEach { appendLine("- ${at(it.timestampMs).format(dateTime)}: ${f0(it.mgDl)} mg/dL (${it.source})") }
+            }
             appendLine()
             appendLine("## Minute-by-minute")
-            appendLine("| elapsed | avg HR | max HR | RMSSD | Load | avg pressure | max pressure |")
-            appendLine("|---:|---:|---:|---:|---:|---:|---:|")
+            if (data.pelvic.isNotEmpty()) {
+                appendLine("| elapsed | avg HR | max HR | RMSSD | Load | avg pressure | max pressure |")
+                appendLine("|---:|---:|---:|---:|---:|---:|---:|")
+            } else {
+                appendLine("| elapsed | avg HR | max HR | RMSSD | Load |")
+                appendLine("|---:|---:|---:|---:|---:|")
+            }
             minuteRows(data).forEach { appendLine(it) }
             appendLine()
             appendLine("## Data notes")
@@ -217,8 +225,8 @@ object SessionExport {
             val p = data.pelvic.indices.filter { data.pelvic[it].timestampMs in from until to && data.pelvicQuality[it].usable }.mapNotNull { data.pelvic[it].aboveRestKpa }
             if (hr.isEmpty() && p.isEmpty()) return@mapNotNull null
             "| ${SessionAnalysis.elapsed(m * 60_000L)} | ${f0(hr.takeIf { it.isNotEmpty() }?.map { it.bpm }?.average())} | ${hr.maxOfOrNull { it.bpm } ?: ""} | " +
-                "${f1(hr.mapNotNull { it.rmssdMs }.lastOrNull())} | ${hr.mapNotNull { it.load }.lastOrNull() ?: ""} | " +
-                "${f1(p.takeIf { it.isNotEmpty() }?.average())} | ${f1(p.maxOrNull())} |"
+                "${f1(hr.mapNotNull { it.rmssdMs }.lastOrNull())} | ${hr.mapNotNull { it.load }.lastOrNull() ?: ""} |" +
+                if (data.pelvic.isEmpty()) "" else " ${f1(p.takeIf { it.isNotEmpty() }?.average())} | ${f1(p.maxOrNull())} |"
         }
     }
 

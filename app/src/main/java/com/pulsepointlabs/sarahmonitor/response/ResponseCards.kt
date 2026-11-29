@@ -146,7 +146,7 @@ fun PhaseCard() {
                 if (capturing == null) Pill("Capture", MonitorColors.hr, true) { MonitorHub.captureRest() }
             } }
         }
-        st.candidate?.takeIf { !exploring }?.let { c ->
+        st.candidate?.takeIf { !exploring && st.climaxLogic }?.let { c ->
             fixed { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Climax?", color = ClimaxPink, fontSize = s.sp(14f), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 Pill("Yes", ClimaxPink, true) { MonitorHub.confirmClimax() }
@@ -472,8 +472,14 @@ fun QuickMarksCard() {
     val ctx by ResponseSettings.context.collectAsState()
     val session by MonitorHub.session.collectAsState()
     val s = LocalCardScale.current
-    val ids = if (ctx == SessionContext.Exploration) listOf("catheter", "enema", "stimulation", "symptom", "resolution")
-    else listOf("arousal", "plateau", "near", "orgasm", "ejaculation", "resolution")
+    // From what the session involves (several activities: their marks together).
+    val details by MonitorHub.sessionDetails.collectAsState()
+    val activities = com.pulsepointlabs.sarahmonitor.session.Activity.of(session?.let { com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(it.category) }, details)
+    val ids = when {
+        activities.isNotEmpty() -> com.pulsepointlabs.sarahmonitor.session.Activity.quickMarks(activities)
+        ctx == SessionContext.Exploration -> listOf("insert", "resistance", "landmark", "erection", "sensation", "urge", "remove")
+        else -> listOf("arousal", "plateau", "near", "orgasm", "ejaculation", "resolution")
+    }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         CardTitle("Mark", MonitorColors.text)
         com.pulsepointlabs.sarahmonitor.ui.ChoiceRow {

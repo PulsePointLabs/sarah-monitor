@@ -81,7 +81,9 @@ class SessionAnalysisTest {
     @Test
     fun markdownIncludesAllSections() {
         val md = SessionExport.markdown(data(listOf(MarkerEntity("m1", "s1", start + 290_000L, "event", "Event", "note"))))
-        listOf("## Prompt", "## Heart", "## Pelvic pressure", "## Events", "## Blood pressure", "## Glucose", "## Minute-by-minute").forEach { assertTrue(it, md.contains(it)) }
+        listOf("## Prompt", "## Heart", "## Pelvic pressure", "## Events", "## Blood pressure", "## Minute-by-minute").forEach { assertTrue(it, md.contains(it)) }
+        // No glucose readings: no glucose section at all (a sensor not in use doesn't appear).
+        assertTrue(!md.contains("## Glucose"))
     }
 
     @Test

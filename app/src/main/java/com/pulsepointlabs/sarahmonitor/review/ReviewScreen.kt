@@ -80,6 +80,7 @@ import com.pulsepointlabs.sarahmonitor.ui.loadColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
@@ -205,13 +206,37 @@ fun ReviewScreen(
         }
     }
     // The report (masturbation / sexual sessions): phases, numbered builds, the climax, moments.
-    val reportLane = responseLane && category != com.pulsepointlabs.sarahmonitor.session.SessionCategory.Exploration
+    // Body exploration gets it too (0.40): Procedure, Moments and Trends, plus the climax tabs when stroking is part of it.
+    val reportLane = responseLane
+    val climaxLogic = remember(d.session.details, category) {
+        com.pulsepointlabs.sarahmonitor.session.Activity.climaxLogic(category, com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(d.session.details))
+    }
+    val procedure by androidx.compose.runtime.produceState<com.pulsepointlabs.sarahmonitor.session.ProcedureReport?>(null, d.session.id, d.hr.size / 60, d.markers.size, reportLane) {
+        value = if (!reportLane) null else withContext(Dispatchers.Default) { runCatching { com.pulsepointlabs.sarahmonitor.session.ProcedureReports.compute(d) }.getOrNull() }
+    }
+    val tabs = ReportTab.forSession(climaxLogic, procedure?.empty == false)
     val report by androidx.compose.runtime.produceState<com.pulsepointlabs.sarahmonitor.session.SessionReport?>(null, d.session.id, d.hr.size / 60, d.markers.size, d.sensorEvents.size, reportLane) {
         value = if (!reportLane) null else withContext(Dispatchers.Default) {
             runCatching { com.pulsepointlabs.sarahmonitor.session.SessionReports.compute(d, com.pulsepointlabs.sarahmonitor.response.ResponseSettings.profile.value) }.getOrNull()
         }
     }
     var tab by remember(sessionId) { mutableStateOf(ReportTab.Summary) }
+    val shownTab = if (tab in tabs) tab else tabs.first()
+    // Trends read the other sessions (heart, notes, Howl events only), the first time Procedure or Trends opens.
+    var wantTrends by remember(sessionId) { mutableStateOf(false) }
+    if (reportLane && (shownTab == ReportTab.Trends || shownTab == ReportTab.Procedure)) wantTrends = true
+    val trends by androidx.compose.runtime.produceState<com.pulsepointlabs.sarahmonitor.session.ProcedureTrends?>(null, d.session.id, wantTrends, d.markers.size) {
+        if (!wantTrends) return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val others = dao.observeSessions().first()
+                    .filter { it.id != d.session.id && it.endTimeMs != null && com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(it.category)?.sexual == true }
+                    .take(TRENDS_SESSIONS - 1)
+                    .map { s -> SessionData(s, dao.getHr(s.id), emptyList(), emptyList(), dao.getMarkers(s.id), emptyList(), emptyList(), false, sensorEvents = dao.getSensorEvents(s.id)) }
+                withContext(Dispatchers.Default) { com.pulsepointlabs.sarahmonitor.session.Trends.compute(others + d, current = d) }
+            }.getOrNull()
+        }
+    }
     var showFlags by remember { mutableStateOf(true) }
     var selectedFlag by remember(sessionId) { mutableStateOf<SessionFlag?>(null) }
     var selectedEpisode by remember(sessionId) { mutableStateOf<com.pulsepointlabs.sarahmonitor.response.ResponseEpisode?>(null) }
@@ -404,28 +429,32 @@ fun ReviewScreen(
             val jump: (Long) -> Unit = { t -> cursor = t; viewport = viewport.centeredOn(t, minOf(viewport.spanMs, 4 * 60_000L), fullStart, fullEnd); tab = ReportTab.Telemetry }
             val body: @Composable () -> Unit = {
                 when {
-                    tab == ReportTab.Telemetry -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        r?.let { PhaseRibbon(it, d, jump) }
+                    shownTab == ReportTab.Telemetry -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        r?.takeIf { climaxLogic }?.let { PhaseRibbon(it, d, jump) }
                         Box(Modifier.weight(1f)) { telemetry() }
                     }
+                    shownTab == ReportTab.Trends -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { TrendsTab(trends) }
+                    shownTab == ReportTab.Procedure -> procedure?.let { p ->
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { ProcedureTab(p, d, trends, jump) }
+                    } ?: Text("Working out the procedure…", color = MonitorColors.label, fontSize = 15.sp)
                     r == null -> Text("Working out the report…", color = MonitorColors.label, fontSize = 15.sp)
                     // Each tab keeps its own scroll position (they shared one, so a tab could open scrolled past its top).
-                    else -> androidx.compose.runtime.key(tab) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                        when (tab) {
+                    else -> androidx.compose.runtime.key(shownTab) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        when (shownTab) {
                             ReportTab.Summary -> SummaryTab(r, d, jump) { reload++ }
                             ReportTab.Builds -> BuildsTab(r, d)
                             ReportTab.Climax -> ClimaxTab(r, d)
-                            ReportTab.Moments -> MomentsTab(r, d, jump)
-                            ReportTab.Telemetry -> Unit
+                            ReportTab.Moments -> MomentsTab(r, d, jump, phases = climaxLogic)
+                            else -> Unit
                         }
                     } }
                 }
             }
             if (wide) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ReportTabs(tab, true) { tab = it }
+                ReportTabs(shownTab, true, tabs) { tab = it }
                 Box(Modifier.weight(1f).fillMaxSize()) { body() }
             } else Column(Modifier.fillMaxSize()) {
-                ReportTabs(tab, false) { tab = it }
+                ReportTabs(shownTab, false, tabs) { tab = it }
                 Box(Modifier.weight(1f).fillMaxSize()) { body() }
             }
         }
@@ -1200,3 +1229,6 @@ internal fun KegelCard(sets: List<com.pulsepointlabs.sarahmonitor.kegel.KegelRec
         }
     }
 }
+
+/** How many sessions the Trends tab compares (this one included). */
+private const val TRENDS_SESSIONS = 30

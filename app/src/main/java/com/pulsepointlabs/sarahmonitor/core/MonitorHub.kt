@@ -130,6 +130,15 @@ object MonitorHub {
         val h = com.pulsepointlabs.sarahmonitor.howl.Howl.state.value
         h.connected && h.playing && !h.muted && (h.powerA > 0 || h.powerB > 0) && kotlin.math.abs(h.updatedAtMs - t) < 5_000L
     }
+    private val _sensorsInUse = MutableStateFlow(emptySet<String>())
+    /**
+     * Optional sensors in use: connected now, or recorded something this session ("civet", "emg", "bp", "howl").
+     * A sensor not in use gets no card, chart, tile or report line anywhere.
+     */
+    val sensorsInUse: StateFlow<Set<String>> = _sensorsInUse
+    @Volatile private var pelvicSeen = false
+    @Volatile private var emgSeen = false
+
     /** Breathing from the ECG; stroking from the chest accelerometer. */
     private val edr = EdrEstimator()
     private val strokes = StrokeDetector()
@@ -246,6 +255,13 @@ object MonitorHub {
             chat = { said, filed, numbers -> com.pulsepointlabs.sarahmonitor.response.SarahChat.reply(said, "note", filed, numbers) },
             tally = { com.pulsepointlabs.sarahmonitor.session.ProcedureLog.state(sessionEvents(), System.currentTimeMillis()).toString() },
             undo = { undoLastMark() },
+            // One follow-up at a time: never in Minimal mode, never during a build or the climax.
+            followUpAllowed = {
+                val r = _response.value
+                ResponseSettings.mode.value != com.pulsepointlabs.sarahmonitor.response.CoachMode.Minimal && r.currentBuild == null && !r.expulsion &&
+                    r.phase !in setOf(com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Approaching, com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Climax)
+            },
+            activities = { com.pulsepointlabs.sarahmonitor.session.Activity.of(currentCategory(), _sessionDetails.value).map { it.name }.toSet() },
             endSession = {
                 if (recorder.active.value != null) {
                     markEvent(System.currentTimeMillis(), setOf("event"), "Ended the session by voice.")
@@ -267,6 +283,38 @@ object MonitorHub {
             onStop = ::obsStopped
         )
         scope.launch { kotlinx.coroutines.flow.combine(ObsSettings.enabled, ObsSettings.url) { _, _ -> Unit }.collect { obs.sync() } }
+        // A held enema: every few minutes Sarah asks where the urge is (once, answered without her name).
+        scope.launch {
+            while (isActive) {
+                delay(30_000L)
+                if (recorder.active.value == null) continue
+                if (com.pulsepointlabs.sarahmonitor.session.Activity.Enema !in com.pulsepointlabs.sarahmonitor.session.Activity.of(currentCategory(), _sessionDetails.value)) continue
+                val st = com.pulsepointlabs.sarahmonitor.session.ProcedureLog.state(sessionEvents(), System.currentTimeMillis())
+                val holding = st.optDouble("holding_for_minutes", -1.0)
+                val urgeAgo = st.optJSONObject("urge_last")?.optDouble("minutes_ago") ?: Double.MAX_VALUE
+                if (holding >= 2.0 && urgeAgo >= 4.0) handsFree.askFollowUp("urge", "Where's the urge now, one to ten?")
+            }
+        }
+        // Which optional sensors are in use, every couple of seconds.
+        scope.launch {
+            while (isActive) {
+                val s = recorder.active.value
+                val set = buildSet {
+                    if (civet.state.value == ConnectionState.Connected || civet.state.value == ConnectionState.Stale || pelvicSeen) add("civet")
+                    if (_emg.value.fresh || emgSeen) add("emg")
+                    val since = s?.startTimeMs ?: (System.currentTimeMillis() - 60 * 60_000L)
+                    if (omron.state.value == ConnectionState.Connected || bp.items.value.any { it.timestampMs >= since }) add("bp")
+                    if (com.pulsepointlabs.sarahmonitor.howl.Howl.state.value.connected) add("howl")
+                }
+                if (set != _sensorsInUse.value) _sensorsInUse.value = set
+                delay(2_000L)
+            }
+        }
+        // Climax logic follows what the session involves (a procedure without a sexual activity has none).
+        scope.launch {
+            kotlinx.coroutines.flow.combine(_sessionDetails, recorder.active) { d, a -> com.pulsepointlabs.sarahmonitor.session.Activity.climaxLogic(com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(a?.category), d) }
+                .collect { on -> arousal.setClimaxLogic(on); _response.value = arousal.current() }
+        }
         // A recording still running after a restart: bring its details back.
         scope.launch {
             recorder.active.collect { s -> if (s != null && _sessionDetails.value.empty) _sessionDetails.value = com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(s.details) }
@@ -306,6 +354,7 @@ object MonitorHub {
                 // Lines in one USB read arrived 10 ms apart (100 Hz sketch).
                 val t = now - (rows.size - 1 - i) * 10L
                 emgProcessor.add(t, v)
+                if (recorder.active.value != null) emgSeen = true
                 // Every sample at the full 100 Hz goes into the recording (0.38; it used to be 25 Hz averages). The
                 // calibrated % is a smoothed envelope, so it's refreshed every 4th sample.
                 if (emgN++ % 4 == 0) { val snap = emgProcessor.snapshot(t); emgPct1 = snap.channels.getOrNull(0)?.pct; emgPct2 = snap.channels.getOrNull(1)?.pct }
@@ -408,6 +457,7 @@ object MonitorHub {
                 val snapshot = pelvicProcessor.ingest(sample.timestampMs, sample.pressureKpa)
                 trendRecorder.addPelvic(sample.timestampMs, snapshot.aboveRestKpa)
                 recorder.onPelvic(sample.timestampMs, sample.pressureKpa, snapshot.aboveRestKpa, snapshot.holding, snapshot.quality.name)
+                if (recorder.active.value != null) pelvicSeen = true
                 pelvicProcessor.drainEvents().forEach { recorder.onSensorEvent(it.timestampMs, "civet", it.kind, it.detail) }
                 audio.onPelvic(sample.timestampMs, snapshot)
                 // Only pressure that may be analyzed reaches the arousal read (not preview, calibration or a fault).
@@ -517,7 +567,18 @@ object MonitorHub {
      * The response context follows the session type, every time. Before 0.25 only the three sexual/exploration
      * types set it, so a general or hybrid session silently kept the previous session's context.
      */
-    private fun applyContext(category: com.pulsepointlabs.sarahmonitor.session.SessionCategory?) {
+    private fun applyContext(category: com.pulsepointlabs.sarahmonitor.session.SessionCategory?, details: com.pulsepointlabs.sarahmonitor.session.SessionDetails = _sessionDetails.value) {
+        // What the session involves decides first: catheterized masturbation is a sexual session with a procedure in
+        // it; an enema while catheterized is exploration. (A hybrid used to inherit whatever the last session was.)
+        val acts = com.pulsepointlabs.sarahmonitor.session.Activity.of(category, details)
+        if (acts.isNotEmpty()) {
+            ResponseSettings.setContext(when {
+                com.pulsepointlabs.sarahmonitor.session.Activity.PartnerSex in acts -> com.pulsepointlabs.sarahmonitor.response.SessionContext.Sexual
+                com.pulsepointlabs.sarahmonitor.session.Activity.Masturbation in acts -> com.pulsepointlabs.sarahmonitor.response.SessionContext.Masturbation
+                else -> com.pulsepointlabs.sarahmonitor.response.SessionContext.Exploration
+            })
+            return
+        }
         ResponseSettings.setContext(
             when (category) {
                 com.pulsepointlabs.sarahmonitor.session.SessionCategory.Sexual -> com.pulsepointlabs.sarahmonitor.response.SessionContext.Sexual
@@ -873,6 +934,7 @@ object MonitorHub {
         _response.value = ResponseState()
         pelvicProcessor.resetStats()
         livePelvic.reset(); edr.reset(); strokes.reset()
+        pelvicSeen = false; emgSeen = false
         trendRecorder.clear()
         recentRecorder.clear()
         _recent.value = RecentHistory()

@@ -478,6 +478,36 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
 - Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
 
+## 0.40.0 (Phase 5: body exploration and hybrid sessions)
+
+- Activities (`Activity` in session/SessionDetails.kt): Masturbation, Sex with a partner, Foley, Straight catheter,
+  Sounding, Enema, Anal toy, E-stim; several at once ("What you're doing" pills in setup, stored as `activities` in
+  the details JSON; older sessions derive them from category + gear). They drive quick marks, the wrap-up fields
+  (`DetailForms.post(category, activities)`) and **climax logic**: the engine's climax phases, the Climax? prompt and
+  Sarah's phase/climax context are on only with a masturbation / sex activity (`Activity.climaxLogic`).
+- Gear: Straight catheter and Hand added; Sleeve and Vibrator available in Exploration too.
+- Voice: the plan's nine phrases parse locally (`ProcedurePhrasesTest`); marker types landmark, size_up, cramp, pause,
+  erection; `ProcedureLog.state()` gives landmark/deepest, resistance last/worst, Hegar size/largest, EHS, cramps,
+  enema running total. Sarah can ask one follow-up and take the answer without the wake word (`askFollowUp`,
+  `LocalEars.listenForAnswer`, 60 s between questions); a held enema gets an urge check.
+- Sensors not in use don't exist: `MonitorHub.sensorsInUse` ("civet", "emg", "bp", "howl"); dashboards hide those
+  cards (saved places kept) and neighbors stretch over the hole (`GridLayoutEngine.fillGaps`, display only, not while
+  arranging); the markdown export drops empty pelvic/BP/glucose sections.
+- Report: exploration sessions now open as a report too. Tabs per session (`ReportTab.forSession`): Summary · Builds ·
+  Climax only with climax logic; **Procedure** when anything procedural was logged; Moments; **Trends**; Telemetry.
+- Procedure tab (`session/ProcedureReport.kt`, `review/ProcedureUi.kt`, `ProcedureReportTest`): landmark ladder with
+  tone underneath; per landmark time to get there, resistance, tone peak and half-release (≥ 0.2 kPa, else noise),
+  HR / RMSSD change, EHS, "your usual" with n; Hegar size ladder (held, depth, resistance, tone, EHS); enema rounds
+  (amount in, held, urge-over-time chart, cramps with site, release; balloon/prep volumes excluded); catheter time in
+  place; stimulation timeline (voice method/site changes + Howl on, ended by the strap's stroking when present) with
+  HR avg/rise, RMSSD, strokes/min, near-climax notes, climax per stretch.
+- Trends tab (`Trends.compute`): last 30 sexual/exploration sessions (heart, notes, Howl events only; read when the
+  tab opens): methods compared (HR rise, near-climax per 10 min, climaxes), with/without a catheter and with/without
+  e-stim (time to climax, HR peak, near-climax notes), landmarks this time vs before. n on every number; "Trend, not
+  proof" under n = 5.
+- Settings → Recording → Sample session → "Add a sample exploration" (Foley + two enema rounds + hand then sleeve).
+- Tested on phone portrait, landscape and DeX with the sample sessions. Voice follow-ups not heard on a real phone.
+
 ## Open / unverified
 
 - **Displacement thresholds are unvalidated** (drop ≥3 kPa below rest for 1 s, or losing 70% of preload). Run the

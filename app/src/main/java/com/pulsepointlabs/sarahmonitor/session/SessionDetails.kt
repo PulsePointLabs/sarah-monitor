@@ -91,11 +91,24 @@ enum class GearType(val label: String, val lane: Set<Lane>, val fields: List<Fie
         number("rounds", "Rounds", "×", more = true),
         text("notes", "Notes", more = true)
     )),
+    StraightCath("Straight catheter", setOf(Lane.Exploration), listOf(
+        number("size_fr", "Size", "Fr"),
+        choice("material", "Material", "PVC", "Silicone", "Hydrophilic", "Red rubber"),
+        choice("tip", "Tip", "Straight", "Coudé", more = true),
+        toggle("lube_instilled", "Lube instilled into urethra"),
+        choice("lube_type", "Instilled lube", *LUBES, showIf = on("lube_instilled")),
+        number("depth_in", "Inserted length", "in", more = true),
+        text("notes", "Notes", more = true)
+    )),
+    Hand("Hand", setOf(Lane.Sexual, Lane.Exploration), listOf(
+        choice("lube_type", "Lube", *LUBES),
+        text("grip", "Grip / technique", more = true)
+    )),
     Lubricant("Lube", setOf(Lane.Exploration, Lane.Sexual), listOf(
         choice("type", "Type", *LUBES),
         text("brand", "Product", more = true)
     )),
-    Sleeve("Sleeve / stroker", setOf(Lane.Sexual), listOf(
+    Sleeve("Sleeve / stroker", setOf(Lane.Sexual, Lane.Exploration), listOf(
         text("brand", "Which one"),
         choice("tightness", "Fit", "Loose", "Snug", "Tight", more = true),
         toggle("warmed", "Warmed", more = true)
@@ -106,7 +119,7 @@ enum class GearType(val label: String, val lane: Set<Lane>, val fields: List<Fie
         choice("material", "Material", *MATERIALS, more = true),
         toggle("vibration", "Vibration on", more = true)
     )),
-    Vibrator("Vibrator / wand", setOf(Lane.Sexual), listOf(
+    Vibrator("Vibrator / wand", setOf(Lane.Sexual, Lane.Exploration), listOf(
         text("placement", "Where", "e.g. frenulum, perineum"),
         text("setting", "Setting", more = true)
     )),
@@ -139,6 +152,64 @@ fun SessionCategory.lanes(): Set<Lane> = when (this) {
     SessionCategory.Exploration -> setOf(Lane.Exploration)
     SessionCategory.Hybrid -> setOf(Lane.General, Lane.Sexual, Lane.Exploration)
     else -> setOf(Lane.General)
+}
+
+/**
+ * What a session involves, picked together at setup (a combined session is several: an enema while catheterized,
+ * masturbating while catheterized). The dashboard's quick marks, Sarah's context, climax logic and the wrap-up follow
+ * the activities picked. Old sessions get theirs from the category and the gear used.
+ */
+enum class Activity(val label: String, val lane: Lane, val gear: GearType?) {
+    Masturbation("Masturbation", Lane.Sexual, null),
+    PartnerSex("Sex with a partner", Lane.Sexual, null),
+    Foley("Foley catheter", Lane.Exploration, GearType.Foley),
+    StraightCath("Straight catheter", Lane.Exploration, GearType.StraightCath),
+    Sounding("Sounding", Lane.Exploration, GearType.Sound),
+    Enema("Enema", Lane.Exploration, GearType.Enema),
+    AnalToy("Anal / prostate toy", Lane.Exploration, GearType.AnalToy),
+    Estim("E-stim", Lane.Exploration, GearType.Estim);
+
+    val sexual: Boolean get() = this == Masturbation || this == PartnerSex
+    val catheter: Boolean get() = this == Foley || this == StraightCath
+
+    companion object {
+        fun of(name: String?): Activity? = entries.firstOrNull { it.name == name }
+
+        /** What a session involves: what he picked, else read from its category and gear (older sessions). Pure. */
+        fun of(category: SessionCategory?, details: SessionDetails): List<Activity> {
+            if (details.activities.isNotEmpty()) return details.activities
+            val fromGear = details.gear.mapNotNull { g -> entries.firstOrNull { it.gear == g.type } }.distinct()
+            return when (category) {
+                SessionCategory.Masturbation -> listOf(Masturbation) + fromGear
+                SessionCategory.Sexual -> listOf(PartnerSex) + fromGear
+                SessionCategory.Exploration, SessionCategory.Hybrid -> fromGear
+                else -> emptyList()
+            }
+        }
+
+        /** Climax logic (detection, the Climax? prompt, Sarah's climax talk) only with a sexual activity. Pure. */
+        fun climaxLogic(category: SessionCategory?, details: SessionDetails): Boolean {
+            val a = of(category, details)
+            return a.any { it.sexual } || (a.isEmpty() && category?.sexual == true && category != SessionCategory.Exploration)
+        }
+
+        /** Quick marks for what's going on (several activities: their marks together, most useful first). Pure. */
+        fun quickMarks(activities: List<Activity>): List<String> {
+            if (activities.isEmpty()) return listOf("arousal", "plateau", "near", "orgasm", "ejaculation", "resolution")
+            val out = LinkedHashSet<String>()
+            activities.forEach { a ->
+                out += when (a) {
+                    Foley, StraightCath -> listOf("resistance", "landmark", "erection", "sensation", "urine", "pause")
+                    Sounding -> listOf("size_up", "resistance", "landmark", "erection", "sensation", "remove")
+                    Enema -> listOf("instill", "hold", "urge", "cramp", "release")
+                    Masturbation, PartnerSex -> listOf("arousal", "near", "orgasm", "resolution")
+                    AnalToy -> listOf("insert", "sensation", "adjust", "remove")
+                    Estim -> listOf("estim_change", "sensation")
+                }
+            }
+            return out.toList().take(9)
+        }
+    }
 }
 
 /** Wrap-up outcome when the session had near-climax builds and no climax. */
@@ -190,10 +261,42 @@ object DetailForms {
         text("notes", "What you noticed")
     )
 
-    fun post(category: SessionCategory?): List<FieldSpec> {
-        val lanes = category?.lanes() ?: setOf(Lane.General)
+    private val LANDMARK_NAMES = arrayOf("Meatus", "Fossa navicularis", "Penile urethra", "Bulbar urethra", "External sphincter", "Prostatic urethra", "Bladder neck", "Bladder")
+
+    /** Per-activity wrap-up fields (catheter, sounding, enema, masturbating during a procedure). */
+    fun postFor(a: Activity): List<FieldSpec> = when (a) {
+        Activity.Foley, Activity.StraightCath -> listOf(
+            choice("landmark_reached", "Reached", *LANDMARK_NAMES),
+            scale("max_resistance", "Most resistance"),
+            text("max_resistance_where", "Where", showIf = above0("max_resistance")),
+            toggle("urine_return", "Urine came back"),
+            choice("bleeding", "Bleeding", "None", "Spotting", "Some"),
+            scale("first_void_burning", "Burning at first void", more = true)
+        )
+        Activity.Sounding -> listOf(
+            choice("landmark_reached", "Deepest", *LANDMARK_NAMES),
+            number("largest_hegar", "Largest size", "mm"),
+            scale("max_resistance", "Most resistance"),
+            text("max_resistance_where", "Where", showIf = above0("max_resistance")),
+            choice("bleeding", "Bleeding", "None", "Spotting", "Some"),
+            scale("first_void_burning", "Burning at first void", more = true)
+        )
+        Activity.Enema -> listOf(
+            number("enema_total_oz", "Total in", "oz"),
+            number("retention_min", "Held for", "min"),
+            number("enema_rounds", "Rounds", "×"),
+            choice("enema_result", "Result", "Clear", "Mostly clear", "Not clear")
+        )
+        else -> emptyList()
+    }
+
+    fun post(category: SessionCategory?, activities: List<Activity> = emptyList()): List<FieldSpec> {
+        val lanes = (category?.lanes() ?: setOf(Lane.General)) + activities.map { it.lane }
         return buildList {
-            if (Lane.Sexual in lanes) addAll(postSexual)
+            if (Lane.Sexual in lanes && (activities.isEmpty() || activities.any { it.sexual })) addAll(postSexual)
+            activities.flatMap { postFor(it) }.forEach { f -> if (none { it.key == f.key }) add(f) }
+            // Masturbating during a procedure: how the erection went.
+            if (activities.any { it.sexual } && activities.any { it.lane == Lane.Exploration }) add(choice("erection_trend", "Erection", "Stayed soft", "Built up", "Firm throughout", "Came and went"))
             if (Lane.Exploration in lanes) postExploration.forEach { f -> if (none { it.key == f.key }) add(f) }
             if (isEmpty()) addAll(postGeneral)
         }
@@ -230,14 +333,17 @@ data class SessionDetails(
     val pre: Map<String, String> = emptyMap(),
     val gear: List<GearItem> = emptyList(),
     val post: Map<String, String> = emptyMap(),
-    val video: VideoLink? = null
+    val video: VideoLink? = null,
+    /** What he picked at setup (0.40+); empty on older sessions (see [Activity.of]). */
+    val activities: List<Activity> = emptyList()
 ) {
-    val empty: Boolean get() = pre.isEmpty() && gear.isEmpty() && post.isEmpty() && video == null
+    val empty: Boolean get() = pre.isEmpty() && gear.isEmpty() && post.isEmpty() && video == null && activities.isEmpty()
 
     fun toJson(): String = JSONObject().put("v", 1)
         .put("pre", JSONObject(pre))
         .put("gear", JSONArray().apply { gear.forEach { put(JSONObject().put("id", it.id).put("type", it.type.name).put("values", JSONObject(it.values))) } })
         .put("post", JSONObject(post))
+        .apply { if (activities.isNotEmpty()) put("activities", JSONArray(activities.map { it.name })) }
         .apply {
             video?.let { v ->
                 put("video", JSONObject().put("source", v.source).put("started_at_ms", v.startedAtMs).put("stopped_at_ms", v.stoppedAtMs ?: JSONObject.NULL)
@@ -257,9 +363,10 @@ data class SessionDetails(
                 else -> "${f.label}: $v${f.unit?.let { u -> if (u == "×") "" else " $u" } ?: ""}"
             }
         }
+        Activity.of(category, this@SessionDetails).takeIf { it.isNotEmpty() }?.let { add("Activities: " + it.joinToString(", ") { a -> a.label }) }
         fmt(DetailForms.pre, pre).takeIf { it.isNotEmpty() }?.let { add("Before: " + it.joinToString("; ")) }
         gear.forEach { g -> add("Used ${g.type.label}: " + fmt(g.type.fields, g.values).joinToString("; ").ifBlank { "no details" }) }
-        fmt(DetailForms.post(category), post).takeIf { it.isNotEmpty() }?.let { add("After: " + it.joinToString("; ")) }
+        fmt(DetailForms.post(category, Activity.of(category, this@SessionDetails)), post).takeIf { it.isNotEmpty() }?.let { add("After: " + it.joinToString("; ")) }
         video?.let { v -> add("Video: OBS recording" + (v.path?.let { " $it" } ?: "") + (if (v.pauses.isNotEmpty()) " (${v.pauses.size} pause${if (v.pauses.size == 1) "" else "s"})" else "")) }
     }
 
@@ -284,7 +391,8 @@ data class SessionDetails(
             }
             // Old wrap-ups said "Edged only": the same outcome, in his words now.
             val post = (o.optJSONObject("post")?.toStringMap() ?: emptyMap()).mapValues { (k, v) -> if (k == "outcome" && v == "Edged only") NEAR_ONLY else v }
-            return SessionDetails(o.optJSONObject("pre")?.toStringMap() ?: emptyMap(), gear, post, video)
+            val activities = o.optJSONArray("activities")?.let { a -> (0 until a.length()).mapNotNull { Activity.of(a.optString(it)) } } ?: emptyList()
+            return SessionDetails(o.optJSONObject("pre")?.toStringMap() ?: emptyMap(), gear, post, video, activities)
         }
     }
 }

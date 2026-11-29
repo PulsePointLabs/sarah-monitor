@@ -200,12 +200,13 @@ data class LoggedEvent(val timestampMs: Long, val types: Set<String>, val note: 
 object ProcedureLog {
     private val NUM_WORDS = mapOf(
         "zero" to 0, "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5, "six" to 6, "seven" to 7, "eight" to 8,
-        "nine" to 9, "ten" to 10, "eleven" to 11, "twelve" to 12, "fifteen" to 15, "sixteen" to 16, "twenty" to 20, "twenty four" to 24, "thirty" to 30, "thirty two" to 32, "forty eight" to 48, "sixty four" to 64,
+        "nine" to 9, "ten" to 10, "eleven" to 11, "twelve" to 12, "thirteen" to 13, "fourteen" to 14, "fifteen" to 15, "sixteen" to 16,
+        "seventeen" to 17, "eighteen" to 18, "nineteen" to 19, "twenty two" to 22, "twenty six" to 26, "twenty eight" to 28, "twenty" to 20, "twenty four" to 24, "thirty" to 30, "thirty two" to 32, "forty eight" to 48, "sixty four" to 64,
         "a hundred" to 100, "one hundred" to 100, "two hundred" to 200, "two fifty" to 250, "three hundred" to 300,
         "four hundred" to 400, "five hundred" to 500, "six hundred" to 600, "seven fifty" to 750, "seven hundred" to 700,
         "eight hundred" to 800, "nine hundred" to 900, "a thousand" to 1000, "one thousand" to 1000
     )
-    private const val N = "(\\d+(?:\\.\\d+)?|a hundred|one hundred|two hundred|two fifty|three hundred|four hundred|five hundred|six hundred|seven fifty|seven hundred|eight hundred|nine hundred|a thousand|one thousand|twenty four|thirty two|forty eight|sixty four|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|sixteen|twenty|thirty)"
+    private const val N = "(\\d+(?:\\.\\d+)?|a hundred|one hundred|two hundred|two fifty|three hundred|four hundred|five hundred|six hundred|seven fifty|seven hundred|eight hundred|nine hundred|a thousand|one thousand|twenty four|thirty two|forty eight|sixty four|twenty two|twenty six|twenty eight|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty)"
 
     private fun num(s: String): Double? = s.toDoubleOrNull() ?: NUM_WORDS[s]?.toDouble()
 
@@ -228,6 +229,37 @@ object ProcedureLog {
     private val DISCOMFORT = scoreFor("(?:discomfort|pain|pinch|cramp)")
     private val AROUSAL = scoreFor("arous")
     private val FULLNESS = scoreFor("full")
+
+    private val RESISTANCE_WORDS = Regex("\\b(resistance|resisting|hitch|catch|catching|snag|snagging|tight|tightness|stuck|hung up|hang up)\\b")
+    private val RESISTANCE = scoreFor("(?:resistance|resisting|hitch|catch|snag|tight)")
+    private val OUT_OF_TEN = Regex("\\b$N\\s*(?:out of|/)\\s*(?:10|ten)\\b")
+    /** Landmarks along the urethra, in order; the words he uses for each. */
+    val LANDMARKS = listOf(
+        "meatus" to Regex("\\b(meatus|the tip|opening)\\b"),
+        "fossa navicularis" to Regex("\\b(fossa|navicular)"),
+        "penile urethra" to Regex("\\b(penile urethra|the shaft)\\b"),
+        "bulbar urethra" to Regex("\\b(bulb|bulbar|the bend)\\b"),
+        "external sphincter" to Regex("\\b(sphincter|membranous)\\b"),
+        "prostatic urethra" to Regex("\\b(prostatic|prostate)\\b"),
+        "bladder neck" to Regex("\\bbladder neck\\b"),
+        "bladder" to Regex("\\b(in the bladder|into the bladder|urine'?s? (?:is )?back|urine (?:coming|came) back|flashback)\\b")
+    )
+    fun landmarkIn(t: String): String? {
+        val neck = LANDMARKS.first { it.first == "bladder neck" }
+        if (neck.second.containsMatchIn(t)) return "bladder neck"
+        return LANDMARKS.firstOrNull { it.second.containsMatchIn(t) }?.first
+    }
+    private val HEGAR = Regex("\\b(?:up to|moving to|move to|going to|went to|switching to|next is|now (?:a|at)|size)\\s+(?:a\\s+|an\\s+)?$N\\b")
+    private val BARE_ADDED = Regex("\\b(?:another|plus|added|adding)\\s+$N\\s+(?:in|more|going in)\\b")
+    private val CRAMP_SITE = listOf(
+        Regex("\\b(low(?:er)? (?:on the )?left|left lower|lower left)\\b") to "left lower quadrant",
+        Regex("\\b(low(?:er)? (?:on the )?right|right lower|lower right)\\b") to "right lower quadrant",
+        Regex("\\b(up(?:per)? (?:on the )?left|left upper|upper left)\\b") to "left upper quadrant",
+        Regex("\\b(up(?:per)? (?:on the )?right|right upper|upper right)\\b") to "right upper quadrant",
+        Regex("\\b(low in the middle|lower middle|suprapubic|above the pubic)\\b") to "suprapubic"
+    )
+    /** Erection words → Erection Hardness Score (1–4). */
+    private fun ehsFor(erection: String?): Int? = when (erection) { "none" -> 1; "partial" -> 2; "building" -> 3; "full" -> 4; else -> null }
 
     private fun score(r: Regex, t: String): Int? {
         val m = r.find(t) ?: return null
@@ -266,12 +298,22 @@ object ProcedureLog {
             ?: unitAmount(CUPS, t)?.times(236.588)
             ?: LITRES.find(t)?.let { m -> when { m.groupValues[1].isNotBlank() -> 0.5; m.groupValues[3].isNotBlank() -> 1.0; else -> num(m.groupValues[2]) }?.times(1000) }
         ml?.roundToInt()?.takeIf { it in 1..5_000 }?.let { v -> if (ADDED.containsMatchIn(t) && !TOTAL.containsMatchIn(t)) added = v else total = v }
+        // "another two fifty in": a bare amount being added is mL.
+        if (total == null && added == null) BARE_ADDED.find(t)?.let { num(it.groupValues[1]) }?.roundToInt()?.takeIf { it in 20..3_000 }?.let { added = it }
         val depth = CM.find(t)?.let { num(it.groupValues[1]) } ?: INCH.find(t)?.let { num(it.groupValues[1])?.times(UsUnits.CM_PER_IN) }
+        val erection = ERECTION.firstOrNull { it.first.containsMatchIn(t) }?.second
+        val resistance = if (RESISTANCE_WORDS.containsMatchIn(t)) score(RESISTANCE, t) ?: score(OUT_OF_TEN, t) else null
+        val hegar = HEGAR.find(t)?.let { num(it.groupValues[1]) }?.roundToInt()?.takeIf { it in 6..36 }
         return Measures(
             total, added, depth?.takeIf { it > 0 && it < 100 }?.let { (it * 10).roundToInt() / 10.0 },
             score(URGE, t), score(DISCOMFORT, t), score(AROUSAL, t), score(FULLNESS, t),
-            ERECTION.firstOrNull { it.first.containsMatchIn(t) }?.second,
-            substanceIn(t)
+            erection,
+            substanceIn(t),
+            erectionEhs = ehsFor(erection),
+            landmark = landmarkIn(t),
+            resistance = resistance,
+            hegarMm = hegar,
+            crampSite = if (Regex("\\bcramp").containsMatchIn(t)) CRAMP_SITE.firstOrNull { it.first.containsMatchIn(t) }?.second else null
         )
     }
 
@@ -307,6 +349,26 @@ object ProcedureLog {
         lastMeasure { it.arousal }?.let { o.put("arousal_last", it) }
         lastMeasure { it.fullness }?.let { o.put("fullness_last", it) }
         lastMeasure { it.erection }?.let { o.put("erection_last", it) }
+        lastMeasure { it.erectionEhs }?.let { o.put("erection_ehs_last", it) }
+        lastMeasure { it.landmark }?.let { o.put("landmark_last", it) }
+        // The deepest landmark reached so far, in anatomical order.
+        sorted.mapNotNull { it.measures.landmark }.maxByOrNull { l -> LANDMARKS.indexOfFirst { it.first == l } }?.let { o.put("deepest_landmark", it) }
+        lastMeasure { it.resistance }?.let { o.put("resistance_last", it) }
+        sorted.filter { it.measures.resistance != null }.maxByOrNull { it.measures.resistance!! }?.let { e ->
+            o.put("resistance_worst", JSONObject().put("value", e.measures.resistance).put("at", e.measures.landmark ?: JSONObject.NULL))
+        }
+        lastMeasure { it.hegarMm }?.let { o.put("hegar_size_mm", it) }
+        sorted.mapNotNull { it.measures.hegarMm }.maxOrNull()?.let { o.put("hegar_largest_mm", it) }
+        lastMeasure { it.crampSite }?.let { o.put("cramp_last", it) }
+        // Enema rounds: a release ends a round; each round's own total.
+        val rounds = mutableListOf<Int>(); var round = 0; var inRound = false
+        sorted.forEach { e ->
+            e.measures.addedMl?.let { round += it; inRound = true }
+            e.measures.totalMl?.let { round = it; inRound = true }
+            if ("release" in e.types && inRound) { rounds += round; round = 0; inRound = false }
+        }
+        if (inRound) rounds += round
+        if (rounds.size > 1) o.put("enema_rounds_cc", JSONArray(rounds))
         val counts = JSONObject()
         listOf("resistance", "discomfort", "urge", "sensation", "finding", "arousal", "adjust").forEach { t ->
             sorted.count { t in it.types }.takeIf { it > 0 }?.let { counts.put(t, it) }

@@ -216,6 +216,12 @@ class LocalEars(
 
     private var job: Job? = null
     @Volatile private var running = false
+    /** Until when the next thing he says is taken as an answer (no "Sarah" needed): Sarah just asked him something. */
+    @Volatile private var answerUntil = 0L
+    @Volatile private var answering = false
+
+    /** Sarah asked a question: for [ms], whatever he says next is the answer. */
+    fun listenForAnswer(ms: Long) { answerUntil = System.currentTimeMillis() + ms }
     val active: Boolean get() = running
 
     fun start(model: org.vosk.Model) {
@@ -296,6 +302,11 @@ class LocalEars(
                 } else quietMs += 100
                 wordlessMs += 100
 
+                // Sarah just asked him something: the next thing he says is the answer, no name needed.
+                if (capturing == null && answerUntil > 0) {
+                    if (System.currentTimeMillis() > answerUntil) answerUntil = 0
+                    else if (speaking && quietMs == 0) { answerUntil = 0; answering = true; begin(onsetSample, "") }
+                }
                 // Between notes, the name-only recogniser listens too: it catches a "Sarah" the full one misheard.
                 val nameOk = nameOnlyAllowed()
                 if (!nameOk) { if (!nameBlocked) wakeOnly?.reset(); nameBlocked = true; wakeHeld = System.currentTimeMillis() } else nameBlocked = false
@@ -337,7 +348,10 @@ class LocalEars(
                 // A new word is proof you're still talking, even if the mic level dipped.
                 val words = wordCount(heardSoFar)
                 if (words > wordsSeen) { wordsSeen = words; wordlessMs = 0; quietMs = 0 }
-                if (phraseOver(quietMs, wordlessMs, heardSoFar, lengthMs)) {
+                // A short answer with a number in it ("a four") is done after a brief pause.
+                val answered = answering && quietMs >= 1_200 && heardSoFar.split(Regex("\\s+")).any { it.lowercase() in NUMBER_WORDS || it.any { c -> c.isDigit() } }
+                if (answered || phraseOver(quietMs, wordlessMs, heardSoFar, lengthMs)) {
+                    answering = false
                     // Phrase over: everything up to a little after the last speech.
                     val end = ring.written - (quietMs - 300).coerceAtLeast(0) * RATE / 1000
                     val heard = (captureText.toString() + " " + JSONObject(recognizer.finalResult).optString("text")).trim().replace(Regex("\\s+"), " ")

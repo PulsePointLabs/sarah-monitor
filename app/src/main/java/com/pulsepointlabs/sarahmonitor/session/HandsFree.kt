@@ -101,14 +101,18 @@ object VoiceCommand {
         Regex("\\b(chores?|walking|working|cooking|eating|shower(?:ing)?|laundry|dishes|vacuum|going to bed|watching|gaming|driving|resum(?:e|ing)|getting ready)\\b") to ("activity" to "activity"),
         // Word endings matter: "prepped" is a prep step, "the lab is prepared" isn't.
         Regex("\\b(lube\\b|lubric|prep(?:ping|ped|aring|are|s)?\\b|clean(?:ing|ed)?\\b|betadine|swab)") to ("prep" to "procedure_step"),
-        Regex("\\b(resistance|resisting|tight(?:ness)?|stuck)") to ("resistance" to "procedure_step"),
+        Regex("\\b(resistance|resisting|tight(?:ness)?|stuck|hitch|snag(?:ging)?|catch(?:ing)?)") to ("resistance" to "procedure_step"),
+        Regex("\\b(through the (?:sphincter|bulb|prostate)|past the (?:sphincter|bulb|prostate)|at the (?:sphincter|bladder neck)|bladder neck|fossa|reached the|made it to the)") to ("landmark" to "procedure_step"),
+        Regex("\\b(up to an? \\w+|size up|next size|moving to an? \\w+|going up a size)") to ("size_up" to "procedure_step"),
+        Regex("\\bcramp(?:s|ing)?\\b") to ("cramp" to "sensation"),
+        Regex("\\b(pausing|taking a (?:break|pause)|paused|stopping for a (?:sec|second|minute))\\b") to ("pause" to "activity"),
         Regex("\\b(fully (?:in|inserted|seated)|all the way in|in the bladder|seated)") to ("seated" to "procedure_step"),
         Regex("\\b(insert(?:ing|ed|ion)?|advanc(?:e|ing|ed)|going in)") to ("insert" to "procedure_step"),
         Regex("\\bballoon") to ("balloon" to "procedure_step"),
         Regex("\\b(urine|flashback|drainage|draining)") to ("urine" to "procedure_step"),
         Regex("\\b(instil+(?:ing|ed|ation)?|filling|fluid (?:going|flowing))") to ("instill" to "procedure_step"),
         Regex("\\b(retain(?:ing)?|retention|holding it)") to ("hold" to "procedure_step"),
-        Regex("\\b(urge|cramp(?:ing)?)") to ("urge" to "sensation"),
+        Regex("\\burge") to ("urge" to "sensation"),
         Regex("\\b(release|expel(?:ling)?|evacuat)") to ("release" to "procedure_step"),
         Regex("\\b(remov(?:e|ing|ed|al)|withdraw(?:ing|n)?|pull(?:ing)? (?:it )?out)") to ("remove" to "procedure_step"),
         Regex("\\b(reposition|adjust(?:ing|ed)?)") to ("adjust" to "procedure_step"),
@@ -147,6 +151,14 @@ object VoiceCommand {
     private val NEAR_PHRASE = Regex("\\b(close to|near(?:ly)?|almost) (?:orgasm|climax|cumm?ing|coming|cum)|\\bnear[- ]climax|\\bpoint of no return|\\bgetting (?:really |so )?close|\\bi'?m (?:so |really )?close\\b|\\bedg(?:e|ing)\\b|\\bback(?:ing|ed) off")
 
     private val AFTER_THE_FACT = Regex("\\bi\\s+(?:just\\s+)?(?:came|climaxed|orgasmed|ejaculated|reached|had)\\b|\\bi've\\s+(?:come|cum|climaxed)|\\bthat was (?:a |my |an )?(?:big |strong |huge )?(?:orgasm|climax)")
+
+    private val BARE = mapOf("zero" to 0, "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5, "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9, "ten" to 10)
+
+    /** A bare 0–10 answer ("a four", "about seven", "6"). Pure. */
+    fun bareNumber(command: String): Int? {
+        val w = command.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        return w.firstNotNullOfOrNull { it.toIntOrNull()?.takeIf { n -> n in 0..10 } ?: BARE[it] }
+    }
 
     /** He's saying a climax already happened ("I reached orgasm", "I just came"): offer the wrap-up. Pure. */
     fun afterTheFact(command: String): Boolean = AFTER_THE_FACT.containsMatchIn(command.lowercase().replace('’', '\''))
@@ -344,6 +356,10 @@ class HandsFree(
     private val hush: () -> Unit = {},
     /** Undo the last mark; what was undone, or null. */
     private val undo: () -> String? = { null },
+    /** Sarah may ask one follow-up now (not Minimal mode, not during a build or climax). */
+    private val followUpAllowed: () -> Boolean = { false },
+    /** What the session involves (activity names), for which follow-ups make sense. */
+    private val activities: () -> Set<String> = { emptySet() },
     /** "Sarah, end the session." */
     private val endSession: () -> Unit = {},
     /** Her spoken answer to a question he asked, from the whole session so far (null = couldn't answer). */
@@ -388,6 +404,33 @@ class HandsFree(
 
     /** A note is being transcribed, filed or answered. */
     @Volatile private var handling = false
+
+    // ---- Sarah's follow-up questions: one at a time, at most one a minute, answered without her name ----
+    private var lastFollowUpAt = 0L
+    @Volatile private var pending: Pair<String, Long>? = null
+
+    /**
+     * Sarah asks one short question and listens 10 s for the answer (no "Sarah" needed). [kind] is what the answer
+     * fills in: "resistance", "urge" or "landmark". Skipped when not allowed or asked within the last minute.
+     */
+    fun askFollowUp(kind: String, question: String) {
+        val now = System.currentTimeMillis()
+        if (!ears.active || handling || now - lastFollowUpAt < FOLLOW_UP_GAP_MS || !followUpAllowed()) return
+        lastFollowUpAt = now
+        scope.launch {
+            speak(question)
+            pending = kind to System.currentTimeMillis()
+            ears.listenForAnswer(10_000L)
+        }
+    }
+
+    /** After a note: a resistance with no number, or one she can't place during a catheter/sound. */
+    private fun followUpFor(e: SpokenEvent) {
+        val acts = activities()
+        if ("resistance" in e.types && e.measures.resistance == null && e.intensity == null) askFollowUp("resistance", "How strong, zero to ten?")
+        else if ("resistance" in e.types && e.measures.landmark == null && acts.any { it in setOf("Foley", "StraightCath", "Sounding") })
+            askFollowUp("landmark", "Where, about? The bulb, the sphincter?")
+    }
 
     /** Start/stop to match: enabled, recording, not paused for dictation, mic allowed, model ready. */
     @Synchronized
@@ -467,10 +510,32 @@ class HandsFree(
             } else null
             // The cloud transcript is better; the offline one keeps it working without a network.
             val text = heard ?: offline
-            val command = VoiceCommand.commandFrom(heard, offline)
+            // Answering Sarah's question: the whole thing is the answer (no wake word to strip).
+            val answering = pending?.takeIf { System.currentTimeMillis() - it.second < 30_000L }
+            val command = if (answering != null) text.trim().trimEnd('.') else VoiceCommand.commandFrom(heard, offline)
+            if (answering != null && command.isNotBlank() && answer(answering.first, command, at, text, if (heard != null) "cloud" else "offline")) return
+            pending = null
             if (command.isBlank()) { cue(false); _status.value = _status.value.copy(message = "Listening for \"Sarah…\""); return }
             handle(command, at, text, if (heard != null) "cloud" else "offline")
         }
+    }
+
+    /** His answer to Sarah's follow-up, filed with what it answers. False if it doesn't read as an answer. */
+    private suspend fun answer(kind: String, command: String, at: Long, raw: String, heardBy: String): Boolean {
+        pending = null
+        val m = ProcedureLog.parseLocal(command)
+        val n = VoiceCommand.bareNumber(command)
+        val event = when (kind) {
+            "resistance" -> (m.resistance ?: n)?.let { v -> SpokenEvent(setOf("resistance"), null, "Resistance $v/10 (answering Sarah).", "procedure_step", v, null, "$v.", "answer", m.copy(resistance = v)) }
+            "urge" -> (m.urge ?: n)?.let { v -> SpokenEvent(setOf("urge"), null, "Urge $v/10 (answering Sarah).", "sensation", v, null, "Urge $v.", "answer", m.copy(urge = v)) }
+            "landmark" -> m.landmark?.let { l -> SpokenEvent(setOf("landmark"), null, "At the $l (answering Sarah).", "procedure_step", null, l, "The $l.", "answer", m) }
+            else -> null
+        } ?: return false
+        mark(at, event, raw, heardBy)
+        cue(false)
+        speak(event.confirm)
+        _status.value = _status.value.copy(message = "Listening for \"Sarah…\"", lastLogged = event.note)
+        return true
     }
 
     private suspend fun handle(command: String, at: Long, raw: String, heardBy: String) {
@@ -532,8 +597,13 @@ class HandsFree(
             cue(false)
             if (HandsFreeSettings.sayBack.value) speak(sorted.confirm)
             _status.value = _status.value.copy(message = "Listening for \"Sarah…\"", lastLogged = sorted.note)
+            followUpFor(sorted)
         }
     }
 
-    private companion object { const val HOLD = "hands-free" }
+    private companion object {
+        const val HOLD = "hands-free"
+        /** At most one follow-up question a minute. */
+        const val FOLLOW_UP_GAP_MS = 60_000L
+    }
 }

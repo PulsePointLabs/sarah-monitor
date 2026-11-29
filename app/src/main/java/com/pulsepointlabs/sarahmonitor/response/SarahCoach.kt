@@ -310,7 +310,7 @@ class SarahCoach(
             .put("session", ResponseSettings.context.value.promptName)
             .put("mode", ResponseSettings.mode.value.prompt)
             .put("session_minutes", minutes?.let { (it * 10).roundToInt() / 10.0 })
-            .put("phase", s.phase.label)
+            .put("phase", if (s.climaxLogic) s.phase.label else null)
             .put("seconds_in_phase", inPhase)
             .put("approach_to_climax_0_100", s.approach)
             .put("arousal_0_100", s.arousal)
@@ -348,7 +348,7 @@ class SarahCoach(
             .put("minutes_since_climax", s.sinceClimaxS?.let { (it / 6) / 10.0 })
             .put("refractory", s.refractory)
             .put("moving", s.moving)
-            .put("climax_signature_detected", s.candidate?.reason)
+            .put("climax_signature_detected", if (s.climaxLogic) s.candidate?.reason else null)
             .put("setup", setup())
             .apply {
                 val hub = com.pulsepointlabs.sarahmonitor.core.MonitorHub
@@ -375,6 +375,7 @@ class SarahCoach(
         val hub = com.pulsepointlabs.sarahmonitor.core.MonitorHub
         val details = hub.sessionDetails.value
         return JSONObject()
+            .put("activities", JSONArray(com.pulsepointlabs.sarahmonitor.session.Activity.of(hub.currentCategory(), details).map { it.label }))
             .put("devices_in_use", JSONArray(details.gear.map { it.label }))
             .put("before_session", details.describe(hub.currentCategory()).firstOrNull { it.startsWith("Before:") }?.removePrefix("Before:")?.trim())
             .put("plan_or_notes", details.pre["notes"]?.take(300))

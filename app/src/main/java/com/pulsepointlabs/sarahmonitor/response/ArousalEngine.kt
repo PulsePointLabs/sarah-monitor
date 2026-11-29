@@ -150,6 +150,8 @@ data class ResponseState(
     val moving: Boolean = false,
     /** Where the resting HR comes from: "captured" (his quiet minute), "history" (earlier sessions) or "session". */
     val restSource: String? = null,
+    /** Climax detection is on (a sexual activity is part of this session). */
+    val climaxLogic: Boolean = true,
     /** Each signal family's vote toward climax (0–100), for the ones connected. */
     val votes: Map<String, Int> = emptyMap(),
     /** The families voting 50+ right now ("which signals agree"). */
@@ -240,6 +242,9 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     private var breathAt = 0L
     private var stroke: com.pulsepointlabs.sarahmonitor.core.StrokeRead? = null
     private var strokeAt = 0L
+    /** Off when the session has no sexual activity (a procedure): no climax detection, prompt or phase. */
+    private var climaxLogic = true
+    @Synchronized fun setClimaxLogic(on: Boolean) { climaxLogic = on; if (!on) candidate = null }
     private val restRmssdValues = ArrayDeque<Double>()
     private val restBreathValues = ArrayDeque<Double>()
 
@@ -340,7 +345,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         expTrain = train
         if (train != null) lastExpulsion = train
         val refractory = refractoryUntil?.let { t < it } == true
-        if ((starting || train != null) && !refractory) {
+        if ((starting || train != null) && !refractory && climaxLogic) {
             if (starting) expStartingAt = t
             // Straight to the top, now (not at the next heartbeat packet).
             approachSmooth = 100.0
@@ -620,11 +625,11 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         if (buildS < 45 && confirmations < 2) approach = min(approach, 45.0)
         if (minutes < 5 && confirmations < 3) approach = min(approach, 50.0)
         // The expulsion pattern: straight to the top.
-        if ((expulsion != null || starting) && !refractory) approach = 100.0
+        if ((expulsion != null || starting) && !refractory && climaxLogic) approach = 100.0
         // Fast up (about a second), slow down (about 8 s): it used to lag ~8 s, as long as expulsion lasts.
         val target = approach.coerceIn(0.0, 100.0)
         approachSmooth = approachSmooth?.let { prev -> prev + (if (target > prev) 0.5 else 0.12) * (target - prev) } ?: target
-        if ((expulsion != null || starting) && !refractory) approachSmooth = 100.0
+        if ((expulsion != null || starting) && !refractory && climaxLogic) approachSmooth = 100.0
         // No slow fade from "close" after he's come: it drops at once.
         if (refractory) approachSmooth = min(approachSmooth!!, 15.0)
         val approachI = approachSmooth!!.roundToInt().coerceIn(0, 100)
@@ -635,7 +640,8 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         // Climax signature → candidate for the user to confirm. One detected climax per 15 minutes at most (a
         // detector that found three in one session was counting aftershocks), and none in the refractory period.
         val candidateOk = !refractory && (lastCandidateAt == null || t - lastCandidateAt!! > CANDIDATE_GAP_MS) && (climaxAt == null || t - climaxAt!! > 90_000L)
-        if (expulsion != null && candidateOk) {
+        if (!climaxLogic) candidate = candidate?.takeIf { it.confidence == "voice" }
+        else if (expulsion != null && candidateOk) {
             lastCandidateAt = t
             candidate = ClimaxCandidate(expulsion.firstPulseMs, "probable",
                 "${expulsion.count} pelvic pulses on falling tone, gaps widening ${"%.1f".format(expulsion.firstGapS)} → ${"%.1f".format(expulsion.lastGapS)} s (expulsion pattern)")
@@ -787,7 +793,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             peakHr = recentPeak, confirmations = confirmations, breathsPerMin = breaths, motionMg = motionMg, emgPct = emg,
             candidate = candidate, timeline = timeline.toList(), sessionStartMs = start, learned = profile.learned,
             sinceClimaxS = firstClimaxAt?.let { ((t - it) / 1000).toInt() }, refractory = refractory, moving = moving,
-            restSource = restSource,
+            restSource = restSource, climaxLogic = climaxLogic,
             votes = votes.mapValues { (it.value * 100).roundToInt() }, agreeing = agreeing, stackVsLast = stackVsLast,
             toneKpa = tone, expulsion = (expulsion != null || starting) && !refractory, stroking = st?.stroking, strokesPerMin = st?.perMin,
             breathHold = br?.holding == true, breathSource = breathBest?.source,

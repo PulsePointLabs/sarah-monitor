@@ -30,7 +30,19 @@ enum class CardType(val title: String, val minW: Int, val minH: Int) {
     SarahLive("Sarah, live", 4, 3),
     QuickMarks("Quick marks", 4, 2),
     /** Howl e-stim controls (only shown while Howl is connected). */
-    Howl("Howl e-stim", 4, 3)
+    Howl("Howl e-stim", 4, 3);
+
+    /**
+     * The optional sensor this card is for: it's on the board only while that sensor is in use (connected, or it
+     * recorded something this session). Heart-strap cards have none: the strap is every session's core.
+     */
+    val sensor: String? get() = when (this) {
+        Pelvic, PelvicTrend -> "civet"
+        Emg -> "emg"
+        BloodPressure -> "bp"
+        Howl -> "howl"
+        else -> null
+    }
 }
 
 /**
@@ -142,6 +154,29 @@ object GridLayoutEngine {
         }
         // Keep a stable order for persistence.
         return CardType.entries.mapNotNull { type -> result.firstOrNull { it.type == type } }
+    }
+
+    /**
+     * For showing only (never saved): stretches cards down into holes left by hidden cards (a sensor not in use), so
+     * the board has no empty patch. Each card grows until it meets another card or the bottom of the board.
+     */
+    fun fillGaps(slots: List<CardSlot>): List<CardSlot> {
+        val bottom = slots.filter { it.visible }.maxOfOrNull { it.bottom } ?: return slots
+        val out = slots.toMutableList()
+        fun free(i: Int, c: CardSlot) = c.x >= 0 && c.right <= COLUMNS && c.y >= 0 && c.bottom <= bottom &&
+            out.indices.none { j -> j != i && out[j].visible && out[j].overlaps(c) }
+        // Down first (the card above a hole), then up, then sideways; each card as far as it goes.
+        val grows = listOf<(CardSlot) -> CardSlot>(
+            { it.copy(h = it.h + 1) }, { it.copy(y = it.y - 1, h = it.h + 1) }, { it.copy(w = it.w + 1) }, { it.copy(x = it.x - 1, w = it.w + 1) }
+        )
+        grows.forEach { grow ->
+            out.indices.filter { out[it].visible }.sortedByDescending { out[it].y }.forEach { i ->
+                var c = out[i]
+                while (free(i, grow(c))) c = grow(c)
+                out[i] = c
+            }
+        }
+        return out
     }
 
     fun setVisible(slots: List<CardSlot>, type: CardType, visible: Boolean): List<CardSlot> {

@@ -394,10 +394,15 @@ object MarkerTypes {
         Type("adjust", "Adjust / reposition", Group.Procedure, "adjusting or repositioning a device"),
         Type("remove", "Removal", Group.Procedure, "taking a device out"),
         Type("discomfort", "Discomfort", Group.Procedure, "pinch, pop, burning, pain during a procedure"),
+        Type("landmark", "Landmark", Group.Procedure, "an anatomical landmark reached or passed: meatus, fossa navicularis, penile urethra, bulbar urethra (the bulb), external sphincter, prostatic urethra, bladder neck, bladder"),
+        Type("size_up", "Size up", Group.Procedure, "moving to the next sound or dilator size (\"up to a fourteen\")"),
+        Type("cramp", "Cramp", Group.Procedure, "a cramp, with where it is"),
+        Type("pause", "Pause", Group.Procedure, "a pause in the procedure or the stimulation"),
         Type("estim_change", "E-stim change", Group.Procedure, "e-stim level, pads or mode changed"),
         // Said or noted in passing during any sexual / exploration session.
         Type("sensation", "Sensation", Group.Sexual, "a sensation he describes: warmth, pressure, fullness, tingling"),
-        Type("finding", "Body finding", Group.Sexual, "something observed on his body: erection, softening, swelling, flushing"),
+        Type("finding", "Body finding", Group.Sexual, "something observed on his body: softening, swelling, flushing"),
+        Type("erection", "Erection", Group.Sexual, "his erection now, ideally on the Erection Hardness Score 1–4 (flaccid = 1, getting hard = 3, rock hard = 4)"),
         // The measuring sensor itself (CIVET slipped, re-seated, re-inflated): stops pressure analysis until recalibrated.
         Type("sensor_issue", "Sensor problem", Group.Sensor, "the CIVET probe/sensor slipped, moved, came out, deflated or was re-seated"),
         // A question he asked Sarah out loud (her answer is kept with it). Added by hands-free, never offered as a chip.
