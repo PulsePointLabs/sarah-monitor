@@ -221,9 +221,9 @@ object MonitorHub {
                 // Show what she understood and how she filed it.
                 val typeLabel = com.pulsepointlabs.sarahmonitor.session.MarkerTypes.label(e.types)
                 val bucket = e.bucket.replace('_', ' ')
-                val filed = typeLabel + (if (bucket == "general" || typeLabel.contains(bucket, ignoreCase = true)) "" else " · $bucket") +
-                    (e.measures.short().takeIf { it.isNotBlank() }?.let { " · $it" } ?: e.intensity?.let { " · $it/10" } ?: "") +
-                    (e.answer?.let { "\nSarah: $it" } ?: "")
+                val bucketChip = bucket.takeUnless { it == "general" || typeLabel.contains(it, ignoreCase = true) }
+                val numbers = e.measures.short().takeIf { it.isNotBlank() } ?: e.intensity?.let { "$it/10" }
+                val filed = typeLabel + (bucketChip?.let { " · $it" } ?: "") + (numbers?.let { " · $it" } ?: "")
                 val how = when {
                     heardBy == "offline" && e.parsedBy != "claude" -> "\n(offline: no network for the transcript or Claude)"
                     heardBy == "offline" -> "\n(phone's own transcript)"
@@ -236,11 +236,16 @@ object MonitorHub {
                     // "I reached orgasm" after the fact: it's placed at the climax; offer the wrap-up instead of Undo.
                     val wrapUpOffer = e.types.any { it in CLIMAX_TYPES } && com.pulsepointlabs.sarahmonitor.session.VoiceCommand.afterTheFact(raw)
                     val sid = recorder.active.value?.id
+                    val foot = listOfNotNull(
+                        if (askClimax) "Climax? Tap Yes on the Phase card." else null,
+                        how.trim().removeSurrounding("(", ")").ifBlank { null }?.replaceFirstChar { it.uppercase() }
+                    ).joinToString(" ").ifBlank { null }
                     _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice(
-                        "Sarah logged", filed + if (askClimax) " · climax? tap Yes on the Phase card" else "", e.note,
-                        how.trim().removeSurrounding("(", ")").ifBlank { null },
+                        "Sarah logged", "", e.note, foot,
                         actionLabel = if (wrapUpOffer && sid != null) "Wrap-up" else "Undo",
-                        action = if (wrapUpOffer && sid != null) ({ wrapUp.value = sid }) else ({ undoLastMark() })
+                        action = if (wrapUpOffer && sid != null) ({ wrapUp.value = sid }) else ({ undoLastMark() }),
+                        chips = com.pulsepointlabs.sarahmonitor.ui.noticeChips(typeLabel, bucketChip, numbers),
+                        reply = e.answer, event = true, voice = true
                     )
                 } else android.os.Handler(android.os.Looper.getMainLooper()).post {
                     android.widget.Toast.makeText(appContext, "✓ Sarah logged: $filed\n“${e.note}”$how", android.widget.Toast.LENGTH_LONG).show()
@@ -716,7 +721,10 @@ object MonitorHub {
                     _response.value = arousal.current()
                 }
                 if (banner && extra?.first != "voice" && com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings.appInFront.value && !note.startsWith("Ended the session"))
-                    _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice("Marked", MarkerTypes.label(types), note, actionLabel = "Undo", action = { undoLastMark() })
+                    _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice(
+                        "Marked", "", note, actionLabel = "Undo", action = { undoLastMark() },
+                        chips = com.pulsepointlabs.sarahmonitor.ui.noticeChips(MarkerTypes.label(types)), event = true
+                    )
                 MarkerPreferences.remember(appContext, types, note)
                 // Typed / tapped notes are part of what he told Sarah too (spoken ones are added with her reply).
                 if (extra?.first != "voice" && note.isNotBlank()) com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", note, com.pulsepointlabs.sarahmonitor.session.MarkerTypes.label(types), timestampMs)

@@ -1,5 +1,7 @@
 package com.pulsepointlabs.sarahmonitor
 
+import androidx.compose.material.icons.filled.SpeakerNotes
+import androidx.compose.material.icons.filled.SpeakerNotesOff
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 
@@ -727,6 +729,7 @@ internal fun TopBar(
                     RecordButton(recording, now, compact = false, onClick = onRecord)
                     MarkButton(enabled = recording != null, compact = false, onClick = onMark)
                     ListenButton(labeled = false)
+                    PopupsToggle()
                     OverlayToggle()
                     moreMenu()
                 }
@@ -753,6 +756,7 @@ internal fun TopBar(
             RecordButton(recording, now, compact = false, onClick = onRecord)
             MarkButton(enabled = recording != null, compact = !full, onClick = onMark)
             ListenButton(labeled = true)
+            PopupsToggle()
             OverlayToggle()
             if (full) {
                 DevicePill("H10", h10, onDevices)
@@ -797,6 +801,18 @@ private fun ListenButton(labeled: Boolean) {
         Icon(if (enabled) Icons.Default.Hearing else Icons.Default.MicOff, contentDescription = "Hands-free Sarah: ${status.message}", tint = color, modifier = Modifier.size(18.dp))
         if (labeled) Text(label, color = color, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
+}
+
+/** Sarah's pop-ups (what she logged and her reply) on or off. Events are stored either way. */
+@Composable
+private fun PopupsToggle() {
+    val on by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.popups.collectAsState()
+    BarIcon(
+        if (on) Icons.Default.SpeakerNotes else Icons.Default.SpeakerNotesOff,
+        "Sarah's pop-ups: ${if (on) "on" else "off"}",
+        { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setPopups(!on) },
+        highlighted = on
+    )
 }
 
 /** Quick on/off for the floating overlays on this screen (phone or DeX each remember their own). */

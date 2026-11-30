@@ -478,6 +478,16 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
 - Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
 
+## 0.40.3 (Sarah's pop-up)
+
+- `ui/NoticeHost.kt`: a compact card at the bottom (never over the top bar), max 520 dp wide: title + small Undo,
+  how it was filed as chips (`noticeChips`), his words (2 lines, 1 on a short screen), Sarah's reply (3 lines, 2 on a
+  short screen), a thin bar showing the time left (6 s, 9 s with a button). Tap to close.
+- `Notice` gained `chips`, `reply`, `event`, `voice`; voice and tapped marks build them in `MonitorHub`.
+- Top-bar switch for Sarah's pop-ups (`HandsFreeSettings.popups`, speech-notes icon next to Sarah's listen button;
+  hidden with everything else in focus mode). Off hides logged-event pop-ups only; everything is stored the same.
+- Checked on phone portrait, landscape and DeX with a temporary demo hook (removed).
+
 ## 0.40.2 (wake word, end of thought, media resume)
 
 - Wake: both recognisers must hear her name in the same utterance (`LocalEars.wakeAgreed`): the name-only grammar

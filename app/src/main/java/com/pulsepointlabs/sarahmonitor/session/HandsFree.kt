@@ -25,6 +25,8 @@ object HandsFreeSettings {
     val headsetMic = MutableStateFlow(false)
     /** Sarah answers in her own words (and remembers) instead of a plain "Logged: …". */
     val talk = MutableStateFlow(true)
+    /** Show the pop-up after each logged event (what was filed and her reply). Everything is stored either way. */
+    val popups = MutableStateFlow(true)
 
     @Synchronized
     fun load(c: Context) {
@@ -35,7 +37,9 @@ object HandsFreeSettings {
         sayBack.value = p.getBoolean("say_back", true)
         headsetMic.value = p.getBoolean("headset_mic", false)
         talk.value = p.getBoolean("talk", true)
+        popups.value = p.getBoolean("popups", true)
     }
+    fun setPopups(v: Boolean) { popups.value = v; prefs?.edit()?.putBoolean("popups", v)?.apply() }
     fun setTalk(v: Boolean) { talk.value = v; prefs?.edit()?.putBoolean("talk", v)?.apply() }
     fun setEnabled(v: Boolean) { enabled.value = v; prefs?.edit()?.putBoolean("enabled", v)?.apply() }
     fun setSayBack(v: Boolean) { sayBack.value = v; prefs?.edit()?.putBoolean("say_back", v)?.apply() }
