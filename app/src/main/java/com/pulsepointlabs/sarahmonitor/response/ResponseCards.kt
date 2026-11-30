@@ -124,6 +124,10 @@ fun PhaseCard() {
     val session by MonitorHub.recorder.active.collectAsState()
     val capturing by MonitorHub.restCapture.collectAsState()
     val captured by MonitorHub.restCaptured.collectAsState()
+    val restBpm by MonitorHub.restCapturedBpm.collectAsState()
+    val restNote by MonitorHub.restCaptureNote.collectAsState()
+    // Overlays are display-only (they can't be tapped), so they never show the Capture button.
+    val overlay = com.pulsepointlabs.sarahmonitor.ui.LocalOverlayMode.current
     com.pulsepointlabs.sarahmonitor.ui.FitColumn(Modifier.fillMaxSize()) {
         fixed { CardTitle(if (exploring) "Response" else "Phase", color) {
             st.phaseSinceMs?.let { Text(mmss(now - it), color = MonitorColors.label, fontSize = s.sp(11f), fontFamily = FontFamily.Monospace) }
@@ -134,14 +138,38 @@ fun PhaseCard() {
             val sizeDp = minOf(byWidth, maxHeight.value * 0.62f, 64f).coerceAtLeast(14f)
             Text(label, color = color, fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { sizeDp.dp.toSp() }, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
         } }
+        // What's behind the word: heart rate against rest, and which way it's going.
+        fixed(drop = 3) {
+            val delta = st.hrDelta
+            val way = when { st.hrSlope >= 1.0 -> "rising"; st.hrSlope <= -1.0 -> "falling"; else -> "steady" }
+            val rest = st.baselineHr?.let { " over rest $it" + if (restBpm != null || captured) " ✓" else "" } ?: ""
+            Text(
+                if (delta == null) "Learning your baseline…" else "HR ${"%+d".format(delta)}$rest · $way",
+                color = if (delta == null) MonitorColors.label else (com.pulsepointlabs.sarahmonitor.ui.percentBandColor(delta * 100 / 35) ?: MonitorColors.label),
+                fontSize = s.sp(13f), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center
+            )
+        }
+        // The last ten minutes of phases as a color ribbon (oldest left, now right).
+        if (st.timeline.size >= 2) fixed(drop = 2) {
+            Canvas(Modifier.fillMaxWidth().height(8.dp)) {
+                val pts = st.timeline.takeLast(120)
+                val wSeg = size.width / pts.size
+                pts.forEachIndexed { i, p -> drawRect(phaseColor(p.phase).copy(alpha = 0.85f), Offset(i * wSeg, 0f), Size(wSeg + 0.5f, size.height)) }
+            }
+        }
         // His resting HR, offered early in a session (skippable): arousal is measured from it instead of from
         // whatever the session started at.
         val early = st.sessionStartMs?.let { now - it < 20 * 60_000L } ?: true
-        if (session != null && !captured && (capturing != null || (early && st.phase in setOf(ResponsePhase.Baseline, ResponsePhase.Warming)))) {
+        if (!overlay && restNote != null) fixed {
+            Text(restNote!!, color = MonitorColors.warn, fontSize = s.sp(13f), maxLines = 2, modifier = Modifier.fillMaxWidth())
+        }
+        if (!overlay && session != null && !captured && (capturing != null || (early && st.phase in setOf(ResponsePhase.Baseline, ResponsePhase.Warming)))) {
             fixed { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    capturing?.let { "Lie still… ${it}s" } ?: "Resting HR",
-                    color = MonitorColors.label, fontSize = s.sp(14f), modifier = Modifier.weight(1f), maxLines = 1
+                    capturing?.let { "Lie still… ${it}s left" } ?: "Resting HR (45 s, lie still)",
+                    color = if (capturing != null) MonitorColors.hr else MonitorColors.label, fontSize = s.sp(14f),
+                    fontWeight = if (capturing != null) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f), maxLines = 1
                 )
                 if (capturing == null) Pill("Capture", MonitorColors.hr, true) { MonitorHub.captureRest() }
             } }
@@ -159,8 +187,9 @@ fun PhaseCard() {
                 StatChip("Peak", st.peakHr?.roundToInt()?.toString() ?: "--", MonitorColors.hr)
                 StatChip("Load", st.load?.toString() ?: "--", MonitorColors.load)
             } else {
-                StatChip("Builds", "${st.nearClimaxBuilds}", MonitorColors.pnn50)
-                StatChip("Climaxes", "${st.climaxes}", ClimaxPink)
+                // Near-climax episodes so far, and the one climax (when, not a count).
+                StatChip("Near-climax", "${st.nearClimaxBuilds}", MonitorColors.pnn50)
+                StatChip("Climax", com.pulsepointlabs.sarahmonitor.overlay.climaxText(st), ClimaxPink)
                 StatChip("Build", if (st.buildSeconds > 0) mmss(st.buildSeconds * 1000L) else "--", MonitorColors.good)
                 StatChip("Plateau", if (st.plateauSeconds > 0) mmss(st.plateauSeconds * 1000L) else "--", MonitorColors.rmssd)
             }
@@ -259,6 +288,14 @@ fun NearClimaxCard() {
                 // Near-climax builds: this one against the last ("Build 3 · peak 82 (last build 74)").
                 if (!exploring) buildLine(st)?.let { Text(it, color = MonitorColors.label, fontSize = s.sp(13f), maxLines = 1) }
             }
+        }
+        // What's behind the number, each in its own color as it climbs (green → yellow → orange → red).
+        if (!exploring) com.pulsepointlabs.sarahmonitor.ui.ChipGrid(Modifier.fillMaxWidth()) {
+            fun band(p: Int) = com.pulsepointlabs.sarahmonitor.ui.percentBandColor(p) ?: MonitorColors.label
+            StatChip("Plateau", "${st.plateau}", band(st.plateau))
+            StatChip("HR", st.hrDelta?.let { "%+d".format(it) } ?: "--", st.hrDelta?.let { band(it * 100 / 35) } ?: MonitorColors.label)
+            StatChip("HRV", st.rmssdPctOfRest?.let { "$it%" } ?: "--", st.rmssdPctOfRest?.let { band(100 - it) } ?: MonitorColors.label)
+            StatChip("Breath", st.breathsPerMin?.let { "%.0f".format(it) } ?: "--", st.breathsPerMin?.let { band(((it - 12) * 10).toInt()) } ?: MonitorColors.label)
         }
     }
 }

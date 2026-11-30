@@ -5,7 +5,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.sp
 import com.pulsepointlabs.sarahmonitor.core.Metric
 import com.pulsepointlabs.sarahmonitor.core.MonitorHub
 import com.pulsepointlabs.sarahmonitor.core.Pressure
+import com.pulsepointlabs.sarahmonitor.response.ResponsePhase
+import com.pulsepointlabs.sarahmonitor.response.phaseColor
 import com.pulsepointlabs.sarahmonitor.ui.LocalPanelAlpha
 import com.pulsepointlabs.sarahmonitor.ui.MonitorColors
 import com.pulsepointlabs.sarahmonitor.ui.TrendArrows
@@ -45,24 +47,36 @@ import com.pulsepointlabs.sarahmonitor.ui.metricBand
 import com.pulsepointlabs.sarahmonitor.ui.percentBandColor
 import com.pulsepointlabs.sarahmonitor.ui.trendColor
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Below this size (dp) an overlay card switches to the compact strip. */
 object TinyOverlaySize {
     const val MAX_WIDTH = 170
     const val MAX_HEIGHT = 112
+
+    /**
+     * These overlays are the strip at every size (it grows to show more: bigger number, more readings, a bigger
+     * trend), so every overlay looks like one family. The others switch to their full card when made big.
+     */
+    val ALWAYS = setOf(OverlayKind.BloodPressure, OverlayKind.Phase, OverlayKind.NearClimax, OverlayKind.Respiration)
 }
 
-/** What the strip shows for one overlay. */
+/** One small reading beside the big number; [color] shifts with its value (null = plain). */
+private data class Extra(val label: String, val value: String, val color: Color? = null)
+
+private fun List<Pair<String, String>>.plain() = map { Extra(it.first, it.second) }
+
+/** What the strip shows for one overlay. [status] sits beside the label ("Building · 2:15", "4 min ago"). */
 private data class Strip(
     val label: String, val unit: String, val value: String, val maxChars: Int, val color: Color,
     val trend: List<Double>, val trendStrength: Double?, val band: ((Double) -> Color)?,
-    val extras: List<Pair<String, String>>
+    val extras: List<Extra>, val status: String? = null
 )
 
 /**
- * A small overlay, like a vital-signs strip: the label, one big number in its live color, the rise/fall arrows,
- * and — when there's room — a couple of small extra numbers and a tiny trend along the bottom. Sized from the
- * window it's in, so it stays readable from about 76×44 dp up.
+ * An overlay as a vital-signs strip: the label, one big number in its live color, the rise/fall arrows, small extra
+ * readings (each in its own color) and a trend along the bottom. Sized from the window it's in: readable from about
+ * 76×44 dp, and as it's made bigger everything scales up and more readings and a taller trend appear.
  */
 @Composable
 fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
@@ -76,17 +90,25 @@ fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
     ) {
         val w = maxWidth.value
         val h = maxHeight.value
-        val chart = strip.trend.size >= 3 && h >= 58f
-        val chartH = if (chart) (h * 0.28f).coerceIn(14f, 30f) else 0f
-        val headH = 15f
+        // 1 at the strip's usual size, up to about 2.4 on a big overlay: text and spacing grow with it.
+        val k = min(w / 170f, h / 112f).coerceIn(1f, 2.4f)
+        val chart = strip.trend.size >= 2 && h >= 58f
+        val chartH = if (chart) (h * 0.3f).coerceIn(14f, 30f * k * 1.4f) else 0f
+        val headH = 15f * k
         val topH = h - chartH - 4f
         val numH = topH - headH
+        val rowH = 19f * k
         val showExtras = strip.extras.isNotEmpty() && w >= 140f && topH >= 38f
-        val extrasW = if (showExtras) min(88f, w * 0.42f) else 0f
-        val arrowW = if (strip.trendStrength != null) 9f else 0f
+        val extraRows = if (showExtras) ((topH - 4f) / rowH).toInt().coerceIn(1, 6) else 0
+        // Two columns of readings when it's wide and they don't fit in one.
+        val extraCols = if (showExtras && strip.extras.size > extraRows && w >= 330f) 2 else 1
+        val extrasW = if (showExtras) min(88f * k * extraCols, w * (if (extraCols == 2) 0.58f else 0.45f)) else 0f
+        val arrowW = if (strip.trendStrength != null) 9f * k else 0f
         val numW = w - extrasW - arrowW - 14f
         val sizeDp = min(numH * 0.86f, numW / (strip.maxChars * 0.62f + 0.1f)).coerceAtLeast(12f)
-        val fs = with(LocalDensity.current) { sizeDp.dp.toSp() }
+        val density = LocalDensity.current
+        val fs = with(density) { sizeDp.dp.toSp() }
+        fun sp(v: Float) = (v * k).sp
         if (chart) {
             Canvas(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(chartH.dp).padding(horizontal = 6.dp, vertical = 3.dp)) {
                 val v = strip.trend
@@ -100,8 +122,13 @@ fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
             Column(Modifier.weight(1f)) {
                 // Always says what it is, even at the smallest size.
                 Row(Modifier.height(headH.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(strip.label, color = strip.color, fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    if (w >= 100f) Text(" " + strip.unit, color = MonitorColors.label, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, softWrap = false)
+                    Text(strip.label, color = strip.color, fontSize = sp(10f), lineHeight = sp(12f), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    if (w >= 100f && strip.unit.isNotBlank()) Text(" " + strip.unit, color = MonitorColors.label, fontSize = sp(9f), lineHeight = sp(12f), maxLines = 1, softWrap = false)
+                    if (strip.status != null && w >= 150f) Text(
+                        "  " + strip.status, color = strip.color.copy(alpha = 0.85f), fontSize = sp(9f), lineHeight = sp(12f),
+                        fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
                 }
                 Row(Modifier.fillMaxWidth().height(numH.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     Text(
@@ -112,14 +139,21 @@ fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
                     if (strip.trendStrength != null) TrendArrows(strip.trendStrength, Modifier.padding(start = 2.dp).size(arrowW.dp, (sizeDp * 0.8f).coerceAtLeast(12f).dp))
                 }
             }
-            if (showExtras) Column(
-                Modifier.width(extrasW.dp).height(topH.dp).padding(start = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
-            ) {
-                strip.extras.take(((topH - 4f) / 19f).toInt().coerceIn(1, 3)).forEach { (l, v) ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(l, color = MonitorColors.label, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
-                        Text(v, color = MonitorColors.text, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
+            if (showExtras) {
+                val shown = strip.extras.take(extraRows * extraCols)
+                Row(Modifier.width(extrasW.dp).height(topH.dp).padding(start = 6.dp), horizontalArrangement = Arrangement.spacedBy((6f * k).dp)) {
+                    shown.chunked(extraRows).forEach { col ->
+                        Column(Modifier.weight(1f).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
+                            col.forEach { e ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(e.label, color = MonitorColors.label, fontSize = sp(9f), lineHeight = sp(12f), maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                                    Text(
+                                        e.value, color = e.color ?: MonitorColors.text, fontSize = sp(11f), lineHeight = sp(13f),
+                                        fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -134,6 +168,24 @@ private fun short(label: String) = when (label.lowercase()) {
     "tension", "pelvic floor" -> "Pelvic"
     else -> label.take(7)
 }
+
+private fun mmss(ms: Long): String { val s = (ms / 1000).coerceAtLeast(0); return "%d:%02d".format(s / 60, s % 60) }
+
+/** Keeps the last few minutes of a value while the overlay is showing (for readings with no history of their own). */
+@Composable
+private fun rememberSeries(key: String, value: Double?, windowMs: Long = 300_000L): List<Double> {
+    val history = remember(key) { ArrayDeque<Pair<Long, Double>>() }
+    val now = System.currentTimeMillis()
+    if (value != null && value.isFinite() && (history.isEmpty() || now - history.last().first >= 2_000L)) {
+        history.addLast(now to value)
+        while (history.isNotEmpty() && now - history.first().first > windowMs) history.removeFirst()
+    }
+    return history.map { it.second }
+}
+
+/** Color for "how high" on a 0–100 scale, never null. */
+private fun pct(p: Int?) = percentBandColor(p) ?: MonitorColors.dim
+
 @Composable
 private fun strip(kind: OverlayKind): Strip? {
     val recent by MonitorHub.recent.collectAsState()
@@ -144,7 +196,7 @@ private fun strip(kind: OverlayKind): Strip? {
             Strip(
                 "HR", "bpm", if (fresh) heart.heartRate?.toString() ?: "--" else "--", 3, trendColor(recent.trend(Metric.Hr)),
                 recent.values(Metric.Hr), recent.trend(Metric.Hr), metricBand(Metric.Hr),
-                listOfNotNull("RMSSD" to fmt(heart.rmssdMs), heart.load.score?.let { "load" to "$it" }, "avg" to fmt(heart.averageHr))
+                listOfNotNull("RMSSD" to fmt(heart.rmssdMs), heart.load.score?.let { "load" to "$it" }, "avg" to fmt(heart.averageHr)).plain()
             )
         }
         OverlayKind.Hrv -> {
@@ -152,7 +204,7 @@ private fun strip(kind: OverlayKind): Strip? {
             Strip(
                 "HRV", "RMSSD", fmt(heart.rmssdMs), 3, trendColor(recent.trend(Metric.Rmssd)),
                 recent.values(Metric.Rmssd), recent.trend(Metric.Rmssd), metricBand(Metric.Rmssd),
-                listOf("SDNN" to fmt(heart.sdnnMs), "pNN50" to fmt(heart.pnn50Percent))
+                listOf("SDNN" to fmt(heart.sdnnMs), "pNN50" to fmt(heart.pnn50Percent)).plain()
             )
         }
         OverlayKind.Load -> {
@@ -161,7 +213,7 @@ private fun strip(kind: OverlayKind): Strip? {
             Strip(
                 "Load", "0–100", l.score?.toString() ?: "--", 3, loadColor(l.score),
                 recent.values(Metric.Load), recent.trend(Metric.Load), metricBand(Metric.Load),
-                listOfNotNull(l.hrLoadPercent?.let { "HR" to "$it%" }, l.hrvSuppressionPercent?.let { "HRV" to "$it%" })
+                listOfNotNull(l.hrLoadPercent?.let { "HR" to "$it%" }, l.hrvSuppressionPercent?.let { "HRV" to "$it%" }).plain()
             )
         }
         OverlayKind.Stress -> {
@@ -170,7 +222,8 @@ private fun strip(kind: OverlayKind): Strip? {
                 "Stress", "0–100", st.score?.toString() ?: "--", 3, st.score?.let { percentBandColor(it) } ?: MonitorColors.dim,
                 recent.values(Metric.Stress), recent.trend(Metric.Stress), metricBand(Metric.Stress),
                 // Fixed slots (HRV, heart, breathing): a missing reading shows "--" instead of reshuffling the strip.
-                com.pulsepointlabs.sarahmonitor.core.StressComponent.slots(st.components, com.pulsepointlabs.sarahmonitor.ui.tensionInUse()).take(3).map { short(it.label) to (it.score?.toString() ?: "--") }
+                com.pulsepointlabs.sarahmonitor.core.StressComponent.slots(st.components, com.pulsepointlabs.sarahmonitor.ui.tensionInUse()).take(3)
+                    .map { Extra(short(it.label), it.score?.toString() ?: "--", it.score?.let(::pct)) }
             )
         }
         OverlayKind.Pelvic -> {
@@ -180,42 +233,79 @@ private fun strip(kind: OverlayKind): Strip? {
                 "Pelvic", Pressure.label, if (fresh) Pressure.fmt(p.aboveRestKpa) else "--", 4,
                 if (p.quality.usable) trendColor(recent.trend(Metric.Pelvic)) else MonitorColors.label,
                 recent.values(Metric.Pelvic).map(Pressure::value), recent.trend(Metric.Pelvic), metricBand(Metric.Pelvic),
-                listOf("pulse/m" to "${p.pulsesLastMinute}", "max" to Pressure.fmt(p.sessionMax))
+                listOf("pulse/m" to "${p.pulsesLastMinute}", "max" to Pressure.fmt(p.sessionMax)).plain()
             )
         }
         OverlayKind.BloodPressure -> {
             val all by MonitorHub.bp.items.collectAsState()
             val session by MonitorHub.session.collectAsState()
-            val last = all.duringSession(session?.startTimeMs).lastOrNull()
+            val inSession = all.duringSession(session?.startTimeMs)
+            val last = inSession.lastOrNull()
+            // The trend: this session's readings, or the last day's when the session has fewer than two.
+            val now = System.currentTimeMillis()
+            val history = (if (inSession.size >= 2) inSession else all.filter { now - it.timestampMs < 86_400_000L }).sortedBy { it.timestampMs }
+            val ago = last?.let { ((now - it.timestampMs) / 60_000L).toInt() }
             Strip(
                 "BP", "mmHg", last?.let { "${it.systolic}/${it.diastolic}" } ?: "--/--", 7,
                 last?.let { bpColor(it.systolic, it.diastolic) } ?: MonitorColors.dim,
-                emptyList(), null, null,
-                listOfNotNull(last?.pulse?.let { "pulse" to "$it" }, last?.let { "MAP" to fmt(it.meanArterial) })
+                history.map { it.systolic.toDouble() }, null, { v -> bpColor(v.roundToInt(), 70) },
+                listOfNotNull(
+                    last?.pulse?.let { Extra("pulse", "$it", com.pulsepointlabs.sarahmonitor.ui.hrBandColor(it.toDouble())) },
+                    last?.let { Extra("MAP", fmt(it.meanArterial)) },
+                    Extra("readings", "${inSession.size}"),
+                    history.firstOrNull()?.takeIf { history.size >= 2 && last != null }?.let { f -> Extra("vs first", "%+d".format(last!!.systolic - f.systolic)) }
+                ),
+                status = ago?.let { if (it < 1) "just now" else if (it < 120) "$it min ago" else "${it / 60} h ago" }
             )
         }
         OverlayKind.Phase -> {
             val r by MonitorHub.response.collectAsState()
+            val now = System.currentTimeMillis()
+            val color = phaseColor(r.phase)
             Strip(
-                "Arousal", r.phase.label, "${r.arousal}", 3, com.pulsepointlabs.sarahmonitor.response.phaseColor(r.phase),
-                emptyList(), com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-arousal", r.arousal.toDouble(), 12.0) ?: 0.0, null,
-                listOf("builds" to "${r.nearClimaxBuilds}", "climaxes" to "${r.climaxes}")
+                "Phase", "", if (r.climaxLogic) r.phase.label else if (r.phase == ResponsePhase.Warming) "HR up" else "Resting", 9, color,
+                r.timeline.takeLast(120).map { it.arousal.toDouble() }, com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-arousal", r.arousal.toDouble(), 12.0) ?: 0.0,
+                { v -> pct(v.roundToInt()) },
+                listOfNotNull(
+                    Extra("arousal", "${r.arousal}", pct(r.arousal)),
+                    r.hrDelta?.let { Extra("HR", "%+d".format(it), pct(it * 100 / 35)) },
+                    if (r.climaxLogic) Extra("near-climax", "${r.nearClimaxBuilds}", if (r.nearClimaxBuilds > 0) MonitorColors.pnn50 else null) else null,
+                    if (r.climaxLogic) Extra("climax", climaxText(r), if (r.climaxes > 0) com.pulsepointlabs.sarahmonitor.response.ClimaxPink else null) else null
+                ),
+                status = r.phaseSinceMs?.let { mmss(now - it) }
             )
         }
         OverlayKind.NearClimax -> {
             val r by MonitorHub.response.collectAsState()
+            val breaths = r.breathsPerMin?.roundToInt()
             Strip(
-                "Near climax", "0–100", "${r.approach}", 3, percentBandColor(r.approach) ?: MonitorColors.dim,
-                emptyList(), com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-approach", r.approach.toDouble(), 12.0) ?: 0.0, null,
-                listOf("phase" to r.phase.label)
+                "Near climax", "0–100", "${r.approach}", 3, pct(r.approach),
+                r.timeline.takeLast(120).map { it.approach.toDouble() }, com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-approach", r.approach.toDouble(), 12.0) ?: 0.0,
+                { v -> pct(v.roundToInt()) },
+                listOfNotNull(
+                    Extra("plateau", "${r.plateau}", pct(r.plateau)),
+                    r.hrDelta?.let { Extra("HR", "%+d".format(it), pct(it * 100 / 35)) },
+                    // Low HRV against rest is the strained end, so it reddens as it drops.
+                    r.rmssdPctOfRest?.let { Extra("HRV", "$it%", pct(100 - it)) },
+                    breaths?.let { Extra("breath", "$it", pct((it - 12) * 10)) },
+                    Extra("near-climax", "${r.nearClimaxBuilds}", if (r.nearClimaxBuilds > 0) MonitorColors.pnn50 else null),
+                    r.strokesPerMin?.takeIf { r.stroking == true }?.let { Extra("strokes", "${it.roundToInt()}") }
+                ),
+                status = r.phase.label.takeIf { r.climaxLogic }
             )
         }
         OverlayKind.Respiration -> {
             val r by MonitorHub.response.collectAsState()
+            val series = rememberSeries("ov-breath-series", r.breathsPerMin)
             Strip(
                 "Breathing", "/min", r.breathsPerMin?.let { "%.0f".format(it) } ?: "--", 2, MonitorColors.pelvic,
-                emptyList(), com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-breath", r.breathsPerMin, 4.0) ?: 0.0, null,
-                listOf("motion" to (r.motionMg?.let { "%.0f mg".format(it) } ?: "--"))
+                series, com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-breath", r.breathsPerMin, 4.0) ?: 0.0,
+                { v -> pct(((v - 12) * 10).roundToInt()) },
+                listOfNotNull(
+                    Extra("motion", r.motionMg?.let { "%.0f mg".format(it) } ?: "--", r.motionMg?.let { pct(((it - 15) / 1.65).roundToInt()) }),
+                    Extra("breath", if (r.breathHold) "held" else "free", if (r.breathHold) MonitorColors.load else null),
+                    r.strokesPerMin?.let { Extra("strokes", if (r.stroking == true) "${it.roundToInt()}/m" else "pause") }
+                )
             )
         }
         OverlayKind.Emg -> {
@@ -224,7 +314,7 @@ private fun strip(kind: OverlayKind): Strip? {
             Strip(
                 "EMG", "% hold", pct?.let { "%.0f".format(it) } ?: "--", 3, com.pulsepointlabs.sarahmonitor.emg.EmgColor,
                 emptyList(), com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-emg", pct, 20.0) ?: 0.0, null,
-                e.channels.take(2).map { it.name to (it.pct?.let { p -> "%.0f%%".format(p) } ?: "--") }
+                e.channels.take(2).map { it.name to (it.pct?.let { p -> "%.0f%%".format(p) } ?: "--") }.plain()
             )
         }
         OverlayKind.Ecg -> {
@@ -236,4 +326,10 @@ private fun strip(kind: OverlayKind): Strip? {
         }
         OverlayKind.MarkEvent -> null
     }
+}
+
+/** One climax per session: "none", "just now" or how long ago (and how many, in the rare case of more). */
+internal fun climaxText(r: com.pulsepointlabs.sarahmonitor.response.ResponseState): String = when {
+    r.climaxes == 0 -> "none"
+    else -> (r.sinceClimaxS?.let { if (it < 60) "just now" else "${it / 60}m ago" } ?: "yes") + if (r.climaxes > 1) " ×${r.climaxes}" else ""
 }

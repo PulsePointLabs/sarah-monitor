@@ -98,16 +98,15 @@ fun Dashboard(
     val inUse by com.pulsepointlabs.sarahmonitor.core.MonitorHub.sensorsInUse.collectAsState()
     val hidden = CardType.entries.filter { t -> t.sensor != null && t.sensor !in inUse }.toSet()
     // settle: a sensor card coming back where neighbors had stretched over its space pushes them down (no overlaps).
-    val shown = GridLayoutEngine.settle(if (hidden.isEmpty()) slots else slots.map { if (it.type in hidden) it.copy(visible = false) else it })
-    val keep: (List<CardSlot>) -> Unit = { new -> onChange(if (hidden.isEmpty()) new else new.map { n -> if (n.type in hidden) slots.firstOrNull { it.type == n.type } ?: n else n }) }
-    // Arranging with a sensor card hidden: what you see is what you arrange. The stretched layout (no hole where the
-    // hidden card sits) becomes the real one, so arrange mode never shows an empty patch.
-    LaunchedEffect(arranging, compact) {
-        if (arranging && !compact && hidden.isNotEmpty()) {
-            val filled = GridLayoutEngine.fillGaps(shown)
-            if (filled != shown) keep(filled)
-        }
-    }
+    // A hidden card's neighbors stay where they are (floating them up into its space made a tall, narrow card of
+    // whatever ended up under a hole); the ones beside the space widen into it instead (fillGaps below).
+    val shown = if (hidden.isEmpty()) GridLayoutEngine.settle(slots) else GridLayoutEngine.settle(slots.map { if (it.type in hidden) it.copy(visible = false) else it }, floatUp = false)
+    // He arranged the board without those sensors: their cards wait at the bottom (and come back there), so the
+    // space he just arranged is his and nothing grows back into it.
+    val keep: (List<CardSlot>) -> Unit = { new -> onChange(if (hidden.isEmpty()) new else GridLayoutEngine.parkHidden(new, slots, hidden)) }
+    // Any empty patch (a hidden sensor's space, or an old gap) is covered by the cards beside it, sideways first. Gaps
+    // from his own edits are closed when he makes them (closeGaps), so the card he resized never grows back.
+    val filled = GridLayoutEngine.fillGaps(shown, anywhere = true)
     BoxWithConstraints(modifier) {
         if (compact) {
             FitDashboard(shown, maxWidth.value, maxHeight.value, keep)
@@ -115,8 +114,7 @@ fun Dashboard(
             Column(Modifier.fillMaxSize()) {
                 if (arranging) ArrangeBanner { onArrangingChange(false) }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    // Neighbors stretch over a hidden sensor card's hole (while arranging, that stretch is saved above).
-                    GridDashboard(if (hidden.isEmpty()) shown else GridLayoutEngine.fillGaps(shown), arranging, onArrangingChange, keep, maxWidth, maxHeight)
+                    GridDashboard(filled, arranging, onArrangingChange, keep, maxWidth, maxHeight)
                 }
             }
         }
@@ -539,7 +537,8 @@ private fun GridDashboard(
 
     fun commit() {
         val d = drag ?: return
-        onChange(dropped(currentSlots, d))
+        // Neighbors close any gap the change left (he hates empty patches); the card he moved stays as he left it.
+        onChange(GridLayoutEngine.closeGaps(dropped(currentSlots, d), d.type))
         drag = null
     }
 

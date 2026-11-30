@@ -478,6 +478,24 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
 - Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
 
+## 0.41.0 (DeX boards that resize properly; overlays as one family; Phase card)
+
+- DeX boards (`ui/Dashboard.kt`, `GridLayoutEngine`): hidden sensor cards no longer float the cards below them up
+  (`settle(floatUp = false)`), which had made a tall, narrow HR card under the hidden pelvic/EMG column. Gaps are
+  filled sideways first (`fillGaps(anywhere = true)`). 0.40.1's "save the stretched layout on entering arrange" is
+  gone. After a move or resize, `closeGaps` lets the neighbors take the gap and saves it (the card he sized keeps its
+  size); hidden sensor cards are parked at the bottom when he edits without them (`parkHidden`), so nothing regrows
+  into his space and they come back at the bottom.
+- Overlays: BP, Phase, Near-climax and Breathing use the strip at every size (`TinyOverlaySize.ALWAYS`); the strip
+  scales with the window (`k`), shows more readings (two columns when wide), each colored by its own band, and a
+  status beside the label. BP has a trend (this session's systolic, else the last day's). Phase: phase word, time in
+  phase, arousal / HR / near-climax / climax ("none", "12m ago"). Near-climax: plateau, HR, HRV % of rest, breath,
+  near-climax count, strokes.
+- Phase card: a line under the phase (HR vs rest and which way), a 10-minute phase color ribbon, chips
+  "Near-climax" and "Climax" (when, not a count). Capture: hidden on overlays (display-only), says "Lie still… 32 s
+  left", says why when it can't ("Not enough heart data"), shows the captured rest with a check.
+- Near-climax card: Plateau / HR / HRV / Breath chips under the gauge, colored by how high they run.
+
 ## 0.40.5 (stress voice went silent when fidgety)
 
 - `StressAnnouncer`: a single motion spike (>= 180 mg, raw) used to reset the reference and lock out for a minute, and

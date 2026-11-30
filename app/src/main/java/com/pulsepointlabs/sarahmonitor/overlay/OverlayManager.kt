@@ -424,7 +424,7 @@ class OverlayManager(private val base: Context) {
                         when {
                             kind.card == null -> PlusButton()
                             // Small: one clear number, arrows and a little trend, like a vital-signs strip.
-                            maxWidth < TinyOverlaySize.MAX_WIDTH.dp || maxHeight < TinyOverlaySize.MAX_HEIGHT.dp -> TinyOverlay(kind, Modifier.fillMaxSize())
+                            kind in TinyOverlaySize.ALWAYS || maxWidth < TinyOverlaySize.MAX_WIDTH.dp || maxHeight < TinyOverlaySize.MAX_HEIGHT.dp -> TinyOverlay(kind, Modifier.fillMaxSize())
                             else -> MonitorCard(kind.card, Modifier.fillMaxSize())
                         }
                         if (kind.card != null) ResizeGrip(Modifier.align(Alignment.BottomEnd))

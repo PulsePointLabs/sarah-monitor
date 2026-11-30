@@ -622,7 +622,7 @@ object MonitorHub {
             if (fresh) {
                 noteStartState()
                 arousal.setRest(null, com.pulsepointlabs.sarahmonitor.response.ResponseSettings.restHistory())
-                _restCaptured.value = false
+                _restCaptured.value = false; restCapturedBpm.value = null
                 wrapUp.value = null
             }
             s
@@ -888,8 +888,14 @@ object MonitorHub {
     val restCaptured: StateFlow<Boolean> = _restCaptured
 
     /** Captures 45 s of resting HR (lying still before starting); arousal is then measured from it. */
+    /** The resting HR he captured this session (shown on the Phase card), and a short note when it couldn't. */
+    val restCapturedBpm = MutableStateFlow<Int?>(null)
+    val restCaptureNote = MutableStateFlow<String?>(null)
+
     fun captureRest() {
-        if (_restCapture.value != null || recorder.active.value == null) return
+        if (_restCapture.value != null) return
+        if (recorder.active.value == null) { restCaptureNote.value = "Start recording first"; return }
+        restCaptureNote.value = null
         scope.launch {
             val got = ArrayList<Int>()
             val until = System.currentTimeMillis() + REST_CAPTURE_MS
@@ -905,7 +911,12 @@ object MonitorHub {
                 ResponseSettings.addRest(rest)
                 recorder.active.value?.id?.let { ResponseSettings.setSessionRest(it, rest) }
                 _restCaptured.value = true
+                restCapturedBpm.value = Math.round(rest).toInt()
                 _response.value = arousal.current()
+            } else {
+                restCaptureNote.value = "Not enough heart data (is the strap on?). Try again."
+                delay(10_000L)
+                restCaptureNote.value = null
             }
         }
     }

@@ -163,7 +163,7 @@ object GridLayoutEngine {
      * Removes overlaps between visible cards (earlier in reading order wins; later ones move down), then floats
      * everything up. A layout without overlaps comes back as [compact] would leave it. Pure; unit-tested.
      */
-    fun settle(slots: List<CardSlot>): List<CardSlot> {
+    fun settle(slots: List<CardSlot>, floatUp: Boolean = true): List<CardSlot> {
         val placed = slots.filter { !it.visible }.toMutableList()
         slots.filter { it.visible }.sortedWith(compareBy({ it.y }, { it.x })).forEach { card ->
             var candidate = card
@@ -172,7 +172,7 @@ object GridLayoutEngine {
             }
             placed += candidate
         }
-        return compact(placed)
+        return if (floatUp) compact(placed) else CardType.entries.mapNotNull { t -> placed.firstOrNull { it.type == t } }
     }
 
     /** Floats every visible card up as far as it can go without overlapping. [keep] stays put. */
@@ -194,20 +194,56 @@ object GridLayoutEngine {
     }
 
     /**
-     * For showing only (never saved): stretches cards down into holes left by hidden cards (a sensor not in use), so
-     * the board has no empty patch. Each card grows until it meets another card or the bottom of the board.
+     * After he moves or resizes [moved]: the cards around it take up any gap it left (sideways first), so the board
+     * never has an empty patch, and [moved] keeps exactly the size and place he gave it. Saved that way, so nothing
+     * grows back later. Pure; unit-tested.
      */
-    fun fillGaps(slots: List<CardSlot>): List<CardSlot> {
+    fun closeGaps(slots: List<CardSlot>, moved: CardType): List<CardSlot> = fillGaps(slots, anywhere = true, fixed = moved)
+
+    /**
+     * Saving a board he arranged while [hidden] sensor cards weren't showing: the visible cards as he left them, and
+     * each hidden card (that he hasn't switched off) parked below everything, stacked. When its sensor connects it
+     * appears there instead of pushing into the space he arranged. Pure; unit-tested.
+     */
+    fun parkHidden(edited: List<CardSlot>, saved: List<CardSlot>, hidden: Set<CardType>): List<CardSlot> {
+        var y = edited.filter { it.visible && it.type !in hidden }.maxOfOrNull { it.bottom } ?: 0
+        return edited.map { n ->
+            if (n.type !in hidden) n else {
+                val old = saved.firstOrNull { it.type == n.type } ?: n
+                if (!old.visible) old else old.copy(x = 0, y = y).also { y += old.h }
+            }
+        }
+    }
+
+    /**
+     * Stretches cards over the holes hidden cards leave (a sensor not in use), so the board has no empty patch.
+     * Only into [fillable] space: the cells that some card covers when every card shows ([withAll], the layout with
+     * the sensor cards in). A gap he made himself (shrinking a card) is left alone, so a card he shrinks stays small.
+     * Sideways first (a wider card reads better than a tall narrow one), then down, then up. Pure; unit-tested.
+     */
+    fun fillGaps(slots: List<CardSlot>, withAll: List<CardSlot>? = null, anywhere: Boolean = false, fixed: CardType? = null): List<CardSlot> {
         val bottom = slots.filter { it.visible }.maxOfOrNull { it.bottom } ?: return slots
+        val covered = Array(maxOf(bottom, withAll?.filter { it.visible }?.maxOfOrNull { it.bottom } ?: 0)) { BooleanArray(COLUMNS) }
+        (withAll ?: slots.map { it.copy(visible = true) }).filter { it.visible }.forEach { s ->
+            for (y in s.y until minOf(s.bottom, covered.size)) for (x in s.x until minOf(s.right, COLUMNS)) covered[y][x] = true
+        }
         val out = slots.toMutableList()
+        fun fillable(orig: CardSlot, c: CardSlot): Boolean {
+            if (anywhere) return true
+            for (y in c.y until c.bottom) for (x in c.x until c.right) {
+                val own = x in orig.x until orig.right && y in orig.y until orig.bottom
+                if (!own && (y >= covered.size || !covered[y][x])) return false
+            }
+            return true
+        }
+        val start = slots.toList()
         fun free(i: Int, c: CardSlot) = c.x >= 0 && c.right <= COLUMNS && c.y >= 0 && c.bottom <= bottom &&
-            out.indices.none { j -> j != i && out[j].visible && out[j].overlaps(c) }
-        // Down first (the card above a hole), then up, then sideways; each card as far as it goes.
+            out.indices.none { j -> j != i && out[j].visible && out[j].overlaps(c) } && fillable(start[i], c)
         val grows = listOf<(CardSlot) -> CardSlot>(
-            { it.copy(h = it.h + 1) }, { it.copy(y = it.y - 1, h = it.h + 1) }, { it.copy(w = it.w + 1) }, { it.copy(x = it.x - 1, w = it.w + 1) }
+            { it.copy(w = it.w + 1) }, { it.copy(x = it.x - 1, w = it.w + 1) }, { it.copy(h = it.h + 1) }, { it.copy(y = it.y - 1, h = it.h + 1) }
         )
         grows.forEach { grow ->
-            out.indices.filter { out[it].visible }.sortedByDescending { out[it].y }.forEach { i ->
+            out.indices.filter { out[it].visible && out[it].type != fixed }.sortedByDescending { out[it].y }.forEach { i ->
                 var c = out[i]
                 while (free(i, grow(c))) c = grow(c)
                 out[i] = c
