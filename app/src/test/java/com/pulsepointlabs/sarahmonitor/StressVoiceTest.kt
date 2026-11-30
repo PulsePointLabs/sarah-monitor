@@ -85,4 +85,14 @@ class StressVoiceTest {
         assertEquals("Stress is easing, down to 20. Nicely settled. Keep doing what you're doing.", StressVoice.localLine(settled, r(20), true, true))
         assertNull(StressVoice.localLine(rising, fastBreathing, announce = false, relax = false))
     }
+
+    @Test fun builtInLinesDontRepeat() {
+        // 0.40.4: without Claude she still varies: never the cue she just said.
+        val rising = StressEvent(StressShift.Rising, 30, 54, StressLevel.Elevated)
+        val restless = StressReading(score = 54, breathsPerMin = 13.0, components = listOf(StressComponent("restless", "Restless", 70, "")))
+        val said = mutableListOf<String>()
+        repeat(3) { said += StressVoice.localLine(rising, restless, announce = false, relax = true, recent = said)!! }
+        assertEquals(3, said.distinct().size)
+        assertTrue(said.any { it.contains("fidget") })
+    }
 }

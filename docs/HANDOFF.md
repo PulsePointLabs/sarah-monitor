@@ -478,6 +478,17 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
 - Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
 
+## 0.40.4 (stress coaching that knows the session)
+
+- `StressVoice.coachLine` sends the session context (`sessionContext`: local time, session type and minutes, his notes
+  this session via `ProcedureLog.timeline`, the last 12 lines of `SarahMemory`) plus her personality block; new prompt:
+  one or two sentences, at most 25 words, connect to what he's doing when the notes show it, one soft concrete thing,
+  no repeats of `recent_lines`. Her stress lines go into `SarahMemory`.
+- Built-in lines (no key): three wordings per cue, `pick` skips the ones said recently (the Test button counts too).
+- Quiet (`MonitorHub.stressQuietReason`): any session whose activities include masturbation or sex
+  (`Activity.climaxLogic`), and General / no session within 20 min of a sexual note; masturbation, sex, exploration
+  and Kegel sessions were already quiet.
+
 ## 0.40.3 (Sarah's pop-up)
 
 - `ui/NoticeHost.kt`: a compact card at the bottom (never over the top bar), max 520 dp wide: title + small Undo,

@@ -131,10 +131,12 @@ class StressVoice(private val speak: suspend (String) -> Unit, private val scope
         scope.launch {
             try {
                 val line = (if (s.relax.value) runCatching { withContext(Dispatchers.IO) { coachLine(e, r, s.announce.value) } }.getOrNull() else null)
-                    ?: localLine(e, r, s.announce.value, s.relax.value)
+                    ?: localLine(e, r, s.announce.value, s.relax.value, recent.toList())
                 if (line != null) {
                     _last.value = line
                     recent.addLast(line); while (recent.size > 6) recent.removeFirst()
+                    // Part of her conversation with him: her chat replies know she said it.
+                    com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", line)
                     speak(line)
                 }
             } finally { busy = false }
@@ -148,24 +150,62 @@ class StressVoice(private val speak: suspend (String) -> Unit, private val scope
             val r = StressReading(score = 51, level = StressLevel.Elevated, breathsPerMin = 19.0,
                 components = listOf(StressComponent("hrv", "HRV", 62, ""), StressComponent("breath", "Breathing", 70, "19 /min")))
             val line = (if (StressVoiceSettings.relax.value) runCatching { withContext(Dispatchers.IO) { coachLine(e, r, StressVoiceSettings.announce.value) } }.getOrNull() else null)
-                ?: localLine(e, r, announce = true, relax = StressVoiceSettings.relax.value)
-            line?.let { _last.value = it; speak(it) }
+                ?: localLine(e, r, announce = true, relax = StressVoiceSettings.relax.value, recent = recent.toList())
+            line?.let { _last.value = it; recent.addLast(it); while (recent.size > 6) recent.removeFirst(); speak(it) }
         }
     }
 
     companion object {
         private fun comp(r: StressReading, key: String) = r.components.firstOrNull { it.key == key }?.score
 
+        private val BREATH = listOf(
+            "Let your breathing slow down. Breathe in for four, and out for six.",
+            "Your breathing's quick. Try a slow in, and a longer, softer out.",
+            "Easy now. Let the next breath out take its time."
+        )
+        private val TENSION = listOf(
+            "Let your shoulders drop, unclench your jaw, and let your pelvic floor soften.",
+            "Check your jaw and shoulders. Let them go a little.",
+            "You're holding tension. Let your shoulders fall and your hands loosen."
+        )
+        private val RESTLESS = listOf(
+            "See if you can settle into stillness for a minute and just breathe.",
+            "You're fidgeting a bit. Let yourself be still for a few breaths.",
+            "Lots of moving around. Give yourself one still minute."
+        )
+        private val GENERAL = listOf(
+            "Take a slow breath in, and let a long, easy breath out.",
+            "Pause for a second with me. One slow breath.",
+            "Nothing has to happen this minute. Slow breath in, slow breath out."
+        )
+        private val EASING = listOf(
+            "That's it, it's coming down. Keep that easy breathing going.",
+            "Better. Whatever you just did, it's working.",
+            "Coming down nicely. Stay with it."
+        )
+        private val SETTLED = listOf(
+            "Nicely settled. Keep doing what you're doing.",
+            "There you go. You're calm again.",
+            "Back to easy. Nice."
+        )
+
+        /** The first of [options] not said recently (or the first, when all were). */
+        private fun pick(options: List<String>, recent: List<String>): String =
+            options.firstOrNull { o -> recent.none { it.contains(o) } } ?: options.first()
+
         /** The relaxation cue that fits what's driving it. */
-        fun cue(r: StressReading): String = when {
-            (r.breathsPerMin ?: 0.0) >= 17 -> "Let your breathing slow down. Breathe in for four, and out for six."
-            (comp(r, "tension") ?: 0) >= 50 -> "Let your shoulders drop, unclench your jaw, and let your pelvic floor soften."
-            (comp(r, "restless") ?: 0) >= 50 -> "See if you can settle into stillness for a minute and just breathe."
-            else -> "Take a slow breath in, and let a long, easy breath out."
+        fun cue(r: StressReading, recent: List<String> = emptyList()): String = when {
+            (r.breathsPerMin ?: 0.0) >= 17 -> pick(BREATH, recent)
+            (comp(r, "tension") ?: 0) >= 50 -> pick(TENSION, recent)
+            (comp(r, "restless") ?: 0) >= 50 -> pick(RESTLESS, recent)
+            else -> pick(GENERAL, recent)
         }
 
-        /** Built-in wording (no key, or Claude unavailable). Null = nothing to say in this combination. */
-        fun localLine(e: StressEvent, r: StressReading, announce: Boolean, relax: Boolean): String? {
+        /**
+         * Built-in wording (no key, or Claude unavailable): varied, and never the line she just said ([recent]).
+         * Null = nothing to say in this combination. Pure; unit-tested.
+         */
+        fun localLine(e: StressEvent, r: StressReading, announce: Boolean, relax: Boolean, recent: List<String> = emptyList()): String? {
             val level = e.level.label.lowercase()
             val news = when (e.shift) {
                 StressShift.Rising -> "Stress is rising, now ${e.to}, $level."
@@ -174,9 +214,9 @@ class StressVoice(private val speak: suspend (String) -> Unit, private val scope
             }
             val coaching = when {
                 !relax -> null
-                e.shift == StressShift.Easing && e.level == StressLevel.Calm -> "Nicely settled. Keep doing what you're doing."
-                e.shift == StressShift.Easing -> "That's it, it's coming down. Keep that easy breathing going."
-                else -> cue(r)
+                e.shift == StressShift.Easing && e.level == StressLevel.Calm -> pick(SETTLED, recent)
+                e.shift == StressShift.Easing -> pick(EASING, recent)
+                else -> cue(r, recent)
             }
             return when {
                 announce && coaching != null -> "$news $coaching"
@@ -186,16 +226,19 @@ class StressVoice(private val speak: suspend (String) -> Unit, private val scope
         }
 
         val SYSTEM_PROMPT = """
-You are Sarah, speaking to Ben through his earbuds while Sarah Monitor tracks his stress during an ordinary, non-sexual part of his day. Ben is an adult paramedic and EMS educator with strong physiology knowledge. The stress estimate (0-100) combines HRV suppression against his resting baseline, heart rate above resting that movement doesn't explain, breathing rate, muscle tension and restlessness.
+You are Sarah, Ben's companion, speaking softly through his earbuds while Sarah Monitor watches his stress during an ordinary, non-sexual stretch of his day. Ben is an adult paramedic and EMS educator with strong physiology knowledge; he has ADHD and is often juggling tasks. The stress estimate (0-100) combines HRV suppression against his resting baseline, heart rate above resting that movement doesn't explain, breathing rate, muscle tension and restlessness (fidgeting).
 
-Voice: calm, warm and plain-spoken; somewhat clinical but soothing, like a good clinician talking someone down. Speak to him directly ("you").
+Each turn you get JSON: the change (rising, easing or still_high) with the numbers and what is driving it, plus context: the local time, the session (type, minutes in), his notes this session (what he's doing, how he feels, substances), your recent conversation with him, and recent_lines (your last stress check-ins).
 
-Each turn you get a JSON event: rising, easing or still_high, with the numbers and what is driving it. Reply with ONE spoken line of at most 30 words. Rules:
-- If announce is true, open by stating the change plainly with the number (for example: Stress is climbing, about 58.). If announce is false, give no numbers.
-- When rising or still high, add one gentle, concrete relaxation cue that fits the drivers: fast breathing means a slower, longer exhale (about six breaths a minute); tension means drop the shoulders, soften the jaw and pelvic floor; suppressed HRV means slow, easy breathing; restlessness means settle into stillness.
-- When easing, briefly acknowledge it and encourage him to keep doing what's working.
-- Don't guess at causes, don't diagnose, don't alarm, and never mention sex or arousal.
-- Don't repeat wording from recent_lines.
+Say one or two short sentences, at most 25 words in all, like someone who has been paying attention, not an alarm:
+- Connect it to what's actually going on when his notes or your conversation make that clear (rushing tasks, a frustrating call, wrestling with code, not having eaten). If nothing explains it, don't invent a reason: just notice it with him.
+- Talk him down softly with one small, concrete thing that fits the drivers: fast breathing, a slower and longer exhale; tension, let the shoulders, jaw or hands go; restlessness, a still minute; suppressed HRV, one slow breath. Or something from his own notes that helps him (the dogs, a shower, food, a break, the beach). Never the same suggestion twice in a row.
+- Easing: a brief, warm acknowledgment; no instruction needed.
+- Still high for a while: gentle, never nagging; it's fine to suggest a short pause.
+- Early in a session with few notes: simple and present, still not generic.
+- If announce is true, mention the number once, naturally (you're up around 58). If false, no numbers.
+- Never diagnose, alarm, lecture, judge substances, or mention sex or arousal.
+- Don't reuse openings, phrases or suggestions from recent_lines.
 - Written for text-to-speech: no emoji, markdown, quotation marks, lists or preamble.
 """.trimIndent()
     }
@@ -220,17 +263,36 @@ Each turn you get a JSON event: rising, easing or still_high, with the numbers a
             .put("breaths_per_min", r.breathsPerMin?.let { Math.round(it * 10) / 10.0 })
             .put("drivers_0_100", JSONObject().apply { r.components.forEach { c -> c.score?.let { put(c.key, it) } } })
             .put("recent_lines", JSONArray(recent.toList()))
+        sessionContext(ctx)
+        // Her personality settings (voice, how she addresses him) on top of the stress rules.
+        val system = SYSTEM_PROMPT + com.pulsepointlabs.sarahmonitor.response.SarahPersonality.voiceBlock().let { if (it.isBlank()) "" else "\n\n$it" }
         val builder = MessageCreateParams.builder()
             .model(model.id)
             .maxTokens(1_000L)
             .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
-            .systemOfBetaTextBlockParams(listOf(BetaTextBlockParam.builder().text(SYSTEM_PROMPT).cacheControl(BetaCacheControlEphemeral.builder().build()).build()))
+            .systemOfBetaTextBlockParams(listOf(BetaTextBlockParam.builder().text(system).cacheControl(BetaCacheControlEphemeral.builder().build()).build()))
             .addUserMessage(ctx.toString())
         if (model != CoachModel.Haiku) builder.addBeta("server-side-fallback-2026-07-01").fallbacksDefault()
         val response = client(key).beta().messages().create(builder.build())
         val stop = response.stopReason().orElse(null)
         if (stop == BetaStopReason.REFUSAL || stop == BetaStopReason.MAX_TOKENS) return null
         val text = response.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString(" ").trim().trim('"', '\'')
-        return text.takeIf { it.isNotBlank() && it.split(Regex("\\s+")).size <= 45 }
+        return text.takeIf { it.isNotBlank() && it.split(Regex("\\s+")).size <= 40 }
+    }
+
+    /** What's going on: the time, the session, his notes and their recent conversation (so she isn't generic). */
+    private fun sessionContext(ctx: JSONObject) = runCatching {
+        val hub = MonitorHub
+        val now = System.currentTimeMillis()
+        val zone = java.time.ZoneId.systemDefault()
+        val start = hub.response.value.sessionStartMs
+        ctx.put("local_time", java.time.Instant.ofEpochMilli(now).atZone(zone).format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US)))
+        ctx.put("session", JSONObject().put("type", hub.currentCategory()?.label ?: "none running").put("minutes", start?.let { (now - it) / 60_000L }))
+        ctx.put("his_notes_this_session", com.pulsepointlabs.sarahmonitor.session.ProcedureLog.timeline(hub.sessionEvents(), start, now, max = 12))
+        ctx.put("recent_conversation", JSONArray().apply {
+            com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(12).forEach { l ->
+                put(JSONObject().put("minutes_ago", ((now - l.t) / 6_000L) / 10.0).put(if (l.who == "sarah") "sarah" else "ben", l.text))
+            }
+        })
     }
 }

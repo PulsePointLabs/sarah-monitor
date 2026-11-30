@@ -750,18 +750,28 @@ object MonitorHub {
      */
     private fun stressQuietReason(category: com.pulsepointlabs.sarahmonitor.session.SessionCategory?, resp: com.pulsepointlabs.sarahmonitor.response.ResponseState): String? {
         if (!liveOrArmed() && StressVoiceSettings.onlyRecording.value) return "Waiting for a recording"
+        // Masturbation or sex is part of this session (whatever its type): arousal reads as stress, so she stays out of it.
+        if (category != null && com.pulsepointlabs.sarahmonitor.session.Activity.climaxLogic(category, _sessionDetails.value)) return "Quiet in sexual sessions"
         return when (category) {
-            null, com.pulsepointlabs.sarahmonitor.session.SessionCategory.General -> null
+            null, com.pulsepointlabs.sarahmonitor.session.SessionCategory.General ->
+                if (recentSexualNote()) "Paused during sexual activity" else null
             com.pulsepointlabs.sarahmonitor.session.SessionCategory.Hybrid -> {
-                val sexualEvent = recentEvents().any { e ->
-                    System.currentTimeMillis() - e.timestampMs < 20 * 60_000L &&
-                        com.pulsepointlabs.sarahmonitor.session.MarkerTypes.all.any { it.id in e.types && it.group in setOf(com.pulsepointlabs.sarahmonitor.session.MarkerTypes.Group.Sexual, com.pulsepointlabs.sarahmonitor.session.MarkerTypes.Group.Procedure) }
-                }
+                val sexualEvent = recentSexualNote(procedureToo = true)
                 // Phase alone isn't enough (stress raises HR too), so only the climax-specific phases count.
                 val nearClimax = resp.phase in setOf(com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Approaching, com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Climax, com.pulsepointlabs.sarahmonitor.response.ResponsePhase.EasingOff)
                 if (sexualEvent || nearClimax) "Paused during sexual activity" else null
             }
             else -> "Quiet in ${category.label.lowercase()} sessions"
+        }
+    }
+
+    /** A sexual note (arousal, near climax, orgasm…; with [procedureToo], procedure steps too) in the last 20 minutes. */
+    private fun recentSexualNote(procedureToo: Boolean = false): Boolean {
+        val groups = if (procedureToo) setOf(com.pulsepointlabs.sarahmonitor.session.MarkerTypes.Group.Sexual, com.pulsepointlabs.sarahmonitor.session.MarkerTypes.Group.Procedure)
+            else setOf(com.pulsepointlabs.sarahmonitor.session.MarkerTypes.Group.Sexual)
+        return recentEvents().any { e ->
+            System.currentTimeMillis() - e.timestampMs < 20 * 60_000L &&
+                com.pulsepointlabs.sarahmonitor.session.MarkerTypes.all.any { it.id in e.types && it.group in groups }
         }
     }
 
