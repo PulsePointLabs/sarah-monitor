@@ -177,18 +177,19 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
      * While you're talking to Sarah (media held for listening) she waits her turn; a line that has waited more than
      * 20 s is stale and dropped. [urgent] lines (her reply to what you just said) go straight through.
      */
-    suspend fun say(text: String, urgent: Boolean = false) {
+    /** Returns null when it was said, else why not (shown where it matters, e.g. the Stress voice page). */
+    suspend fun say(text: String, urgent: Boolean = false): String? {
         val asked = System.currentTimeMillis()
         if (!urgent) {
             while (MediaHold.held && System.currentTimeMillis() - asked < 20_000L) delay(150)
-            if (MediaHold.held) return
+            if (MediaHold.held) return "you were talking to Sarah or dictating"
         }
         // Never talk over a phone call or a voice chat (Claude / ChatGPT voice, live dictation): she'd take audio
         // focus and cut it off. A line that can't be said within 20 s is dropped.
         while (OtherAudio.now(app) != null && System.currentTimeMillis() - asked < 20_000L) delay(500)
-        if (OtherAudio.busy.value != null) return
+        OtherAudio.busy.value?.let { return it }
         speechLock.withLock {
-            if (!urgent && hushedAt >= asked) return
+            if (!urgent && hushedAt >= asked) return "you started talking to her"
             _speaking.value = true
             try {
                 kotlinx.coroutines.coroutineScope {
@@ -201,6 +202,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
                 _speaking.value = false
             }
         }
+        return null
     }
 
     /** Stop talking now (you said "Sarah"): cuts the current line and drops what was waiting. */

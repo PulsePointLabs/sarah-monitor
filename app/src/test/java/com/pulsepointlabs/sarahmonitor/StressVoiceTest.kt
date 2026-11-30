@@ -61,6 +61,18 @@ class StressVoiceTest {
         assertTrue(a.run(400, 700, 65).isEmpty())
     }
 
+    @Test fun fidgetingWhileStressedStillGetsSpokenTo() {
+        // 0.40.5: a motion spike every 20 s (shifting, gesturing) used to reset everything, so she never spoke.
+        val a = StressAnnouncer()
+        a.run(0, 200, 30, reminders = true)
+        val events = (200 until 900).mapNotNull { s -> a.update(s * 1000L, r(62, moving = s % 20 == 0), 10, gap, true) }
+        assertTrue("events $events", events.any { it.shift == StressShift.Rising })
+        // Real movement (half a minute or more) still counts as exercise, not stress.
+        val b = StressAnnouncer()
+        b.run(0, 200, 30)
+        assertTrue(b.run(200, 260, 70, moving = true).isEmpty())
+    }
+
     @Test fun stillHighRemindersOnlyWhenCoaching() {
         val quiet = StressAnnouncer()
         quiet.run(0, 30, 60)

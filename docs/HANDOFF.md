@@ -478,6 +478,15 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
 - Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
 
+## 0.40.5 (stress voice went silent when fidgety)
+
+- `StressAnnouncer`: a single motion spike (>= 180 mg, raw) used to reset the reference and lock out for a minute, and
+  setting the reference also set `lastSpokeAt`, restarting the still-high timer. Stressed + fidgety = silent forever.
+  Now motion must last `MOVING_FOR_MS` (30 s) to count; a spike only skips that reading; referencing isn't speaking.
+- `StressVoice`: the busy check happens before the announcer (a change isn't used up while she's still talking).
+- `AudioEngine.say` returns why it didn't speak (talking to Sarah / dictating, a call or voice chat, another app on
+  the mic, hushed); the Stress voice page status shows it ("Didn't say the last one: ...") or when she last spoke.
+
 ## 0.40.4 (stress coaching that knows the session)
 
 - `StressVoice.coachLine` sends the session context (`sessionContext`: local time, session type and minutes, his notes

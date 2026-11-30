@@ -65,7 +65,9 @@ data class StressEvent(val shift: StressShift, val from: Int, val to: Int, val l
  *  - the first readings set a silent reference;
  *  - a change of [threshold] points from the last thing said, held for [holdMs], is a Rising/Easing event;
  *  - while Elevated/High with nothing new, a StillHigh reminder at most every 2× the gap (if [reminders]);
- *  - nothing while moving (exercise isn't stress) or for a minute after; then it re-references silently.
+ *  - nothing while moving for real (half a minute or more: exercise isn't stress) or for a minute after; then it
+ *    re-references silently. A moment of motion (shifting in the chair, fidgeting) only skips that reading: it used to
+ *    reset everything, so a stressed, fidgety stretch was never spoken about at all.
  */
 class StressAnnouncer(private val holdMs: Long = 20_000L) {
     private var ref: Int? = null
@@ -74,15 +76,22 @@ class StressAnnouncer(private val holdMs: Long = 20_000L) {
     private var candidateUp: Boolean? = null
     private var highSince: Long? = null
     private var movingUntil = 0L
+    private var movingSince: Long? = null
 
-    fun reset() { ref = null; candidateSince = null; candidateUp = null; highSince = null; movingUntil = 0L }
+    fun reset() { ref = null; candidateSince = null; candidateUp = null; highSince = null; movingUntil = 0L; movingSince = null }
 
     fun update(t: Long, r: StressReading, threshold: Int, gapMs: Long, reminders: Boolean): StressEvent? {
         val score = r.score ?: return null
         val level = r.level ?: StressEstimator.level(score)
-        if (r.moving) { movingUntil = t + 60_000L; ref = null; candidateSince = null; highSince = null; return null }
+        if (r.moving) {
+            val since = movingSince ?: t.also { movingSince = it }
+            if (t - since >= MOVING_FOR_MS) { movingUntil = t + 60_000L; ref = null; candidateSince = null; highSince = null }
+            return null
+        }
+        movingSince = null
         if (t < movingUntil) return null
-        val reference = ref ?: run { ref = score; lastSpokeAt = t; return null }
+        // Setting the reference isn't speaking: it doesn't restart the gap (that kept a stressed stretch silent).
+        val reference = ref ?: run { ref = score; return null }
         highSince = if (level >= StressLevel.Elevated) highSince ?: t else null
         val diff = score - reference
         val up = diff > 0
@@ -102,10 +111,19 @@ class StressAnnouncer(private val holdMs: Long = 20_000L) {
         }
         return null
     }
+
+    companion object {
+        /** Motion has to last this long to count as moving (exercise), not a fidget. */
+        const val MOVING_FOR_MS = 30_000L
+    }
 }
 
 /** Turns stress events into Sarah's spoken lines: plain announcements, plus calm coaching when relax mode is on. */
-class StressVoice(private val speak: suspend (String) -> Unit, private val scope: CoroutineScope) {
+class StressVoice(
+    /** Says it; returns why it wasn't said (a call, someone else on the mic, he was talking to her), or null. */
+    private val speak: suspend (String) -> String?,
+    private val scope: CoroutineScope
+) {
     private val announcer = StressAnnouncer()
     private val _status = MutableStateFlow("Off")
     val status: StateFlow<String> = _status
@@ -124,9 +142,10 @@ class StressVoice(private val speak: suspend (String) -> Unit, private val scope
         if (!s.enabled) { _status.value = "Off"; announcer.reset(); return }
         if (quietReason != null) { _status.value = quietReason; announcer.reset(); return }
         if (r.score == null) { _status.value = "Waiting for heart data"; return }
-        if (!busy) _status.value = if (r.moving) "Paused while you're moving" else "Listening"
-        val e = announcer.update(t, r, s.threshold.value, s.gapMin.value * 60_000L, reminders = s.relax.value) ?: return
+        // Still saying (or writing) the last one: don't use up a change she can't say yet.
         if (busy) return
+        _status.value = if (r.moving) "Paused while you're moving" else "Listening"
+        val e = announcer.update(t, r, s.threshold.value, s.gapMin.value * 60_000L, reminders = s.relax.value) ?: return
         busy = true
         scope.launch {
             try {
@@ -136,8 +155,10 @@ class StressVoice(private val speak: suspend (String) -> Unit, private val scope
                     _last.value = line
                     recent.addLast(line); while (recent.size > 6) recent.removeFirst()
                     // Part of her conversation with him: her chat replies know she said it.
-                    com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", line)
-                    speak(line)
+                    val why = speak(line)
+                    if (why == null) com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", line)
+                    // Shown on the Stress voice page, so a silent check-in is never a mystery.
+                    _status.value = if (why == null) "Listening · last said at ${java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US))}" else "Didn't say the last one: $why"
                 }
             } finally { busy = false }
         }
@@ -151,7 +172,7 @@ class StressVoice(private val speak: suspend (String) -> Unit, private val scope
                 components = listOf(StressComponent("hrv", "HRV", 62, ""), StressComponent("breath", "Breathing", 70, "19 /min")))
             val line = (if (StressVoiceSettings.relax.value) runCatching { withContext(Dispatchers.IO) { coachLine(e, r, StressVoiceSettings.announce.value) } }.getOrNull() else null)
                 ?: localLine(e, r, announce = true, relax = StressVoiceSettings.relax.value, recent = recent.toList())
-            line?.let { _last.value = it; recent.addLast(it); while (recent.size > 6) recent.removeFirst(); speak(it) }
+            line?.let { _last.value = it; recent.addLast(it); while (recent.size > 6) recent.removeFirst(); speak(it)?.let { why -> _status.value = "Didn't say it: $why" } }
         }
     }
 
