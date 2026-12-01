@@ -237,8 +237,10 @@ object GridLayoutEngine {
             return true
         }
         val start = slots.toList()
+        // Never stretch a card into a tall, narrow strip: growing down or up stops at about 1.6 rows per column.
+        fun shapeOk(i: Int, c: CardSlot) = c.h <= start[i].h || c.h <= c.w * 1.6
         fun free(i: Int, c: CardSlot) = c.x >= 0 && c.right <= COLUMNS && c.y >= 0 && c.bottom <= bottom &&
-            out.indices.none { j -> j != i && out[j].visible && out[j].overlaps(c) } && fillable(start[i], c)
+            out.indices.none { j -> j != i && out[j].visible && out[j].overlaps(c) } && fillable(start[i], c) && shapeOk(i, c)
         val grows = listOf<(CardSlot) -> CardSlot>(
             { it.copy(w = it.w + 1) }, { it.copy(x = it.x - 1, w = it.w + 1) }, { it.copy(h = it.h + 1) }, { it.copy(y = it.y - 1, h = it.h + 1) }
         )

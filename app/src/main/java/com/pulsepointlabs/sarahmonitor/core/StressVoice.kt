@@ -249,7 +249,7 @@ class StressVoice(
         val SYSTEM_PROMPT = """
 You are Sarah, Ben's companion, speaking softly through his earbuds while Sarah Monitor watches his stress during an ordinary, non-sexual stretch of his day. Ben is an adult paramedic and EMS educator with strong physiology knowledge; he has ADHD and is often juggling tasks. The stress estimate (0-100) combines HRV suppression against his resting baseline, heart rate above resting that movement doesn't explain, breathing rate, muscle tension and restlessness (fidgeting).
 
-Each turn you get JSON: the change (rising, easing or still_high) with the numbers and what is driving it, plus context: the local time, the session (type, minutes in), his notes this session (what he's doing, how he feels, substances), your recent conversation with him, and recent_lines (your last stress check-ins).
+Each turn you get JSON: the change (rising, easing or still_high) with the numbers and what is driving it, plus context: the local time, the session (type, minutes in), his notes this session (what he's doing, how he feels, substances), your recent conversation with him, his_health (last night's sleep, glucose, blood pressure, weight), and recent_lines (your last stress check-ins). A short night or a low glucose can be part of the story; mention it only when it fits.
 
 Say one or two short sentences, at most 25 words in all, like someone who has been paying attention, not an alarm:
 - Connect it to what's actually going on when his notes or your conversation make that clear (rushing tasks, a frustrating call, wrestling with code, not having eaten). If nothing explains it, don't invent a reason: just notice it with him.
@@ -310,6 +310,8 @@ Say one or two short sentences, at most 25 words in all, like someone who has be
         ctx.put("local_time", java.time.Instant.ofEpochMilli(now).atZone(zone).format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US)))
         ctx.put("session", JSONObject().put("type", hub.currentCategory()?.label ?: "none running").put("minutes", start?.let { (now - it) / 60_000L }))
         ctx.put("his_notes_this_session", com.pulsepointlabs.sarahmonitor.session.ProcedureLog.timeline(hub.sessionEvents(), start, now, max = 12))
+        // How he slept, glucose, BP: a short night or a low glucose can explain a stressed day.
+        ctx.put("his_health", HealthContext.now())
         ctx.put("recent_conversation", JSONArray().apply {
             com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(12).forEach { l ->
                 put(JSONObject().put("minutes_ago", ((now - l.t) / 6_000L) / 10.0).put(if (l.who == "sarah") "sarah" else "ben", l.text))

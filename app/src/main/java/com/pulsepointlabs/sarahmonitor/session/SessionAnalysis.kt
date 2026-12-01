@@ -318,9 +318,23 @@ object SessionAnalysis {
         if (data.bp.isNotEmpty()) {
             lines += "Blood pressure: " + data.bp.joinToString(" → ") { "${it.systolic}/${it.diastolic}" + (it.positionLabel?.let { p -> " ($p)" } ?: "") + bpTiming(it.timestampMs, data)?.let { t -> " ($t)" }.orEmpty() } + "."
         }
-        if (data.glucose.isNotEmpty()) {
-            lines += "Glucose: " + data.glucose.joinToString(" → ") { "${"%.0f".format(it.mgDl)}" } + " mg/dL."
-        }
+        glucoseStats(data.glucose, s.startTimeMs, data.endMs)?.let { g -> lines += g.sentence() }
         return lines
+    }
+
+    /** Glucose around a session: readings from the two hours before it through its end, summed up for the report. */
+    data class GlucoseStats(val count: Int, val avg: Double, val low: Double, val high: Double, val first: Double, val last: Double, val before: Int, val outOfRange: Int) {
+        val change get() = last - first
+        fun sentence(): String = if (count == 1) "Glucose: ${"%.0f".format(last)} mg/dL" + (if (before == 1) " (taken before the session)." else ".")
+            else "Glucose went ${"%.0f".format(first)} → ${"%.0f".format(last)} mg/dL (${"%+.0f".format(change)}) across $count readings; low ${"%.0f".format(low)}, high ${"%.0f".format(high)}, average ${"%.0f".format(avg)}" +
+                (if (before > 0) "; $before taken before the session" else "") +
+                (if (outOfRange > 0) "; $outOfRange outside 70–180" else "") + "."
+    }
+
+    fun glucoseStats(readings: List<com.pulsepointlabs.sarahmonitor.core.GlucoseEntry>, startMs: Long, endMs: Long): GlucoseStats? {
+        val r = readings.filter { it.timestampMs in (startMs - 2 * 3_600_000L)..endMs }.sortedBy { it.timestampMs }
+        if (r.isEmpty()) return null
+        val v = r.map { it.mgDl }
+        return GlucoseStats(r.size, v.average(), v.min(), v.max(), v.first(), v.last(), r.count { it.timestampMs < startMs }, v.count { it < 70 || it > 180 })
     }
 }

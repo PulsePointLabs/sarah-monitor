@@ -1,5 +1,7 @@
 package com.pulsepointlabs.sarahmonitor.review
 
+import androidx.compose.material.icons.filled.ZoomOutMap
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,9 +14,11 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -28,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -188,13 +193,31 @@ fun ReviewScreen(
     if (viewport.endMs > fullEnd || viewport.startMs < fullStart) viewport = viewport.clampTo(fullStart, fullEnd)
     var cursor by remember(sessionId) { mutableStateOf<Long?>(null) }
     var selectedMarker by remember(sessionId) { mutableStateOf<String?>(null) }
+    // One switch for every graph's tooltip: closing one closes them all; tapping a graph opens them again.
+    var tipsOn by remember(sessionId) { mutableStateOf(true) }
+    // Where you've zoomed from, so "Back" (or a double tap) steps out one level at a time.
+    val zoomStack = remember(sessionId) { androidx.compose.runtime.mutableStateListOf<Viewport>() }
+    fun setView(v: Viewport) {
+        val nv = v.clampTo(fullStart, fullEnd)
+        if (nv != viewport) { zoomStack.add(viewport); if (zoomStack.size > 20) zoomStack.removeAt(0) }
+        viewport = nv
+        // A picked moment that's now off screen would leave the readings strip showing somewhere he can't see.
+        cursor?.let { if (!nv.shows(it)) cursor = null }
+    }
+    fun zoomOut() {
+        viewport = if (zoomStack.isNotEmpty()) zoomStack.removeAt(zoomStack.lastIndex).clampTo(fullStart, fullEnd) else Viewport(fullStart, fullEnd)
+    }
+    val zoomedIn = viewport.spanMs < (fullEnd - fullStart) - 1_000L
+    // The side panel lists what's on screen while zoomed in (a tap shows everything again).
+    var listAll by remember(sessionId) { mutableStateOf(false) }
+    val inView: Viewport? = if (zoomedIn && !listAll) viewport else null
     var editing by remember { mutableStateOf<MarkerEntity?>(null) }
     var addingAt by remember { mutableStateOf<Long?>(null) }
     var renaming by remember { mutableStateOf(false) }
     var editingDetails by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    val chartMarkers = d.markers.map { ChartMarker(it.timestampMs, markerColor(it.types), it.id == selectedMarker) }
+    val chartMarkers = d.markers.map { ChartMarker(it.timestampMs, markerColor(it.types), it.id == selectedMarker, it.id, it.endTimeMs, it.label) }
     val flags = remember(d) { SessionFlags.detect(d) }
     val category = com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(d.session.category)
     val responseLane = category != null && category.sexual
@@ -251,37 +274,72 @@ fun ReviewScreen(
         com.pulsepointlabs.sarahmonitor.kegel.KegelSetReview(k, pts) { kegelDetail = null }
     }
     fun bands(chart: FlagChart): List<ChartBand> =
-        (if (!showFlags) emptyList() else flags.filter { it.kind.chart == chart }.map { ChartBand(it.startMs, it.endMs, flagColor(it.severity), it == selectedFlag) }) +
-            (if (chart == FlagChart.Hr) episodes.map { ChartBand(it.startMs, it.endMs, EpisodePink, it == selectedEpisode) } else emptyList()) +
+        (if (!showFlags) emptyList() else flags.filter { it.kind.chart == chart }.map { ChartBand(it.startMs, it.endMs, flagColor(it.severity), it == selectedFlag, it, it.kind.title) }) +
+            (if (chart == FlagChart.Hr) episodes.map { ChartBand(it.startMs, it.endMs, EpisodePink, it == selectedEpisode, it, episodeLabel(it, exploration)) } else emptyList()) +
             (if (chart == FlagChart.Pelvic) kegelSets.flatMap { k -> k.squeezes.map { (a, b, _) -> ChartBand(a, b, EpisodePink.copy(alpha = 0.6f)) } } else emptyList())
     // Tooltip lines: the event, flag or episode under a moment.
-    val describe: (Long) -> List<Pair<String, Color>> = { t ->
+    fun markersAt(t: Long) = d.markers.filter {
+        kotlin.math.abs(it.timestampMs - t) <= maxOf(10_000L, viewport.spanMs / 80) || (it.endTimeMs != null && t in it.timestampMs..it.endTimeMs!!)
+    }
+    val describe: (Long) -> List<TipLine> = { t ->
         buildList {
-            d.markers.filter { kotlin.math.abs(it.timestampMs - t) <= maxOf(10_000L, viewport.spanMs / 80) }.forEach { m ->
-                add(("● " + m.label + if (m.note.isNotBlank()) " — " + m.note.take(40) else "") to markerColor(m.types))
+            markersAt(t).take(2).forEach { m ->
+                add(TipLine(m.label + if (m.note.isNotBlank()) ": " + m.note.take(60) else "", markerColor(m.types)))
             }
             episodes.filter { t in it.startMs..it.endMs }.forEach { e ->
-                add("${episodeLabel(e, exploration)} · ${SessionAnalysis.durationWords(e.durationMs)} · ${e.peakApproach}%" to EpisodePink)
+                add(TipLine(episodeLabel(e, exploration), EpisodePink, "${e.peakApproach}% · ${SessionAnalysis.durationWords(e.durationMs)}"))
             }
             if (showFlags) flags.filter { t in (it.startMs - 2_000L)..(it.endMs + 2_000L) && it.kind != com.pulsepointlabs.sarahmonitor.session.FlagKind.HrSignalGap }.take(2).forEach { f ->
-                add("${f.kind.title} · ${SessionAnalysis.durationWords(f.durationMs.coerceAtLeast(1_000L))}" to flagColor(f.severity))
+                add(TipLine(f.kind.title, flagColor(f.severity), SessionAnalysis.durationWords(f.durationMs.coerceAtLeast(1_000L))))
             }
+        }
+    }
+    // "Zoom in" on the tooltip: the event, flag or episode under the moment, unless the view already isolates it.
+    fun isolateView(a: Long, b: Long) = Viewport.isolate(a, b, fullStart, fullEnd)
+    val isolateAt: (Long) -> (() -> Unit)? = { t ->
+        val m = markersAt(t).firstOrNull()
+        val e = episodes.firstOrNull { t in it.startMs..it.endMs }
+        val f = flags.takeIf { showFlags }?.firstOrNull { t in it.startMs..it.endMs && it.kind != com.pulsepointlabs.sarahmonitor.session.FlagKind.HrSignalGap }
+        val range = when {
+            m != null -> m.timestampMs to (m.endTimeMs ?: m.timestampMs)
+            e != null -> e.startMs to e.endMs
+            f != null -> f.startMs to f.endMs
+            else -> null
+        }
+        range?.let { (a, b) ->
+            val target = isolateView(a, b)
+            if (kotlin.math.abs(target.spanMs - viewport.spanMs) < 2_000L && viewport.shows(a, b)) null
+            else ({ selectedMarker = m?.id; if (e != null) selectedEpisode = e; if (f != null && m == null) selectedFlag = f; setView(target) })
         }
     }
     fun focusFlag(flag: SessionFlag) {
         selectedFlag = flag
         selectedMarker = null
-        cursor = flag.startMs
-        val span = maxOf(flag.durationMs * 3, 2 * 60_000L).coerceAtMost(30 * 60_000L)
-        viewport = viewport.centeredOn((flag.startMs + flag.endMs) / 2, span, fullStart, fullEnd)
+        cursor = flag.startMs; tipsOn = true
+        setView(isolateView(flag.startMs, flag.endMs))
     }
     val zoom: (Double, Long) -> Unit = { f, anchor -> viewport = viewport.zoomed(f, anchor, fullStart, fullEnd) }
-    val setCursor: (Long) -> Unit = { cursor = it; selectedMarker = null }
+    val setCursor: (Long) -> Unit = { cursor = it; selectedMarker = null; tipsOn = true }
     fun focus(marker: MarkerEntity) {
         selectedMarker = marker.id
-        cursor = marker.timestampMs
-        viewport = viewport.centeredOn(marker.timestampMs, minOf(viewport.spanMs, 4 * 60_000L), fullStart, fullEnd)
+        cursor = marker.timestampMs; tipsOn = true
+        if (!viewport.shows(marker.timestampMs, marker.endTimeMs ?: marker.timestampMs) || viewport.spanMs > 10 * 60_000L)
+            setView(isolateView(marker.timestampMs, marker.endTimeMs ?: marker.timestampMs))
     }
+    // On the graphs: a tap on an event or an interval picks it (and moves every graph's cursor there).
+    val onMarkerTap: (ChartMarker) -> Unit = { cm ->
+        selectedMarker = cm.id; selectedFlag = null; selectedEpisode = null
+        cursor = cm.timestampMs; tipsOn = true
+    }
+    val onBandTap: (ChartBand, Long) -> Unit = { b, t ->
+        when (val k = b.key) {
+            is SessionFlag -> { selectedFlag = k; selectedEpisode = null }
+            is com.pulsepointlabs.sarahmonitor.response.ResponseEpisode -> { selectedEpisode = k; selectedFlag = null }
+        }
+        selectedMarker = null
+        cursor = t; tipsOn = true
+    }
+    val onSelectRange: (Long, Long) -> Unit = { a, b -> Viewport.selection(a, b, fullStart, fullEnd)?.let { setView(it) } }
     fun deleteMarker(m: MarkerEntity) {
         scope.launch {
             withContext(Dispatchers.IO) { dao.deleteMarker(m.id); dao.setMarkerCount(sessionId, dao.getMarkers(sessionId).size) }
@@ -301,54 +359,60 @@ fun ReviewScreen(
         if (d.hr.isNotEmpty()) {
             val avg = d.session.averageHr ?: d.hr.map { it.bpm }.average()
             add(ChartEntry(170f) { m, fill -> ReviewChart("Heart rate", "bpm", listOf(series.hr), viewport, chartMarkers, cursor, setCursor, zoom, 170.dp, m, minSpan = 20.0,
-                refLines = listOf(avg to "avg ${"%.0f".format(avg)}"), bands = bands(FlagChart.Hr), fillHeight = fill, describe = describe) })
+                refLines = listOf(avg to "avg ${"%.0f".format(avg)}"), bands = bands(FlagChart.Hr), fillHeight = fill, describe = describe, tipsOn = tipsOn, onCloseTips = { tipsOn = false }, onMarkerTap = onMarkerTap, onBandTap = onBandTap, onSelectRange = onSelectRange, onZoomOut = ::zoomOut, isolateAt = isolateAt) })
         }
-        if (series.hasHrv) add(ChartEntry(140f) { m, fill -> ReviewChart("HRV (rolling 2 min)", "ms", listOf(series.rmssd, series.sdnn), viewport, chartMarkers, cursor, setCursor, zoom, 140.dp, m, minSpan = 10.0, decimals = 1, bands = bands(FlagChart.Hrv), fillHeight = fill, describe = describe) })
-        if (series.hasStress) add(ChartEntry(100f) { m, fill -> ReviewChart("Stress", "0–100", listOf(series.stress), viewport, chartMarkers, cursor, setCursor, zoom, 100.dp, m, fixedBounds = 0.0 to 100.0, refLines = listOf(50.0 to "elevated"), fillHeight = fill, describe = describe) })
-        if (series.hasBreaths) add(ChartEntry(90f) { m, fill -> ReviewChart("Breathing", "/min", listOf(series.breaths), viewport, chartMarkers, cursor, setCursor, zoom, 90.dp, m, minSpan = 6.0, fillHeight = fill, describe = describe) })
-        if (series.hasLoad) add(ChartEntry(100f) { m, fill -> ReviewChart("Load", "0–100", listOf(series.load), viewport, chartMarkers, cursor, setCursor, zoom, 100.dp, m, fixedBounds = 0.0 to 100.0, refLines = listOf(58.0 to "elevated"), bands = bands(FlagChart.Load), fillHeight = fill, describe = describe) })
-        if (d.emg.isNotEmpty()) add(ChartEntry(150f) { m, fill -> ReviewChart("EMG", if (series.emgCalibrated) "% of hold" else "raw ENV", listOfNotNull(series.emg1, series.emg2.takeIf { series.hasEmg2 }), viewport, chartMarkers, cursor, setCursor, zoom, 150.dp, m, minSpan = 20.0, fillHeight = fill, describe = describe) })
-        if (d.pelvic.isNotEmpty()) add(ChartEntry(170f) { m, fill -> ReviewChart("Pelvic pressure", "${com.pulsepointlabs.sarahmonitor.core.Pressure.label} above rest", listOf(series.pelvic), viewport, chartMarkers, cursor, setCursor, zoom, 170.dp, m, minSpan = com.pulsepointlabs.sarahmonitor.core.Pressure.value(2.0), decimals = 0, bands = bands(FlagChart.Pelvic), fillHeight = fill, describe = describe) })
+        if (series.hasHrv) add(ChartEntry(140f) { m, fill -> ReviewChart("HRV (rolling 2 min)", "ms", listOf(series.rmssd, series.sdnn), viewport, chartMarkers, cursor, setCursor, zoom, 140.dp, m, minSpan = 10.0, decimals = 1, bands = bands(FlagChart.Hrv), fillHeight = fill, describe = describe, tipsOn = tipsOn, onCloseTips = { tipsOn = false }, onMarkerTap = onMarkerTap, onBandTap = onBandTap, onSelectRange = onSelectRange, onZoomOut = ::zoomOut, isolateAt = isolateAt) })
+        if (series.hasStress) add(ChartEntry(100f) { m, fill -> ReviewChart("Stress", "0–100", listOf(series.stress), viewport, chartMarkers, cursor, setCursor, zoom, 100.dp, m, fixedBounds = 0.0 to 100.0, refLines = listOf(50.0 to "elevated"), fillHeight = fill, describe = describe, tipsOn = tipsOn, onCloseTips = { tipsOn = false }, onMarkerTap = onMarkerTap, onBandTap = onBandTap, onSelectRange = onSelectRange, onZoomOut = ::zoomOut, isolateAt = isolateAt) })
+        if (series.hasBreaths) add(ChartEntry(90f) { m, fill -> ReviewChart("Breathing", "/min", listOf(series.breaths), viewport, chartMarkers, cursor, setCursor, zoom, 90.dp, m, minSpan = 6.0, fillHeight = fill, describe = describe, tipsOn = tipsOn, onCloseTips = { tipsOn = false }, onMarkerTap = onMarkerTap, onBandTap = onBandTap, onSelectRange = onSelectRange, onZoomOut = ::zoomOut, isolateAt = isolateAt) })
+        if (series.hasLoad) add(ChartEntry(100f) { m, fill -> ReviewChart("Load", "0–100", listOf(series.load), viewport, chartMarkers, cursor, setCursor, zoom, 100.dp, m, fixedBounds = 0.0 to 100.0, refLines = listOf(58.0 to "elevated"), bands = bands(FlagChart.Load), fillHeight = fill, describe = describe, tipsOn = tipsOn, onCloseTips = { tipsOn = false }, onMarkerTap = onMarkerTap, onBandTap = onBandTap, onSelectRange = onSelectRange, onZoomOut = ::zoomOut, isolateAt = isolateAt) })
+        if (d.emg.isNotEmpty()) add(ChartEntry(150f) { m, fill -> ReviewChart("EMG", if (series.emgCalibrated) "% of hold" else "raw ENV", listOfNotNull(series.emg1, series.emg2.takeIf { series.hasEmg2 }), viewport, chartMarkers, cursor, setCursor, zoom, 150.dp, m, minSpan = 20.0, fillHeight = fill, describe = describe, tipsOn = tipsOn, onCloseTips = { tipsOn = false }, onMarkerTap = onMarkerTap, onBandTap = onBandTap, onSelectRange = onSelectRange, onZoomOut = ::zoomOut, isolateAt = isolateAt) })
+        if (d.pelvic.isNotEmpty()) add(ChartEntry(170f) { m, fill -> ReviewChart("Pelvic pressure", "${com.pulsepointlabs.sarahmonitor.core.Pressure.label} above rest", listOf(series.pelvic), viewport, chartMarkers, cursor, setCursor, zoom, 170.dp, m, minSpan = com.pulsepointlabs.sarahmonitor.core.Pressure.value(2.0), decimals = 0, bands = bands(FlagChart.Pelvic), fillHeight = fill, unitFor = { com.pulsepointlabs.sarahmonitor.core.Pressure.label }, describe = describe, tipsOn = tipsOn, onCloseTips = { tipsOn = false }, onMarkerTap = onMarkerTap, onBandTap = onBandTap, onSelectRange = onSelectRange, onZoomOut = ::zoomOut, isolateAt = isolateAt) })
         if (d.bp.isNotEmpty()) add(ChartEntry(120f) { m, fill -> ReviewChart("Blood pressure", "mmHg", listOf(series.sys, series.dia), viewport, chartMarkers, cursor, setCursor, zoom, 120.dp, m, minSpan = 40.0,
-            emptyText = "Readings are outside the zoomed range", bands = bands(FlagChart.Bp), fillHeight = fill, describe = describe) })
+            emptyText = "Readings are outside the zoomed range", bands = bands(FlagChart.Bp), fillHeight = fill, describe = describe, tipsOn = tipsOn, onCloseTips = { tipsOn = false }, onMarkerTap = onMarkerTap, onBandTap = onBandTap, onSelectRange = onSelectRange, onZoomOut = ::zoomOut, isolateAt = isolateAt) })
         if (d.glucose.any { it.timestampMs in fullStart..fullEnd }) add(ChartEntry(110f) { m, fill -> ReviewChart("Glucose", "mg/dL", listOf(series.glucose), viewport, chartMarkers, cursor, setCursor, zoom, 110.dp, m, minSpan = 40.0,
-            refLines = listOf(70.0 to "70", 180.0 to "180"), emptyText = "Readings are outside the zoomed range", bands = bands(FlagChart.Glucose), fillHeight = fill, describe = describe) })
+            refLines = listOf(70.0 to "70", 180.0 to "180"), emptyText = "Readings are outside the zoomed range", bands = bands(FlagChart.Glucose), fillHeight = fill, describe = describe, tipsOn = tipsOn, onCloseTips = { tipsOn = false }, onMarkerTap = onMarkerTap, onBandTap = onBandTap, onSelectRange = onSelectRange, onZoomOut = ::zoomOut, isolateAt = isolateAt) })
     }
     val charts: @Composable ColumnScope.() -> Unit = {
-        RangeBar(viewport, fullStart, fullEnd, cursor, series, chartMarkers) { viewport = it }
-        CursorReadout(cursor, d, series)
+        RangeBar(viewport, fullStart, fullEnd, cursor, series, chartMarkers, zoomStack.isNotEmpty(), ::zoomOut) { setView(it) }
+        ReadoutSlot(cursor, d, series, viewport.spanMs < fullEnd - fullStart - 1_000L)
         entries.forEach { it.draw(Modifier, false) }
         if (d.hasEcg && cursor != null) EcgAtCursor(sessionId, cursor!!)
         if (d.hr.isEmpty() && d.pelvic.isEmpty()) Text("No sensor data was recorded in this session.", color = MonitorColors.label, fontSize = 14.sp)
     }
     /** Wide screens: the graphs share the full height (no scrolling) as long as each keeps a readable size. */
     val fittedCharts: @Composable ColumnScope.() -> Unit = {
-        RangeBar(viewport, fullStart, fullEnd, cursor, series, chartMarkers) { viewport = it }
-        CursorReadout(cursor, d, series)
+        RangeBar(viewport, fullStart, fullEnd, cursor, series, chartMarkers, zoomStack.isNotEmpty(), ::zoomOut) { setView(it) }
+        ReadoutSlot(cursor, d, series, viewport.spanMs < fullEnd - fullStart - 1_000L)
         entries.forEach { e -> e.draw(Modifier.weight(e.nominal), true) }
         if (d.hasEcg && cursor != null) EcgAtCursor(sessionId, cursor!!)
     }
-    val flagsCard: @Composable () -> Unit = {
-        InsightFlagsCard(flags, d, selectedFlag, showFlags, onToggle = { showFlags = it }, onFocus = ::focusFlag)
-    }
     fun focusEpisode(e: com.pulsepointlabs.sarahmonitor.response.ResponseEpisode) {
         selectedEpisode = e; selectedFlag = null; selectedMarker = null
-        cursor = e.peakMs
-        viewport = viewport.centeredOn((e.startMs + e.endMs) / 2, maxOf(e.durationMs * 3, 6 * 60_000L).coerceAtMost(40 * 60_000L), fullStart, fullEnd)
+        cursor = e.peakMs; tipsOn = true
+        setView(isolateView(e.startMs, e.endMs))
+    }
+    val flagsCard: @Composable () -> Unit = {
+        AlertsCard(
+            flags, if (responseLane) episodes else emptyList(), d, exploration, selectedFlag, selectedEpisode, showFlags,
+            onToggle = { showFlags = it }, onFocusFlag = ::focusFlag, onFocusEpisode = { focusEpisode(it) }, inView = inView
+        )
     }
     val episodesCard: @Composable () -> Unit = {
-        if (responseLane) EpisodesCard(episodes, d, exploration, ::focusEpisode)
         if (kegelSets.isNotEmpty()) KegelCard(kegelSets, onFocus = { k ->
-            cursor = k.startMs
-            viewport = viewport.centeredOn((k.startMs + k.endMs) / 2, ((k.endMs - k.startMs) * 1.3).toLong().coerceAtLeast(60_000L), fullStart, fullEnd)
+            cursor = k.startMs; tipsOn = true
+            setView(viewport.centeredOn((k.startMs + k.endMs) / 2, ((k.endMs - k.startMs) * 1.3).toLong().coerceAtLeast(60_000L), fullStart, fullEnd))
         }, onDetails = { kegelDetail = it })
     }
+    val viewBanner: @Composable () -> Unit = {
+        if (zoomedIn) InViewBanner(viewport, listAll, onToggle = { listAll = !listAll }, onFull = { setView(Viewport(fullStart, fullEnd)) })
+    }
     val details: @Composable ColumnScope.() -> Unit = {
+        viewBanner()
         SummaryCard(d, flags)
         DetailsCard(com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(d.session.details), category) { editingDetails = true }
         episodesCard()
         flagsCard()
-        EventsCard(d, selectedMarker, sessionId, onFocus = ::focus, onEdit = { editing = it }, onAdd = { addingAt = cursor ?: d.endMs }, onDelete = ::deleteMarker)
+        EventsCard(d, selectedMarker, sessionId, onFocus = ::focus, onEdit = { editing = it }, onAdd = { addingAt = cursor ?: d.endMs }, onDelete = ::deleteMarker, inView = inView)
         NotesCard(d.session.notes) { notes ->
             scope.launch { withContext(Dispatchers.IO) { dao.setNotes(sessionId, notes) }; reload++ }
         }
@@ -397,7 +461,7 @@ fun ReviewScreen(
             onResume = if (!d.session.active && liveSession == null) ({ MonitorHub.resumeSession(sessionId) { s -> if (s != null) { onMessage("Continuing \"${s.title}\""); reload++ } } }) else null,
             onJoin = joinable?.let { j -> { confirmJoin = j } }
         )
-        val telemetry: @Composable () -> Unit = { BoxWithConstraints(Modifier.fillMaxSize()) {
+        val telemetry: @Composable () -> Unit = { androidx.compose.runtime.CompositionLocalProvider(LocalSessionStart provides d.session.startTimeMs) { BoxWithConstraints(Modifier.fillMaxSize()) {
             if (maxWidth >= 900.dp && maxHeight >= 500.dp) {
                 val chartRoom = maxHeight.value - 150f - (if (d.hasEcg && cursor != null) 200f else 0f)
                 val fits = entries.isNotEmpty() && chartRoom / entries.size >= 80f
@@ -411,22 +475,23 @@ fun ReviewScreen(
                     SummaryCard(d, flags)
                     DetailsCard(com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(d.session.details), category) { editingDetails = true }
                     charts()
+                    viewBanner()
                     episodesCard()
                     flagsCard()
-                    EventsCard(d, selectedMarker, sessionId, onFocus = ::focus, onEdit = { editing = it }, onAdd = { addingAt = cursor ?: d.endMs }, onDelete = ::deleteMarker)
+                    EventsCard(d, selectedMarker, sessionId, onFocus = ::focus, onEdit = { editing = it }, onAdd = { addingAt = cursor ?: d.endMs }, onDelete = ::deleteMarker, inView = inView)
                     NotesCard(d.session.notes) { notes ->
                         scope.launch { withContext(Dispatchers.IO) { dao.setNotes(sessionId, notes) }; reload++ }
                     }
                 }
             }
-        } }
+        } } }
         val r = report
         if (!reportLane) telemetry()
         else BoxWithConstraints(Modifier.fillMaxSize()) {
             // Side rail on DeX and in phone landscape (where a top row would eat half the height).
             val wide = maxWidth >= 900.dp || (maxWidth >= 600.dp && maxWidth > maxHeight)
             // Tap the ribbon (or a moment): the synced charts, centred on that moment.
-            val jump: (Long) -> Unit = { t -> cursor = t; viewport = viewport.centeredOn(t, minOf(viewport.spanMs, 4 * 60_000L), fullStart, fullEnd); tab = ReportTab.Telemetry }
+            val jump: (Long) -> Unit = { t -> cursor = t; tipsOn = true; setView(viewport.centeredOn(t, minOf(viewport.spanMs, 4 * 60_000L), fullStart, fullEnd)); tab = ReportTab.Telemetry }
             val body: @Composable () -> Unit = {
                 when {
                     shownTab == ReportTab.Telemetry -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -560,42 +625,43 @@ private fun ReviewHeader(d: SessionData, onBack: () -> Unit, onRename: () -> Uni
                         "${start.format(dayFmt)} · ${clockLabel(d.session.startTimeMs)}–${clockLabel(d.endMs)} · ${SessionAnalysis.durationWords(d.endMs - d.session.startTimeMs)}" +
                             if (d.session.active) " · recording" else "",
                         color = if (d.session.active) MonitorColors.alarm else MonitorColors.label,
-                        fontSize = 12.sp
+                        fontSize = 13.sp
                     )
                 }
                 if (!narrow) Actions(onAskAi, onCsv, onResearch, onDelete, onResume, onJoin)
             }
-            if (narrow) Box(Modifier.padding(start = 8.dp)) { Actions(onAskAi, onCsv, onResearch, onDelete, onResume, onJoin) }
+            if (narrow) Box(Modifier.padding(start = 12.dp, top = 4.dp)) { Actions(onAskAi, onCsv, onResearch, onDelete, onResume, onJoin) }
         }
     }
 }
 
 @Composable
 private fun Actions(onAskAi: () -> Unit, onCsv: () -> Unit, onResearch: () -> Unit, onDelete: () -> Unit, onResume: (() -> Unit)?, onJoin: (() -> Unit)? = null) {
-    // Wraps to a second line rather than squeezing a button until its label runs down the screen letter by letter.
-    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (onResume != null) androidx.compose.material3.Button(
-            onClick = onResume,
-            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MonitorColors.pelvic, contentColor = MonitorColors.background)
-        ) { Text("↻ Continue", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
-        if (onJoin != null) OutlinedButton(onClick = onJoin) { Text("⇤ Join previous", fontSize = 13.sp, maxLines = 1, softWrap = false) }
-        OutlinedButton(onClick = onAskAi) { Text("✦ Ask AI", fontSize = 13.sp, maxLines = 1, softWrap = false) }
-        // One button, two exports: keeps the row the same width on a phone.
+    // Colored by what they do: green carries on, teal asks Sarah, gray exports, red deletes (an icon, so the row stays one line on a phone).
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (onResume != null) com.pulsepointlabs.sarahmonitor.ui.ActionButton("↻ Continue", com.pulsepointlabs.sarahmonitor.ui.Intent.Go, filled = true, onClick = onResume)
+        if (onJoin != null) com.pulsepointlabs.sarahmonitor.ui.ActionButton("⇤ Join previous", com.pulsepointlabs.sarahmonitor.ui.Intent.Caution, onClick = onJoin)
+        com.pulsepointlabs.sarahmonitor.ui.ActionButton("✦ Ask AI", com.pulsepointlabs.sarahmonitor.ui.Intent.Primary, onClick = onAskAi)
+        // One button, two exports.
         Box {
             var open by remember { mutableStateOf(false) }
-            OutlinedButton(onClick = { open = true }) { Text("Export ▾", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+            com.pulsepointlabs.sarahmonitor.ui.ActionButton("Export ▾", com.pulsepointlabs.sarahmonitor.ui.Intent.Quiet, onClick = { open = true })
             androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 androidx.compose.material3.DropdownMenuItem(
-                    text = { Column { Text("CSV", fontSize = 15.sp, fontWeight = FontWeight.Bold); Text("One row per second", fontSize = 12.sp, color = MonitorColors.label) } },
+                    text = { Column { Text("CSV", fontSize = 15.sp, fontWeight = FontWeight.Bold); Text("One row per second", fontSize = 13.sp, color = MonitorColors.label) } },
                     onClick = { open = false; onCsv() }
                 )
                 androidx.compose.material3.DropdownMenuItem(
-                    text = { Column { Text("Research ZIP", fontSize = 15.sp, fontWeight = FontWeight.Bold); Text("Every sample, events, sensor log, README", fontSize = 12.sp, color = MonitorColors.label) } },
+                    text = { Column { Text("Research ZIP", fontSize = 15.sp, fontWeight = FontWeight.Bold); Text("Every sample, events, sensor log, README", fontSize = 13.sp, color = MonitorColors.label) } },
                     onClick = { open = false; onResearch() }
                 )
             }
         }
-        TextButton(onClick = onDelete) { Text("Delete", color = MonitorColors.alarm, fontSize = 13.sp, maxLines = 1, softWrap = false) }
+        Box(
+            Modifier.size(38.dp).background(MonitorColors.alarm.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
+                .border(1.dp, MonitorColors.alarm.copy(alpha = 0.7f), RoundedCornerShape(10.dp)).clickable(onClick = onDelete),
+            contentAlignment = Alignment.Center
+        ) { Icon(Icons.Default.Delete, contentDescription = "Delete session", tint = MonitorColors.alarm, modifier = Modifier.size(20.dp)) }
     }
 }
 
@@ -640,7 +706,15 @@ private fun SummaryCard(d: SessionData, flags: List<SessionFlag>) {
                 add(TileSpec("Longest hold", fmt(pelvic.longestHoldS, 1), "s", MonitorColors.pelvic))
             }
             d.bp.lastOrNull()?.let { add(TileSpec("Last BP", "${it.systolic}/${it.diastolic}", "mmHg", bpColor(it.systolic, it.diastolic))) }
-            d.glucose.lastOrNull()?.let { add(TileSpec("Last glucose", fmt(it.mgDl), "mg/dL", MonitorColors.glucose)) }
+            SessionAnalysis.glucoseStats(d.glucose, s.startTimeMs, d.endMs)?.let { g ->
+                fun gc(v: Double) = if (v < 70 || v > 180) MonitorColors.warn else MonitorColors.glucose
+                if (g.count == 1) add(TileSpec("Glucose", fmt(g.last), "mg/dL", gc(g.last)))
+                else {
+                    add(TileSpec("Glucose avg", fmt(g.avg), "mg/dL", gc(g.avg)))
+                    add(TileSpec("Glucose low–high", "${fmt(g.low)}–${fmt(g.high)}", "", if (g.outOfRange > 0) MonitorColors.warn else MonitorColors.glucose))
+                    add(TileSpec("Glucose change", "%+.0f".format(g.change), "mg/dL", if (kotlin.math.abs(g.change) >= 30) MonitorColors.warn else MonitorColors.glucose))
+                }
+            }
         })
     }
 }
@@ -649,31 +723,79 @@ private enum class Range(val label: String, val ms: Long?) {
     All("All", null), M30("30 min", 30 * 60_000L), M10("10 min", 10 * 60_000L), M2("2 min", 2 * 60_000L), S30("30 s", 30_000L)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RangeBar(viewport: Viewport, fullStart: Long, fullEnd: Long, cursor: Long?, series: ReviewSeriesSet, markers: List<ChartMarker>, onViewport: (Viewport) -> Unit) {
+private fun RangeBar(
+    viewport: Viewport, fullStart: Long, fullEnd: Long, cursor: Long?, series: ReviewSeriesSet, markers: List<ChartMarker>,
+    canBack: Boolean, onBack: () -> Unit, onViewport: (Viewport) -> Unit
+) {
+    val full = fullEnd - fullStart
+    val zoomed = viewport.spanMs < full - 1_000L
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Zoom", color = MonitorColors.label, fontSize = 12.sp)
+        FlowRow(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (canBack) RangeChip("Back", MonitorColors.pelvic, false, androidx.compose.material.icons.Icons.AutoMirrored.Filled.Undo, onBack)
+            if (zoomed) RangeChip("Full session", MonitorColors.pelvic, false, androidx.compose.material.icons.Icons.Default.ZoomOutMap) { onViewport(Viewport(fullStart, fullEnd)) }
             Range.entries.forEach { r ->
-                val full = fullEnd - fullStart
+                if (r.ms == null && zoomed) return@forEach
                 if (r.ms != null && r.ms >= full) return@forEach
-                val selected = if (r.ms == null) viewport.spanMs >= full - 1_000L else kotlin.math.abs(viewport.spanMs - r.ms) < 1_000L
-                Text(
-                    r.label,
-                    color = if (selected) MonitorColors.background else MonitorColors.label,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .background(if (selected) MonitorColors.label else Color.Transparent, RoundedCornerShape(6.dp))
-                        .border(1.dp, MonitorColors.label.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                        .clickable {
-                            onViewport(if (r.ms == null) Viewport(fullStart, fullEnd) else viewport.centeredOn(cursor ?: (viewport.startMs + viewport.spanMs / 2), r.ms, fullStart, fullEnd))
-                        }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                )
+                val selected = if (r.ms == null) !zoomed else kotlin.math.abs(viewport.spanMs - r.ms) < 1_000L
+                RangeChip(r.label, MonitorColors.label, selected) {
+                    onViewport(if (r.ms == null) Viewport(fullStart, fullEnd) else viewport.centeredOn(cursor ?: (viewport.startMs + viewport.spanMs / 2), r.ms, fullStart, fullEnd))
+                }
             }
+            if (zoomed) com.pulsepointlabs.sarahmonitor.ui.Badge(
+                "${clockLabel(viewport.startMs)}–${clockLabel(viewport.endMs)} · ${SessionAnalysis.durationWords(viewport.spanMs)}", MonitorColors.rmssd
+            )
         }
         OverviewStrip(series.hr.takeIf { it.timestamps.isNotEmpty() } ?: series.pelvic, fullStart, fullEnd, viewport, markers, onViewport)
+    }
+}
+
+/**
+ * One fixed slot under the range bar: how to use the graphs until he taps one, then the readings at that moment.
+ * Same height either way, so the graphs never jump down under his finger.
+ */
+@Composable
+private fun ReadoutSlot(cursor: Long?, d: SessionData, series: ReviewSeriesSet, zoomed: Boolean) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 54.dp), contentAlignment = Alignment.CenterStart) {
+        if (cursor != null) CursorReadout(cursor, d, series)
+        else Text(
+            "Tap a graph for readings · tap an event to pick it · ${if (zoomed) "double-tap to step back" else "drag (or long-press and drag) across a stretch to zoom in"}",
+            color = MonitorColors.dim, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun RangeChip(label: String, color: Color, selected: Boolean, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
+    val fg = if (selected) MonitorColors.background else color
+    Row(
+        Modifier
+            .background(if (selected) color else color.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+            .border(1.dp, color.copy(alpha = if (selected) 1f else 0.5f), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        icon?.let { Icon(it, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp)) }
+        Text(label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Top of the side panel while zoomed in: what it's showing, and a way to see everything. */
+@Composable
+private fun InViewBanner(viewport: Viewport, listAll: Boolean, onToggle: () -> Unit, onFull: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(MonitorColors.rmssd.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
+            .border(1.dp, MonitorColors.rmssd.copy(alpha = 0.45f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(if (listAll) "Listing the whole session" else "Listing what's in view", color = MonitorColors.rmssd, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("${clockLabel(viewport.startMs, seconds = true)} – ${clockLabel(viewport.endMs, seconds = true)}", color = MonitorColors.label, fontSize = 13.sp)
+        }
+        com.pulsepointlabs.sarahmonitor.ui.ActionButton(if (listAll) "In view" else "List all", com.pulsepointlabs.sarahmonitor.ui.Intent.Quiet, onClick = onToggle)
+        com.pulsepointlabs.sarahmonitor.ui.ActionButton("Full session", com.pulsepointlabs.sarahmonitor.ui.Intent.Primary, onClick = onFull)
     }
 }
 
@@ -697,6 +819,17 @@ private fun CursorReadout(cursor: Long?, d: SessionData, series: ReviewSeriesSet
             Value("SDNN", series.sdnn.valueAt(cursor, 5_000L)?.let { "%.1f".format(it) }, MonitorColors.sdnn)
             Value("Load", series.load.valueAt(cursor, 5_000L)?.let { "%.0f".format(it) }, MonitorColors.load)
             Value("Pressure", series.pelvic.valueAt(cursor, 1_000L)?.let { SessionAnalysis.num(it) }, MonitorColors.pelvic)
+            d.hr.minByOrNull { kotlin.math.abs(it.timestampMs - cursor) }?.takeIf { kotlin.math.abs(it.timestampMs - cursor) < 5_000L }?.let { h ->
+                Value("Stress", h.stress?.toString(), com.pulsepointlabs.sarahmonitor.ui.StressColor)
+                Value("Breathing", h.breathsPerMin?.let { "%.0f".format(it) }, MonitorColors.pelvic)
+            }
+            // The latest blood pressure and glucose before this moment (within the last hour / two hours).
+            d.bp.lastOrNull { it.timestampMs <= cursor && cursor - it.timestampMs < 3_600_000L }?.let { b ->
+                Value("BP", "${b.systolic}/${b.diastolic}", bpColor(b.systolic, b.diastolic))
+            }
+            d.glucose.lastOrNull { it.timestampMs <= cursor && cursor - it.timestampMs < 7_200_000L }?.let { g ->
+                Value("Glucose", fmt(g.mgDl), MonitorColors.glucose)
+            }
             near?.let { Value("Event", it.label, markerColor(it.types)) }
         }
     }
@@ -727,6 +860,13 @@ private fun eventMetrics(d: SessionData, t: Long, snapshot: String?, sexual: Boo
     at.breathsPerMin?.let { v -> out += EventMetric("Breathing", "${v.toInt()}/min", MonitorColors.pelvic, v - (avg { it.breathsPerMin } ?: v), 2.5, true) }
     d.pelvic.minByOrNull { kotlin.math.abs(it.timestampMs - t) }?.takeIf { kotlin.math.abs(it.timestampMs - t) < 2_000L }?.aboveRestKpa?.let { k ->
         out += EventMetric("Pelvic", com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(k), MonitorColors.pelvic, 0.0, 1.0, true)
+    }
+    // The latest blood pressure (within the hour) and glucose (within two hours) before the event.
+    d.bp.lastOrNull { it.timestampMs <= t && t - it.timestampMs < 3_600_000L }?.let { b ->
+        out += EventMetric("BP", "${b.systolic}/${b.diastolic}", bpColor(b.systolic, b.diastolic), 0.0, 1.0, true)
+    }
+    d.glucose.lastOrNull { it.timestampMs <= t && t - it.timestampMs < 7_200_000L }?.let { g ->
+        out += EventMetric("Glucose", "${g.mgDl.toInt()}", MonitorColors.glucose, 0.0, 1.0, true)
     }
     // Arousal phase only belongs on sexual sessions.
     if (sexual) runCatching { org.json.JSONObject(snapshot ?: "").optJSONObject("response") }.getOrNull()?.let { r ->
@@ -802,29 +942,35 @@ private fun procedureChips(m: MarkerEntity): Pair<List<EventMetric>, String?> {
 @Composable
 private fun EventsCard(
     d: SessionData, selected: String?, sessionId: String,
-    onFocus: (MarkerEntity) -> Unit, onEdit: (MarkerEntity) -> Unit, onAdd: () -> Unit, onDelete: (MarkerEntity) -> Unit
+    onFocus: (MarkerEntity) -> Unit, onEdit: (MarkerEntity) -> Unit, onAdd: () -> Unit, onDelete: (MarkerEntity) -> Unit,
+    inView: Viewport? = null
 ) {
     var filter by remember { mutableStateOf(0) }
-    val voice = d.markers.filter(::isVoice)
-    val manual = d.markers.filterNot(::isVoice)
-    val shown = when (filter) { 1 -> manual; 2 -> voice; else -> d.markers }
+    val inRange = d.markers.filter { inView == null || inView.shows(it.timestampMs, it.endTimeMs ?: it.timestampMs) }
+    val voice = inRange.filter(::isVoice)
+    val manual = inRange.filterNot(::isVoice)
+    val shown = when (filter) { 1 -> manual; 2 -> voice; else -> inRange }
     var open by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<MarkerEntity?>(null) }
     val sexual = com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(d.session.category)
         .let { it != null && it.sexual && it != com.pulsepointlabs.sarahmonitor.session.SessionCategory.Exploration }
-    Section("Events", trailing = { TextButton(onClick = onAdd) { Text("+ Add at cursor", fontSize = 13.sp) } }) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("All" to d.markers.size, "Marked" to manual.size, "Sarah heard" to voice.size).forEachIndexed { i, (label, n) ->
-                val on = filter == i
-                Text(
-                    "$label · $n", color = if (on) MonitorColors.background else MonitorColors.text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.weight(1f).background(if (on) MonitorColors.text else Color.Transparent, RoundedCornerShape(8.dp))
-                        .border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(8.dp)).clickable { filter = i }.padding(vertical = 6.dp)
-                )
-            }
-        }
-        if (shown.isEmpty()) Text(if (filter == 2) "Nothing heard yet. Say \"Sarah, …\" during a recording." else "No events.", color = MonitorColors.label, fontSize = 13.sp)
+    com.pulsepointlabs.sarahmonitor.ui.TitledPanel("Events", MonitorColors.pelvic, count = inRange.size, trailing = {
+        com.pulsepointlabs.sarahmonitor.ui.ActionButton("+ Add at cursor", com.pulsepointlabs.sarahmonitor.ui.Intent.Primary, onClick = onAdd)
+    }) {
+        com.pulsepointlabs.sarahmonitor.ui.SegmentTabs(
+            listOf(
+                com.pulsepointlabs.sarahmonitor.ui.Segment("0", "All", MonitorColors.pelvic, inRange.size),
+                com.pulsepointlabs.sarahmonitor.ui.Segment("1", "Marked", MonitorColors.warn, manual.size),
+                com.pulsepointlabs.sarahmonitor.ui.Segment("2", "Sarah heard", EpisodePink, voice.size)
+            ), filter.toString()
+        ) { filter = it.toInt() }
+        if (shown.isEmpty()) Text(
+            when {
+                inView != null -> "No events in this stretch."
+                filter == 2 -> "Nothing heard yet. Say \"Sarah, …\" during a recording."
+                else -> "No events."
+            }, color = MonitorColors.label, fontSize = 13.sp
+        )
         shown.forEach { m ->
             val color = markerColor(m.types)
             val expanded = open == m.id
@@ -842,7 +988,8 @@ private fun EventsCard(
                     Box(Modifier.size(10.dp).background(color, CircleShape))
                     Text(m.label, color = color, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (isVoice(m)) Text("🎙", fontSize = 12.sp)
-                    Text("${clockLabel(m.timestampMs, seconds = true)} · +${SessionAnalysis.elapsed(m.timestampMs - d.session.startTimeMs)}", color = MonitorColors.label, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    com.pulsepointlabs.sarahmonitor.ui.Badge(clockLabel(m.timestampMs, seconds = true), MonitorColors.label)
+                    com.pulsepointlabs.sarahmonitor.ui.Badge("+" + SessionAnalysis.elapsed(m.timestampMs - d.session.startTimeMs), color)
                 }
                 if (m.note.isNotBlank()) Text(m.note, color = MonitorColors.text, fontSize = 13.sp, lineHeight = 18.sp)
                 // The numbers in what he said (mL, depth, scores, erection) and, for a question, Sarah's answer.
@@ -1025,58 +1172,119 @@ private fun MiniTraces(traces: List<com.pulsepointlabs.sarahmonitor.session.Insi
     }
 }
 
-/** Things Sarah Monitor noticed by itself. Tap a row to open the breakdown (and jump to it on the graphs). */
+/** What an alert is about: the side panel groups them (tabs on a wide panel, a dropdown on a narrow one). */
+internal enum class AlertCat(val label: String, val color: Color, val charts: Set<FlagChart>) {
+    All("All", MonitorColors.text, FlagChart.entries.toSet()),
+    Heart("Heart", MonitorColors.hr, setOf(FlagChart.Hr)),
+    Hrv("HRV", MonitorColors.rmssd, setOf(FlagChart.Hrv)),
+    Load("Stress", MonitorColors.load, setOf(FlagChart.Load)),
+    Pelvic("Pelvic", MonitorColors.pelvic, setOf(FlagChart.Pelvic)),
+    Bp("BP", Color(0xFFFF7A45), setOf(FlagChart.Bp)),
+    Glucose("Glucose", MonitorColors.glucose, setOf(FlagChart.Glucose)),
+    Phases("Phases", Color(0xFFFF7AB6), emptySet());
+
+    companion object {
+        /** The groups worth a tab (All, then each one that has something), with counts. Pure; unit-tested. */
+        fun present(flags: List<SessionFlag>, episodes: Int): List<Pair<AlertCat, Int>> = buildList {
+            add(All to flags.size + episodes)
+            entries.filter { it != All && it != Phases }.forEach { c -> flags.count { it.kind.chart in c.charts }.takeIf { it > 0 }?.let { add(c to it) } }
+            if (episodes > 0) add(Phases to episodes)
+        }
+    }
+}
+
+/**
+ * Things Sarah Monitor noticed by itself (flags) and, in sexual and exploration sessions, the response episodes, in
+ * one card grouped by what they're about. Tap a row to open its breakdown and jump to it on the graphs. While zoomed
+ * in, it lists only what's in view ([inView]).
+ */
 @Composable
-internal fun InsightFlagsCard(
+internal fun AlertsCard(
     flags: List<SessionFlag>,
+    episodes: List<com.pulsepointlabs.sarahmonitor.response.ResponseEpisode>,
     d: SessionData,
+    exploration: Boolean,
     selected: SessionFlag?,
+    selectedEpisode: com.pulsepointlabs.sarahmonitor.response.ResponseEpisode?,
     showOnGraphs: Boolean,
     onToggle: (Boolean) -> Unit,
-    onFocus: (SessionFlag) -> Unit,
-    initiallyOpen: SessionFlag? = null
+    onFocusFlag: (SessionFlag) -> Unit,
+    onFocusEpisode: (com.pulsepointlabs.sarahmonitor.response.ResponseEpisode) -> Unit,
+    inView: Viewport? = null
 ) {
     var showAll by remember { mutableStateOf(false) }
-    var open by remember { mutableStateOf(initiallyOpen) }
-    val sorted = flags.filter { it.kind != com.pulsepointlabs.sarahmonitor.session.FlagKind.HrSignalGap || flags.size < 4 }
-        .sortedWith(compareByDescending<SessionFlag> { it.severity.ordinal }.thenBy { it.startMs })
-    val visible = if (showAll) sorted else sorted.take(8)
-    Section("Automatic flags (${flags.size})", trailing = {
-        TextButton(onClick = { onToggle(!showOnGraphs) }) { Text(if (showOnGraphs) "Hide on graphs" else "Show on graphs", fontSize = 13.sp) }
-    }) {
-        if (flags.isEmpty()) Text("Nothing stood out.", color = MonitorColors.label, fontSize = 13.sp)
-        visible.forEach { f ->
-            val color = flagColor(f.severity)
-            val expanded = open == f
-            Column(
-                Modifier.fillMaxWidth()
-                    .background(if (f == selected || expanded) color.copy(alpha = 0.10f) else Color.Transparent, RoundedCornerShape(8.dp))
-                    .border(1.dp, if (f == selected || expanded) color.copy(alpha = 0.6f) else MonitorColors.panelBorder, RoundedCornerShape(8.dp))
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().clickable { open = if (expanded) null else f; onFocus(f) }.padding(8.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(if (f.severity == FlagSeverity.High) "▲" else if (f.severity == FlagSeverity.Notable) "◆" else "•", color = color, fontSize = 13.sp)
-                    Column(Modifier.weight(1f)) {
-                        Text(f.kind.title, color = color, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Text(f.detail, color = MonitorColors.text, fontSize = 12.sp, maxLines = if (expanded) 3 else 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Text(clockLabel(f.startMs, seconds = true) + if (f.durationMs >= 1_000L) "\n" + SessionAnalysis.durationWords(f.durationMs) else "",
-                        color = MonitorColors.label, fontSize = 11.sp, fontFamily = FontFamily.Monospace, textAlign = androidx.compose.ui.text.style.TextAlign.End)
-                    Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, tint = MonitorColors.label)
-                }
-                if (expanded) {
-                    val b = remember(f, d) { com.pulsepointlabs.sarahmonitor.session.FlagInsight.explain(f, d) }
-                    Column(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(b.story, color = MonitorColors.text, fontSize = 13.sp, lineHeight = 18.sp)
-                        FactGrid(b.facts, color)
-                        MiniTraces(b.traces, b.fromMs, b.toMs, f.startMs, f.endMs, color)
-                    }
-                }
+    var open by remember { mutableStateOf<SessionFlag?>(null) }
+    var cat by remember { mutableStateOf(AlertCat.All) }
+    val shownFlags = flags.filter { it.kind != com.pulsepointlabs.sarahmonitor.session.FlagKind.HrSignalGap || flags.size < 4 }
+        .filter { inView == null || inView.shows(it.startMs, it.endMs) }
+    val shownEpisodes = episodes.filter { inView == null || inView.shows(it.startMs, it.endMs) }
+    val cats = AlertCat.present(shownFlags, shownEpisodes.size)
+    if (cats.none { it.first == cat }) cat = AlertCat.All
+    com.pulsepointlabs.sarahmonitor.ui.TitledPanel(
+        if (episodes.isNotEmpty()) "Alerts & phases" else "Alerts", MonitorColors.warn, count = shownFlags.size + shownEpisodes.size,
+        trailing = {
+            com.pulsepointlabs.sarahmonitor.ui.ActionButton(if (showOnGraphs) "✓ On graphs" else "Show on graphs", com.pulsepointlabs.sarahmonitor.ui.Intent.Quiet, filled = false) { onToggle(!showOnGraphs) }
+        }
+    ) {
+        if (cats.size > 2) com.pulsepointlabs.sarahmonitor.ui.SegmentTabs(
+            cats.map { (c, n) -> com.pulsepointlabs.sarahmonitor.ui.Segment(c.name, c.label, c.color, n) }, cat.name
+        ) { cat = AlertCat.valueOf(it) }
+        if (cat == AlertCat.Phases) {
+            EpisodeRows(shownEpisodes, d, exploration, selectedEpisode, onFocusEpisode, summary = true)
+            return@TitledPanel
+        }
+        val list = shownFlags.filter { it.kind.chart in cat.charts }.let { l ->
+            if (cat == AlertCat.All) l.sortedWith(compareByDescending<SessionFlag> { it.severity.ordinal }.thenBy { it.startMs }) else l.sortedBy { it.startMs }
+        }
+        if (list.isEmpty() && (cat != AlertCat.All || shownEpisodes.isEmpty()))
+            Text(if (inView != null) "Nothing flagged in this stretch." else "Nothing stood out.", color = MonitorColors.label, fontSize = 13.sp)
+        (if (showAll) list else list.take(8)).forEach { f ->
+            FlagRow(f, d, f == selected, open == f) { open = if (open == f) null else f; onFocusFlag(f) }
+        }
+        if (list.size > 8) com.pulsepointlabs.sarahmonitor.ui.ActionButton(if (showAll) "Show fewer" else "Show all ${list.size}", com.pulsepointlabs.sarahmonitor.ui.Intent.Quiet) { showAll = !showAll }
+        if (cat == AlertCat.All && shownEpisodes.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                Box(Modifier.size(width = 3.dp, height = 14.dp).background(EpisodePink, RoundedCornerShape(2.dp)))
+                Text(if (exploration) "Response peaks" else "Phases", color = EpisodePink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                com.pulsepointlabs.sarahmonitor.ui.CountPill(shownEpisodes.size, EpisodePink)
+            }
+            EpisodeRows(shownEpisodes, d, exploration, selectedEpisode, onFocusEpisode, summary = false)
+        }
+    }
+}
+
+/** One automatic flag: what it is, when and how long (as labels), and its breakdown when open. */
+@Composable
+private fun FlagRow(f: SessionFlag, d: SessionData, selected: Boolean, expanded: Boolean, onClick: () -> Unit) {
+    val color = flagColor(f.severity)
+    Column(
+        Modifier.fillMaxWidth()
+            .background(if (selected || expanded) color.copy(alpha = 0.10f) else Color.Transparent, RoundedCornerShape(8.dp))
+            .border(1.dp, if (selected || expanded) color.copy(alpha = 0.6f) else MonitorColors.panelBorder, RoundedCornerShape(8.dp))
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onClick).padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(if (f.severity == FlagSeverity.High) "▲" else if (f.severity == FlagSeverity.Notable) "◆" else "•", color = color, fontSize = 14.sp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(f.kind.title, color = color, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(f.detail, color = MonitorColors.text, fontSize = 13.sp, maxLines = if (expanded) 4 else 2, overflow = TextOverflow.Ellipsis)
+            }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                com.pulsepointlabs.sarahmonitor.ui.Badge(clockLabel(f.startMs, seconds = true), MonitorColors.label)
+                if (f.durationMs >= 1_000L) com.pulsepointlabs.sarahmonitor.ui.Badge(SessionAnalysis.durationWords(f.durationMs), color)
+            }
+            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, tint = MonitorColors.label)
+        }
+        if (expanded) {
+            val b = remember(f, d) { com.pulsepointlabs.sarahmonitor.session.FlagInsight.explain(f, d) }
+            Column(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(b.story, color = MonitorColors.text, fontSize = 13.sp, lineHeight = 18.sp)
+                FactGrid(b.facts, color)
+                MiniTraces(b.traces, b.fromMs, b.toMs, f.startMs, f.endMs, color)
             }
         }
-        if (sorted.size > 8) TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) "Show fewer" else "Show all ${sorted.size}", fontSize = 13.sp) }
     }
 }
 
@@ -1091,29 +1299,28 @@ fun episodeLabel(e: com.pulsepointlabs.sarahmonitor.response.ResponseEpisode, ex
 
 /** Build → peak → recovery cycles found in the recording, each one openable for its numbers and a plain read. */
 @Composable
-internal fun EpisodesCard(
+internal fun EpisodeRows(
     episodes: List<com.pulsepointlabs.sarahmonitor.response.ResponseEpisode>,
     d: SessionData,
     exploration: Boolean,
+    selected: com.pulsepointlabs.sarahmonitor.response.ResponseEpisode?,
     onFocus: (com.pulsepointlabs.sarahmonitor.response.ResponseEpisode) -> Unit,
-    initiallyOpen: com.pulsepointlabs.sarahmonitor.response.ResponseEpisode? = null
-) {
-    var open by remember { mutableStateOf(initiallyOpen) }
+    summary: Boolean
+) = Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    var open by remember { mutableStateOf(selected) }
     val near = episodes.count { it.kind == com.pulsepointlabs.sarahmonitor.response.EpisodeKind.NearClimax }
     val climax = episodes.count { it.kind == com.pulsepointlabs.sarahmonitor.response.EpisodeKind.Climax }
-    // Exploration: a response is not assumed to be sexual arousal.
-    Section(if (exploration) "Response peaks (${episodes.size})" else "Sexual response (${episodes.size} episodes)") {
-        if (episodes.isEmpty()) {
-            Text("No clear arousal build in this recording.", color = MonitorColors.label, fontSize = 13.sp)
-            return@Section
-        }
-        if (!exploration) BalancedTiles(listOfNotNull(
-            TileSpec("Near-climax builds", near.toString(), "", MonitorColors.load),
-            TileSpec("Climax", climax.toString(), "", EpisodePink),
-            TileSpec("Closest", "${episodes.maxOf { it.peakApproach }}", "%", EpisodePink),
-            episodes.mapNotNull { it.riseBpm }.maxOrNull()?.let { TileSpec("Biggest rise", "+${it.toInt()}", "bpm", MonitorColors.hr) },
-            episodes.mapNotNull { it.halfRecoveryS }.takeIf { it.isNotEmpty() }?.let { TileSpec("Typical recovery", SessionAnalysis.durationWords(it.sorted()[it.size / 2] * 1000L), "", MonitorColors.pelvic) }
-        ))
+    if (episodes.isEmpty()) {
+        Text(if (exploration) "No clear response peak here." else "No clear arousal build here.", color = MonitorColors.label, fontSize = 13.sp)
+        return@Column
+    }
+    if (summary && !exploration) BalancedTiles(listOfNotNull(
+        TileSpec("Near-climax builds", near.toString(), "", MonitorColors.load),
+        TileSpec("Climax", climax.toString(), "", EpisodePink),
+        TileSpec("Closest", "${episodes.maxOf { it.peakApproach }}", "%", EpisodePink),
+        episodes.mapNotNull { it.riseBpm }.maxOrNull()?.let { TileSpec("Biggest rise", "+${it.toInt()}", "bpm", MonitorColors.hr) },
+        episodes.mapNotNull { it.halfRecoveryS }.takeIf { it.isNotEmpty() }?.let { TileSpec("Typical recovery", SessionAnalysis.durationWords(it.sorted()[it.size / 2] * 1000L), "", MonitorColors.pelvic) }
+    ))
         episodes.forEachIndexed { i, e ->
             val color = when (e.kind) {
                 com.pulsepointlabs.sarahmonitor.response.EpisodeKind.Climax -> EpisodePink
@@ -1122,10 +1329,11 @@ internal fun EpisodesCard(
                 else -> MonitorColors.sdnn
             }
             val expanded = open == e
+            val picked = expanded || selected == e
             Column(
                 Modifier.fillMaxWidth()
-                    .background(if (expanded) color.copy(alpha = 0.10f) else Color.Transparent, RoundedCornerShape(8.dp))
-                    .border(1.dp, if (expanded) color.copy(alpha = 0.6f) else MonitorColors.panelBorder, RoundedCornerShape(8.dp))
+                    .background(if (picked) color.copy(alpha = 0.10f) else Color.Transparent, RoundedCornerShape(8.dp))
+                    .border(1.dp, if (picked) color.copy(alpha = 0.6f) else MonitorColors.panelBorder, RoundedCornerShape(8.dp))
             ) {
                 Row(
                     Modifier.fillMaxWidth().clickable { open = if (expanded) null else e; onFocus(e) }.padding(8.dp),
@@ -1135,7 +1343,9 @@ internal fun EpisodesCard(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(episodeLabel(e, exploration), color = color, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            Text("${clockLabel(e.startMs, seconds = true)} · ${SessionAnalysis.durationWords(e.durationMs)}", color = MonitorColors.label, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            com.pulsepointlabs.sarahmonitor.ui.Badge(clockLabel(e.startMs, seconds = true), MonitorColors.label)
+                            Spacer(Modifier.width(4.dp))
+                            com.pulsepointlabs.sarahmonitor.ui.Badge(SessionAnalysis.durationWords(e.durationMs), color)
                         }
                         // Proximity bar: how close to climax it got.
                         Box(Modifier.fillMaxWidth().height(6.dp).background(MonitorColors.trendGrid, RoundedCornerShape(3.dp))) {
@@ -1183,9 +1393,8 @@ internal fun EpisodesCard(
         if (progression.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Episode to episode", color = MonitorColors.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             progression.forEach { Text(it, color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp) }
-            Text("Candidate episodes from heart rate, HRV and pressure; not confirmed events.", color = MonitorColors.dim, fontSize = 12.sp)
+            Text("Candidate episodes from heart rate, HRV and pressure; not confirmed events.", color = MonitorColors.dim, fontSize = 13.sp)
         }
-    }
 }
 
 /** Kegel sets in this session: score, per-rep quality, and a plain read (fatigue, relaxation). */

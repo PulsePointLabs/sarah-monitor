@@ -535,5 +535,16 @@ private fun SampleSessionSection(onMessage: (String) -> Unit) {
                 onMessage("Sample exploration added to Sessions")
             }
         }) { Text("Add a sample exploration", fontSize = 15.sp) }
+        Text(
+            "Or a made-up ordinary day (a General session: calm, a rushed stretch with stress and an HRV drop, a cigarette break, " +
+                "settling), to look over the session review: zoom, tooltips and alerts.",
+            color = MonitorColors.label, fontSize = 13.sp
+        )
+        androidx.compose.material3.OutlinedButton(onClick = {
+            scope.launch {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.pulsepointlabs.sarahmonitor.session.SampleSession.addDay(com.pulsepointlabs.sarahmonitor.core.MonitorHub.recorder.dao) }
+                onMessage("Sample day added to Sessions")
+            }
+        }) { Text("Add a sample day", fontSize = 15.sp) }
     }
 }

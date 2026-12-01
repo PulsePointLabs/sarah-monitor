@@ -478,6 +478,38 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
 - Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
 
+## 0.42.0 (session review you can dig into; one colorful kit; Body, Sleep, Sarah's health picture)
+
+- Shared look (`ui/Kit.kt`): `Badge`, `CountPill`, `ActionButton` colored by what it does (`Intent`: Primary teal,
+  Go green, Caution amber, Danger red, Quiet gray), `StatTile`, `Sparkline`, `SegmentTabs` (tabs sized to their
+  labels, a dropdown with colors and counts when they don't fit), `TitledPanel`, `TileGrid` (short last row stretches).
+  Never put a `TileGrid`/`BoxWithConstraints` inside an `IntrinsicSize` row: it crashes (the Body page matches card
+  heights with `onSizeChanged` for that reason).
+- Session review (`review/ReviewChart.kt`, `ReviewScreen.kt`): tap a graph = synced tooltips on every graph (time,
+  time into the session, each reading with its 1-minute change, vs session average, the events/flags/episodes there,
+  Zoom). One ✕ closes them all. Tap an event or alert band to pick it; Zoom isolates it. Drag with a mouse, or
+  long-press then drag with a finger, to zoom to a stretch; pinch and the mouse wheel zoom; double-tap or Back steps
+  out; Full session goes all the way. While zoomed the side panel lists only what's in view (banner: List all / Full
+  session). Events show as soft bands. The readings strip and the hint share one fixed slot (graphs don't jump).
+  Alerts are one card with tabs: All, Heart, HRV, Stress, Pelvic, BP, Glucose, Phases (masturbation episodes inline).
+  Events card: All / Marked / Sarah heard tabs with count pills. Header buttons colored, Delete is a red trash button.
+- Glucose in session details: `SessionAnalysis.glucoseStats` (two hours before through the end): average,
+  low–high, change across the session, a plain sentence; glucose on the readings strip and event chips; the AI review
+  already lists every reading.
+- Body page (`vitals/HealthScreen.kt`, `BodyStatus.kt`): weigh-in with 7/30-day change, BMI, source; composition with
+  bands (Standard/High/…); every metric a tile with its trend and "▼ 2.3 lb over 90 d"; tap a tile to chart it;
+  recent weigh-ins on wide screens.
+- Sleep page: tiles, stage badges, lane labels on the hypnogram, hour labels under the graphs, history as tappable
+  bars with score and date, "Turns", "Awake in night".
+- Sarah knows his health everywhere (`core/HealthContext.kt` → `his_health` in chat, coach and stress voice): latest
+  weigh-in and composition with trend, last night and the week's sleep, glucose, BP, SpO2, and his last 8 finished
+  sessions of every type. She uses it as background, not as a recap.
+- Response board: Sarah card (controls under the title, latest line, "Earlier" lines) and Mark as an even button grid.
+- Settings → Recording → Sample session → "Add a sample day" (synthetic General session with stress, an HRV drop and
+  voice notes) for checking the review.
+- Tested on emulators: DeX wide review, phone portrait and landscape review, Body and Sleep (synthetic readings
+  pushed with run-as), Response. Not tested: real sensors, Sarah's replies using his health (needs his key).
+
 ## 0.41.0 (DeX boards that resize properly; overlays as one family; Phase card)
 
 - DeX boards (`ui/Dashboard.kt`, `GridLayoutEngine`): hidden sensor cards no longer float the cards below them up

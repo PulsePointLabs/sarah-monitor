@@ -1,6 +1,12 @@
 package com.pulsepointlabs.sarahmonitor.review
 
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -56,6 +62,9 @@ import kotlin.math.min
 
 enum class SeriesStyle { Line, Area, Dots }
 
+/** When the session started, for "+1:02:15" in the review tooltips. */
+val LocalSessionStart = compositionLocalOf<Long?> { null }
+
 /** A series as parallel arrays (fast for 10 Hz pressure); NaN = no value. */
 class ReviewSeries(
     val label: String,
@@ -75,10 +84,23 @@ class ReviewSeries(
     }
 }
 
-data class ChartMarker(val timestampMs: Long, val color: Color, val selected: Boolean)
+/** An event on the graphs: a soft vertical band (its duration, or a thin one for a moment) that can be tapped. */
+data class ChartMarker(
+    val timestampMs: Long, val color: Color, val selected: Boolean,
+    val id: String? = null, val endMs: Long? = null, val label: String = ""
+)
 
-/** A shaded time range on a graph (automatic flags). */
-data class ChartBand(val startMs: Long, val endMs: Long, val color: Color, val selected: Boolean = false)
+/** A shaded time range on a graph (automatic flags, response episodes). [key] says what it is when tapped. */
+data class ChartBand(
+    val startMs: Long, val endMs: Long, val color: Color, val selected: Boolean = false,
+    val key: Any? = null, val label: String = ""
+)
+
+/** One line of a graph's tooltip: a reading ([value] + [unit], with its change) or a note about the moment. */
+data class TipLine(
+    val label: String, val color: Color, val value: String? = null, val unit: String = "",
+    val change: String? = null, val changeColor: Color = MonitorColors.label
+)
 
 /** Shared view of the session timeline: what's visible and where the cursor is. */
 data class Viewport(val startMs: Long, val endMs: Long) {
@@ -102,6 +124,31 @@ data class Viewport(val startMs: Long, val endMs: Long) {
         val start = startMs.coerceIn(fullStart, (fullEnd - span).coerceAtLeast(fullStart))
         return Viewport(start, start + span)
     }
+
+    /** Whether [a, b] (a moment when equal) is at least partly on screen. */
+    fun shows(a: Long, b: Long = a): Boolean = b >= startMs && a <= endMs
+
+    companion object {
+        /**
+         * The view for a dragged selection between [a] and [b]: at least 20 s wide, inside the session. Null for a
+         * selection too small to mean anything (under 5 s, a slip of the finger). Pure; unit-tested.
+         */
+        fun selection(a: Long, b: Long, fullStart: Long, fullEnd: Long): Viewport? {
+            val lo = minOf(a, b); val hi = maxOf(a, b)
+            if (hi - lo < 5_000L) return null
+            val span = maxOf(hi - lo, 20_000L)
+            val mid = (lo + hi) / 2
+            return Viewport(mid - span / 2, mid + span / 2).clampTo(fullStart, fullEnd)
+        }
+
+        /** The view that isolates an event or interval: it fills the middle third (at least 2 min). Pure; unit-tested. */
+        fun isolate(a: Long, b: Long, fullStart: Long, fullEnd: Long): Viewport {
+            val lo = minOf(a, b); val hi = maxOf(a, b)
+            val span = maxOf((hi - lo) * 3, 2 * 60_000L).coerceAtMost((fullEnd - fullStart).coerceAtLeast(1L))
+            val mid = (lo + hi) / 2
+            return Viewport(mid - span / 2, mid + span / 2).clampTo(fullStart, fullEnd)
+        }
+    }
 }
 
 private val clockFmt = DateTimeFormatter.ofPattern("h:mm a")
@@ -110,9 +157,20 @@ private val clockSecFmt = DateTimeFormatter.ofPattern("h:mm:ss")
 fun clockLabel(ms: Long, seconds: Boolean = false): String =
     Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(if (seconds) clockSecFmt else clockFmt)
 
+/** The time part of a review graph's tooltip header ("+1:02:15" into the session). */
+private fun elapsedLabel(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return if (s >= 3600) "+%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60) else "+%d:%02d".format(s / 60, s % 60)
+}
+
 /**
- * One review graph. Every graph uses the same left gutter, time scale, marker lines and cursor, so stacked
- * graphs line up exactly. Tap or drag sideways to move the cursor; mouse wheel zooms (DeX).
+ * One review graph. Every graph uses the same time scale, event bands and cursor, so stacked graphs line up exactly.
+ *  - Tap: moves the cursor (every graph follows); on an event or a shaded interval it picks that instead.
+ *  - Drag sideways (touch): moves the cursor. With a mouse, drag selects a stretch to zoom into.
+ *  - Long-press then drag (touch): selects a stretch to zoom into. Two fingers: pinch to zoom. Mouse wheel zooms.
+ *  - Double-tap: back out (to the view before, then the whole session).
+ * The tooltip shows each reading with its change over the minute before and what's happening at that moment; its ✕
+ * closes every graph's tooltip at once.
  */
 @Composable
 fun ReviewChart(
@@ -136,13 +194,34 @@ fun ReviewChart(
     /** Fill the height the caller gives (a weighted slot) instead of [height]. */
     fillHeight: Boolean = false,
     /** Extra tooltip lines for a moment (the event / flag / episode under it). */
-    describe: ((Long) -> List<Pair<String, Color>>)? = null
+    describe: ((Long) -> List<TipLine>)? = null,
+    /** Tooltips are showing (one ✕ hides them on every graph; tapping a graph brings them back). */
+    tipsOn: Boolean = true,
+    onCloseTips: () -> Unit = {},
+    onMarkerTap: ((ChartMarker) -> Unit)? = null,
+    onBandTap: ((ChartBand, Long) -> Unit)? = null,
+    /** Zoom the shared view to a dragged stretch. */
+    onSelectRange: ((Long, Long) -> Unit)? = null,
+    /** Double-tap: back out one zoom step. */
+    onZoomOut: (() -> Unit)? = null,
+    /** The thing under the tooltip can be zoomed to ("Zoom in"); null = nothing to isolate there. */
+    isolateAt: ((Long) -> (() -> Unit)?)? = null,
+    /** How each series is written in the tooltip (e.g. units on Pelvic); default = the number. */
+    unitFor: (ReviewSeries) -> String = { unit.takeIf { u -> u.length <= 6 } ?: "" }
 ) {
     // Hover (mouse / DeX) shows a tooltip at the pointer; on touch it follows the tapped cursor.
     var hoverX by remember { mutableStateOf<Float?>(null) }
+    var selecting by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var lastTap by remember { mutableStateOf(0L to Offset.Zero) }
     val vp by rememberUpdatedState(viewport)
     val cursorCb by rememberUpdatedState(onCursor)
     val zoomCb by rememberUpdatedState(onZoom)
+    val markersNow by rememberUpdatedState(markers)
+    val bandsNow by rememberUpdatedState(bands)
+    val markerCb by rememberUpdatedState(onMarkerTap)
+    val bandCb by rememberUpdatedState(onBandTap)
+    val selectCb by rememberUpdatedState(onSelectRange)
+    val outCb by rememberUpdatedState(onZoomOut)
     val identity = series.firstOrNull()?.color ?: MonitorColors.label
     val shape = RoundedCornerShape(10.dp)
     Column(
@@ -155,12 +234,12 @@ fun ReviewChart(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(width = 4.dp, height = 14.dp).background(identity, RoundedCornerShape(2.dp)))
             Text(title, color = identity, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            Text(unit, color = MonitorColors.label, fontSize = 12.sp)
+            Text(unit, color = MonitorColors.label, fontSize = 13.sp)
             Box(Modifier.weight(1f))
             if (series.size > 1) series.forEach { s ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(width = 12.dp, height = 3.dp).background(s.color, RoundedCornerShape(2.dp)))
-                    Text(" ${s.label}", color = s.color, fontSize = 12.sp)
+                    Text(" ${s.label}", color = s.color, fontSize = 13.sp)
                 }
             }
         }
@@ -181,67 +260,188 @@ fun ReviewChart(
                                 when (e.type) {
                                     PointerEventType.Move, PointerEventType.Enter -> if (e.changes.none { it.pressed }) hoverX = e.changes.first().position.x
                                     PointerEventType.Exit -> hoverX = null
+                                    PointerEventType.Scroll -> {
+                                        val change = e.changes.first()
+                                        val dy = change.scrollDelta.y
+                                        if (dy != 0f) {
+                                            zoomCb(if (dy > 0) 1.25 else 0.8, timeAt(change.position.x, size.width.toFloat(), vp))
+                                            change.consume()
+                                        }
+                                    }
                                     else -> Unit
                                 }
                             }
                         }
                     }
                     .pointerInput(Unit) {
-                        detectTapGestures { pos -> cursorCb(timeAt(pos.x, size.width.toFloat(), vp)) }
-                    }
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures { change, _ ->
-                            change.consume()
-                            cursorCb(timeAt(change.position.x, size.width.toFloat(), vp))
-                        }
-                    }
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
+                        val w = size.width.toFloat()
+                        val near = 14.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val mouse = down.type == androidx.compose.ui.input.pointer.PointerType.Mouse
+                            val slop = viewConfiguration.touchSlop
+                            val longMs = viewConfiguration.longPressTimeoutMillis
+                            val startedAt = System.currentTimeMillis()
+                            var mode = 0 // 0 undecided, 1 cursor drag, 2 selecting, 3 pinch
+                            var lastPinch: Float? = null
                             while (true) {
-                                val event = awaitPointerEvent()
-                                if (event.type == PointerEventType.Scroll) {
-                                    val change = event.changes.first()
-                                    val dy = change.scrollDelta.y
-                                    if (dy != 0f) {
-                                        zoomCb(if (dy > 0) 1.25 else 0.8, timeAt(change.position.x, size.width.toFloat(), vp))
-                                        change.consume()
+                                val waitMs = (longMs - (System.currentTimeMillis() - startedAt)).coerceAtLeast(1L)
+                                val ev = if (mode == 0 && !mouse) withTimeoutOrNull(waitMs) { awaitPointerEvent() } else awaitPointerEvent()
+                                if (ev == null) { mode = 2; selecting = down.position.x to down.position.x; continue }
+                                val pressed = ev.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+                                if (pressed.size >= 2) {
+                                    // Two fingers: pinch to zoom around their middle.
+                                    val a = pressed[0].position; val b = pressed[1].position
+                                    val dist = (a - b).getDistance()
+                                    lastPinch?.let { prev -> if (dist > 1f) zoomCb((prev / dist).toDouble().coerceIn(0.5, 2.0), timeAt((a.x + b.x) / 2, w, vp)) }
+                                    lastPinch = dist; mode = 3; selecting = null
+                                    ev.changes.forEach { it.consume() }
+                                    continue
+                                }
+                                val c = ev.changes.firstOrNull { it.id == down.id } ?: pressed.first()
+                                val d = c.position - down.position
+                                if (mode == 0 && d.getDistance() > slop) {
+                                    // Mostly up/down on a touch screen: that's scrolling the page, not the graph.
+                                    if (!mouse && abs(d.y) > abs(d.x)) break
+                                    mode = if (mouse) 2 else 1
+                                    if (mode == 2) selecting = down.position.x to c.position.x
+                                }
+                                when (mode) {
+                                    1 -> { c.consume(); cursorCb(timeAt(c.position.x, w, vp)) }
+                                    2 -> { c.consume(); selecting = down.position.x to c.position.x }
+                                }
+                            }
+                            when (mode) {
+                                0 -> {
+                                    // A tap (or the second of a double tap).
+                                    val now = System.currentTimeMillis()
+                                    val (prevAt, prevPos) = lastTap
+                                    if (now - prevAt < 320L && (down.position - prevPos).getDistance() < 40.dp.toPx()) {
+                                        lastTap = 0L to Offset.Zero
+                                        outCb?.invoke()
+                                    } else {
+                                        lastTap = now to down.position
+                                        val t = timeAt(down.position.x, w, vp)
+                                        fun xOf(ms: Long) = (ms - vp.startMs).toFloat() / vp.spanMs.toFloat() * w
+                                        val m = markersNow.filter { vp.shows(it.timestampMs, it.endMs ?: it.timestampMs) }
+                                            .minByOrNull { abs(xOf(it.timestampMs) - down.position.x) }
+                                            ?.takeIf { abs(xOf(it.timestampMs) - down.position.x) <= near || (it.endMs != null && t in it.timestampMs..it.endMs) }
+                                        val b = bandsNow.filter { it.key != null && t in it.startMs..it.endMs }.minByOrNull { it.endMs - it.startMs }
+                                        when {
+                                            m != null && markerCb != null -> markerCb!!.invoke(m)
+                                            b != null && bandCb != null -> bandCb!!.invoke(b, t)
+                                            else -> cursorCb(t)
+                                        }
                                     }
                                 }
+                                2 -> {
+                                    val sel = selecting
+                                    selecting = null
+                                    if (sel != null && abs(sel.second - sel.first) > 8.dp.toPx())
+                                        selectCb?.invoke(timeAt(minOf(sel.first, sel.second), w, vp), timeAt(maxOf(sel.first, sel.second), w, vp))
+                                }
+                                else -> selecting = null
                             }
                         }
                     }
             ) {
-                drawChart(series, viewport, markers, cursorMs, visibleValues, minSpan, decimals, fixedBounds, refLines, showTimeAxis, bands)
+                drawChart(series, viewport, markers, cursorMs, visibleValues, minSpan, decimals, fixedBounds, refLines, showTimeAxis, bands, selecting)
             }
             if (visibleValues.isEmpty()) {
                 Text(emptyText, color = MonitorColors.dim, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
             }
+            if (selecting != null) Text(
+                "Release to zoom in", color = MonitorColors.text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp)
+                    .background(Color(0xE60B1520), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp)
+            )
             // Tooltip: at the hovered point, else at the cursor.
-            val tipT = hoverX?.let { timeAt(it, widthPx, viewport) } ?: cursorMs?.takeIf { it in viewport.startMs..viewport.endMs }
+            val tipT = if (!tipsOn || selecting != null) null
+                else hoverX?.let { timeAt(it, widthPx, viewport) } ?: cursorMs?.takeIf { it in viewport.startMs..viewport.endMs }
             if (tipT != null) {
-                val lines = buildList {
-                    add(clockLabel(tipT, seconds = true) to MonitorColors.text)
-                    series.forEach { s -> s.valueAt(tipT, maxOf(s.gapMs, 5_000L))?.let { v -> add("${s.label} ${if (decimals == 0) "%.0f".format(v) else "%.${decimals}f".format(v)}" to s.color) } }
-                    describe?.invoke(tipT)?.let { addAll(it) }
+                val readings = series.mapNotNull { s ->
+                    val gap = maxOf(s.gapMs, 5_000L)
+                    val v = s.valueAt(tipT, gap) ?: return@mapNotNull null
+                    val before = s.valueAt(tipT - 60_000L, gap)
+                    fun f(x: Double) = if (decimals == 0) "%.0f".format(x) else "%.${decimals}f".format(x)
+                    val ch = before?.let { v - it }?.takeIf { abs(it) >= (if (decimals == 0) 1.0 else 0.1) }
+                    TipLine(s.label, s.color, f(v), unitFor(s), ch?.let { (if (it > 0) "▲" else "▼") + f(abs(it)) + " 1m" }, MonitorColors.label)
                 }
+                val avgLine = refLines.firstOrNull { it.second.startsWith("avg") }?.let { (avg, _) ->
+                    series.firstOrNull()?.valueAt(tipT, 5_000L)?.let { v -> TipLine("vs session avg", MonitorColors.label, "%+.0f".format(v - avg)) }
+                }
+                val context = describe?.invoke(tipT).orEmpty()
+                val isolate = isolateAt?.invoke(tipT)
                 val density = androidx.compose.ui.platform.LocalDensity.current
-                val gutter = with(density) { GUTTER_DP.dp.toPx() }
-                val x = hoverX ?: (gutter + (tipT - viewport.startMs).toFloat() / viewport.spanMs.toFloat() * (widthPx - gutter))
-                // Fixed width so it can be placed exactly: right of the point, or left of it near the right edge.
-                val tipW = with(density) { 210.dp.toPx() }
+                val x = hoverX ?: ((tipT - viewport.startMs).toFloat() / viewport.spanMs.toFloat() * widthPx)
+                var tipW by remember { mutableStateOf(0) }
                 val gap = with(density) { 10.dp.toPx() }
                 val left = (if (x + gap + tipW <= widthPx) x + gap else x - gap - tipW).coerceIn(0f, (widthPx - tipW).coerceAtLeast(0f))
-                Column(
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .offset { androidx.compose.ui.unit.IntOffset(left.toInt(), 4) }
-                        .width(210.dp)
-                        .background(Color(0xF00B1520), RoundedCornerShape(6.dp))
-                        .border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    lines.forEach { (text, color) -> Text(text, color = color, fontSize = 11.sp, fontWeight = if (color == MonitorColors.text) FontWeight.Bold else FontWeight.Normal, lineHeight = 13.sp) }
-                }
+                ChartTip(
+                    tipT, readings + listOfNotNull(avgLine), context, identity, isolate, onCloseTips,
+                    Modifier.align(Alignment.TopStart).offset { androidx.compose.ui.unit.IntOffset(left.toInt(), 4) }.onSizeChanged { tipW = it.width }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The tooltip: time and time into the session on top with a ✕, each reading as label / value / change, then what's
+ * happening at that moment (events, flags, episodes) as colored lines, and "Zoom in" when there's something to isolate.
+ * Sized to what it holds (no empty box).
+ */
+@Composable
+private fun ChartTip(
+    t: Long, readings: List<TipLine>, context: List<TipLine>, accent: Color, isolate: (() -> Unit)?, onClose: () -> Unit, modifier: Modifier
+) {
+    val sessionStart = com.pulsepointlabs.sarahmonitor.review.LocalSessionStart.current
+    Column(
+        modifier
+            .widthIn(min = 170.dp, max = 290.dp)
+            .width(androidx.compose.foundation.layout.IntrinsicSize.Max)
+            .background(Color(0xF20A121C), RoundedCornerShape(8.dp))
+            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+            .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(clockLabel(t, seconds = true), color = MonitorColors.text, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, maxLines = 1)
+            if (sessionStart != null) Text(
+                elapsedLabel(t - sessionStart), color = accent, fontSize = 13.sp, maxLines = 1,
+                modifier = Modifier.background(accent.copy(alpha = 0.15f), RoundedCornerShape(5.dp)).padding(horizontal = 5.dp)
+            )
+            Box(Modifier.weight(1f))
+            // Zoom sits in the header (not its own row) so the tip stays short enough for a phone in landscape.
+            if (isolate != null) Row(
+                Modifier.background(accent.copy(alpha = 0.12f), RoundedCornerShape(6.dp)).border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                    .clickable(onClick = isolate).padding(horizontal = 6.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.ZoomIn, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+                Text("Zoom", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+            Text("✕", color = MonitorColors.label, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable(onClick = onClose).padding(horizontal = 6.dp, vertical = 2.dp))
+        }
+        readings.forEach { r ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(7.dp).background(r.color, androidx.compose.foundation.shape.CircleShape))
+                Text(r.label, color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                r.value?.let { Text(it + if (r.unit.isNotBlank()) " ${r.unit}" else "", color = r.color, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
+                r.change?.let { Text(it, color = r.changeColor, fontSize = 13.sp, maxLines = 1) }
+            }
+        }
+        context.forEach { c ->
+            Row(
+                Modifier.fillMaxWidth().background(c.color.copy(alpha = 0.12f), RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(Modifier.size(width = 3.dp, height = 14.dp).background(c.color, RoundedCornerShape(2.dp)))
+                Text(c.label, color = c.color, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, lineHeight = 16.sp,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                c.value?.let { Text(it, color = MonitorColors.text, fontSize = 13.sp, maxLines = 1) }
             }
         }
     }
@@ -250,7 +450,6 @@ fun ReviewChart(
 const val GUTTER_DP = 40f
 
 private fun timeAt(x: Float, width: Float, vp: Viewport): Long {
-    // Pointer coordinates are in px; the gutter is in dp but a small mismatch only shifts the cursor slightly.
     val frac = (x / width).coerceIn(0f, 1f)
     return vp.startMs + (vp.spanMs * frac).toLong()
 }
@@ -272,7 +471,8 @@ private fun DrawScope.drawChart(
     fixedBounds: Pair<Double, Double>?,
     refLines: List<Pair<Double, String>>,
     showTimeAxis: Boolean,
-    bands: List<ChartBand> = emptyList()
+    bands: List<ChartBand> = emptyList(),
+    selecting: Pair<Float, Float>? = null
 ) {
     val labelSp = 11f
     val labelPx = labelSp * density * fontScale
@@ -327,13 +527,27 @@ private fun DrawScope.drawChart(
         drawLine(MonitorColors.label.copy(alpha = 0.6f), Offset(left, y), Offset(right, y), strokeWidth = 1.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)))
         drawLabel(label, right - 4f * density, y - 3f * density, MonitorColors.label.toArgb(), labelSp, alignRight = true)
     }
+    // Events: a soft band (as wide as the event lasted, at least a few dp so it can be seen and tapped), a thin line
+    // where it starts and a dot on top. The picked one is stronger.
     markers.forEach { m ->
-        if (m.timestampMs !in vp.startMs..vp.endMs) return@forEach
-        val x = xFor(m.timestampMs)
-        drawLine(m.color.copy(alpha = if (m.selected) 0.95f else 0.55f), Offset(x, top), Offset(x, bottom), strokeWidth = if (m.selected) 2.5f else 1.4f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)))
-        drawCircle(m.color, radius = 3.5f * density, center = Offset(x, top + 2f * density))
+        val end = m.endMs ?: m.timestampMs
+        if (!vp.shows(m.timestampMs, end)) return@forEach
+        val x0 = xFor(m.timestampMs)
+        val x1 = max(xFor(end), x0)
+        val minW = 6f * density
+        val bx0 = if (x1 - x0 < minW) x0 - minW / 2 else x0
+        val bw = max(x1 - x0, minW)
+        drawRect(m.color.copy(alpha = if (m.selected) 0.22f else 0.07f), Offset(bx0, top), Size(bw, bottom - top))
+        drawLine(m.color.copy(alpha = if (m.selected) 0.95f else 0.32f), Offset(x0, top), Offset(x0, bottom), strokeWidth = if (m.selected) 2.2f * density else 0.9f * density)
+        drawCircle(m.color.copy(alpha = if (m.selected) 1f else 0.85f), radius = (if (m.selected) 5f else 3.2f) * density, center = Offset(x0, top + 3f * density))
     }
     series.forEach { s -> drawSeries(s, vp, ::xFor, ::yFor, bottom, right - left) }
+    // A stretch being dragged out to zoom into.
+    selecting?.let { (a, b) ->
+        val x0 = minOf(a, b); val x1 = maxOf(a, b)
+        drawRect(Color.White.copy(alpha = 0.10f), Offset(x0, top), Size(max(x1 - x0, 2f), bottom - top))
+        drawRect(Color.White.copy(alpha = 0.75f), Offset(x0, top), Size(max(x1 - x0, 2f), bottom - top), style = Stroke(1.5f * density))
+    }
     cursorMs?.takeIf { it in vp.startMs..vp.endMs }?.let { t ->
         val x = xFor(t)
         drawLine(Color.White.copy(alpha = 0.75f), Offset(x, top), Offset(x, bottom), strokeWidth = 1.4f)

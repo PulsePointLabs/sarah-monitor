@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -87,29 +90,44 @@ fun HealthScreen(onCsvImport: () -> Unit, onHealthConnect: () -> Unit, modifier:
 
 private enum class Range(val label: String, val days: Int) { M1("30 d", 30), M3("90 d", 90), Y1("1 yr", 365), All("All", 100_000) }
 
-private data class BodyMetric(val label: String, val unit: String, val decimals: Int, val value: (BodyEntry) -> Double?, val goodDown: Boolean? = null)
-
-private fun bodyMetrics(): List<BodyMetric> = listOf(
-    BodyMetric("Weight", BodyProfile.massUnit, 1, { BodyProfile.massValue(it.weightKg) }, true),
-    BodyMetric("Body fat", "%", 1, { it.bodyFatPct }, true),
-    BodyMetric("Muscle mass", BodyProfile.massUnit, 1, { it.muscleMassKg?.let(BodyProfile::massValue) }, false),
-    BodyMetric("Skeletal muscle", "%", 1, { it.skeletalMusclePct }, false),
-    BodyMetric("Lean mass", BodyProfile.massUnit, 1, { it.leanMassKg?.let(BodyProfile::massValue) }, false),
-    BodyMetric("Body water", "%", 1, { it.bodyWaterPct }),
-    BodyMetric("BMI", "", 1, { it.bmi }, true),
-    BodyMetric("Visceral fat", "", 0, { it.visceralFat?.toDouble() }, true),
-    BodyMetric("Subcutaneous fat", "%", 1, { it.subcutaneousFatPct }, true),
-    BodyMetric("Bone mass", BodyProfile.massUnit, 1, { it.boneMassKg?.let(BodyProfile::massValue) }),
-    BodyMetric("Protein", "%", 1, { it.proteinPct }, false),
-    BodyMetric("BMR", "kcal", 0, { it.bmrKcal?.toDouble() }),
-    BodyMetric("Metabolic age", "yr", 0, { it.metabolicAge?.toDouble() }, true)
+/** One body number: how to read it from an entry, and how to say where it sits ([band]). */
+private data class BodyMetric(
+    val label: String, val unit: String, val decimals: Int, val value: (BodyEntry) -> Double?, val goodDown: Boolean? = null,
+    val color: Color = BodyColor, val band: ((Double) -> BodyBand?)? = null
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+private fun bodyMetrics(male: Boolean, age: Int?, heightCm: Double?): List<BodyMetric> = listOf(
+    BodyMetric("Weight", BodyProfile.massUnit, 1, { BodyProfile.massValue(it.weightKg) }, true, BodyColor),
+    BodyMetric("Body fat", "%", 1, { it.bodyFatPct }, true, Color(0xFFFB923C)) { BodyStatus.bodyFat(it, male) },
+    BodyMetric("Muscle mass", BodyProfile.massUnit, 1, { it.muscleMassKg?.let(BodyProfile::massValue) }, false, Color(0xFFF472B6)),
+    BodyMetric("Skeletal muscle", "%", 1, { it.skeletalMusclePct }, false, Color(0xFFF472B6)) { BodyStatus.skeletalMuscle(it, male) },
+    BodyMetric("Lean mass", BodyProfile.massUnit, 1, { it.leanMassKg?.let(BodyProfile::massValue) }, false, MonitorColors.sdnn),
+    BodyMetric("Body water", "%", 1, { it.bodyWaterPct }, null, Color(0xFF38BDF8)) { BodyStatus.water(it, male) },
+    BodyMetric("BMI", "", 1, { it.bmi ?: BodyStatus.bmiFrom(it.weightKg, heightCm) }, true, MonitorColors.rmssd) { BodyStatus.bmi(it) },
+    BodyMetric("Visceral fat", "", 0, { it.visceralFat?.toDouble() }, true, Color(0xFFFB923C)) { BodyStatus.visceral(it.toInt()) },
+    BodyMetric("Subcutaneous fat", "%", 1, { it.subcutaneousFatPct }, true, Color(0xFFFB923C)) { BodyStatus.subcutaneous(it, male) },
+    BodyMetric("Bone mass", BodyProfile.massUnit, 1, { it.boneMassKg?.let(BodyProfile::massValue) }, null, Color(0xFFE5E7EB)),
+    BodyMetric("Protein", "%", 1, { it.proteinPct }, false, MonitorColors.good) { BodyStatus.protein(it) },
+    BodyMetric("BMR", "kcal", 0, { it.bmrKcal?.toDouble() }, null, MonitorColors.load),
+    BodyMetric("Metabolic age", "yr", 0, { it.metabolicAge?.toDouble() }, true, MonitorColors.pnn50) { BodyStatus.metabolicAge(it.toInt(), age) }
+)
+
+/** A band's color: standard / excellent green, acceptable yellow, low or high orange, very high red. */
+private fun bandColor(b: BodyBand): Color = when (b) {
+    BodyBand.Standard -> MonitorColors.good
+    BodyBand.Excellent -> MonitorColors.sdnn
+    BodyBand.Acceptable -> MonitorColors.rmssd
+    BodyBand.Low, BodyBand.High -> MonitorColors.load
+    BodyBand.VeryHigh -> MonitorColors.alarm
+}
+
 @Composable
 private fun BodyPage(onHealthConnect: () -> Unit, modifier: Modifier) {
     val all by MonitorHub.body.items.collectAsState()
     val lb by BodyProfile.pounds.collectAsState()
+    val male by BodyProfile.male.collectAsState()
+    val height by BodyProfile.heightCm.collectAsState()
+    val birth by BodyProfile.birthYear.collectAsState()
     val status by MonitorHub.scale.status.collectAsState()
     val busy by MonitorHub.scale.busy.collectAsState()
     var range by remember { mutableStateOf(Range.M3) }
@@ -117,100 +135,159 @@ private fun BodyPage(onHealthConnect: () -> Unit, modifier: Modifier) {
     val now = System.currentTimeMillis()
     val items = all.filter { now - it.timestampMs <= range.days * 86_400_000L }
     val latest = all.lastOrNull()
-    val metrics = remember(lb) { bodyMetrics() }
+    val metrics = remember(lb, male, height, birth) { bodyMetrics(male, BodyProfile.age(), height) }
     BoxWithConstraints(modifier) {
         val wide = maxWidth >= 1000.dp
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Panel("Weigh in", BodyColor, Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text(latest?.let { BodyProfile.weightText(it.weightKg) } ?: "--", color = MonitorColors.text, fontSize = 40.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                        Column {
-                            fun delta(days: Int): String? {
-                                val ref = all.lastOrNull { now - it.timestampMs >= days * 86_400_000L } ?: return null
-                                val d = BodyProfile.massValue(latest!!.weightKg) - BodyProfile.massValue(ref.weightKg)
-                                return "%+.1f %s vs %d d".format(d, BodyProfile.massUnit, days)
-                            }
-                            if (latest != null) {
-                                delta(7)?.let { Text(it, color = MonitorColors.label, fontSize = 13.sp) }
-                                delta(30)?.let { Text(it, color = MonitorColors.label, fontSize = 13.sp) }
-                                Text(latest.source, color = MonitorColors.dim, fontSize = 11.sp, maxLines = 1)
-                            }
-                        }
-                    }
-                    Text(status, color = if (busy) MonitorColors.warn else MonitorColors.label, fontSize = 13.sp)
-                    ChoiceRow {
-                        ChoiceChip(if (busy) "Cancel" else "⚖ Read ESF-551 scale", busy, BodyColor) { if (busy) MonitorHub.scale.cancel() else MonitorHub.scale.measure() }
-                        ChoiceChip("Health Connect (VeSync)", false, BodyColor) { onHealthConnect() }
-                    }
+            // Side by side (same height) only when wide; on a phone the weigh-in sizes itself, so its buttons never get squeezed flat.
+            // Matched by measuring both and giving each the taller height (intrinsic sizing can't measure the tile grids).
+            if (wide) {
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                var hA by remember { mutableStateOf(0) }
+                var hB by remember { mutableStateOf(0) }
+                val tall = with(density) { maxOf(hA, hB).toDp() }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WeighIn(all, latest, status, busy, onHealthConnect, recentRows = 4, modifier = Modifier.weight(1f).heightIn(min = tall).onSizeChanged { if (it.height > hA) hA = it.height })
+                    com.pulsepointlabs.sarahmonitor.ui.TitledPanel("Composition", BodyColor, Modifier.weight(1.3f).heightIn(min = tall).onSizeChanged { if (it.height > hB) hB = it.height }) { Composition(latest, metrics, onHealthConnect) }
                 }
-                if (wide) Panel("Composition", BodyColor, Modifier.weight(1f)) { Composition(latest) }
-            }
-            if (!wide) Panel("Composition", BodyColor, Modifier.fillMaxWidth()) { Composition(latest) }
-            Panel("Trend · $selected", BodyColor, Modifier.fillMaxWidth(), trailing = {
-                ChoiceRow { Range.entries.forEach { r -> ChoiceChip(r.label, r == range, BodyColor) { range = r } } }
+            } else WeighIn(all, latest, status, busy, onHealthConnect, recentRows = 0, modifier = Modifier.fillMaxWidth())
+            if (!wide) com.pulsepointlabs.sarahmonitor.ui.TitledPanel("Composition", BodyColor) { Composition(latest, metrics, onHealthConnect) }
+            com.pulsepointlabs.sarahmonitor.ui.TitledPanel("Trend · $selected", BodyColor, trailing = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Range.entries.forEach { r -> com.pulsepointlabs.sarahmonitor.ui.ActionButton(r.label, com.pulsepointlabs.sarahmonitor.ui.Intent.Quiet, filled = r == range) { range = r } }
+                }
             }) {
                 val m = metrics.first { it.label == selected }
                 val pts = items.mapNotNull { e -> m.value(e)?.let { e.timestampMs to it } }
-                if (pts.size < 2) Text("--", color = MonitorColors.label, fontSize = 13.sp)
+                if (pts.size < 2) Text(
+                    if (pts.isEmpty()) "No ${m.label.lowercase()} readings in this range yet." else "One reading so far. The trend appears from the second.",
+                    color = MonitorColors.label, fontSize = 14.sp
+                )
                 else TrendChart(
-                    listOf(Series(m.label, BodyColor, pts.map { it.first to it.second as Double? })),
+                    listOf(Series(m.label, m.color, pts.map { it.first to it.second as Double? })),
                     pts.first().first, maxOf(pts.last().first, pts.first().first + 86_400_000L),
                     Modifier.fillMaxWidth().height(if (wide) 260.dp else 200.dp), minSpan = 1.0, gapMs = Long.MAX_VALUE, decimals = m.decimals, dots = true
                 )
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = if (wide) 5 else 2) {
-                metrics.forEach { m ->
-                    val series = items.mapNotNull { e -> m.value(e)?.let { e.timestampMs to it } }
-                    MetricTile(m, series, m.label == selected, Modifier.weight(1f)) { selected = m.label }
-                }
+            // Every metric as a tile: value, where it sits, change over the range, its trend. Tap to chart it above.
+            val shown = metrics.filter { m -> m.label == "Weight" || all.any { m.value(it) != null } }
+            com.pulsepointlabs.sarahmonitor.ui.TileGrid(shown.size, minTileDp = if (wide) 170f else 150f) { i, mod ->
+                val m = shown[i]
+                val series = items.mapNotNull { e -> m.value(e)?.let { e.timestampMs to it } }
+                MetricTile(m, series, m.label == selected, if (range == Range.All) "all readings" else range.label, mod) { selected = m.label }
             }
+            if (shown.size < metrics.size) Text(
+                "${metrics.size - shown.size} more appear once a reading includes body composition (see Composition above).",
+                color = MonitorColors.label, fontSize = 13.sp
+            )
             ProfilePanel()
         }
     }
 }
 
+/** The latest weigh-in: the weight, its change over a week and a month, when and where it came from, a trend. */
 @Composable
-private fun MetricTile(m: BodyMetric, series: List<Pair<Long, Double>>, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun WeighIn(all: List<BodyEntry>, latest: BodyEntry?, status: String, busy: Boolean, onHealthConnect: () -> Unit, recentRows: Int, modifier: Modifier) {
+    val now = System.currentTimeMillis()
+    val height by BodyProfile.heightCm.collectAsState()
+    com.pulsepointlabs.sarahmonitor.ui.TitledPanel("Weigh in", BodyColor, modifier, trailing = {
+        latest?.let { com.pulsepointlabs.sarahmonitor.ui.Badge(com.pulsepointlabs.sarahmonitor.ui.agoLabel(it.timestampMs), MonitorColors.label) }
+    }) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(latest?.let { "%.1f".format(BodyProfile.massValue(it.weightKg)) } ?: "--", color = BodyColor, fontSize = 34.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                Text(" ${BodyProfile.massUnit}", color = MonitorColors.label, fontSize = 15.sp, modifier = Modifier.padding(bottom = 5.dp))
+            }
+            androidx.compose.foundation.layout.FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                fun delta(days: Int): Double? {
+                    val l = latest ?: return null
+                    val ref = all.lastOrNull { now - it.timestampMs >= days * 86_400_000L } ?: return null
+                    return BodyProfile.massValue(l.weightKg) - BodyProfile.massValue(ref.weightKg)
+                }
+                listOf(7, 30).forEach { days ->
+                    delta(days)?.let { d ->
+                        com.pulsepointlabs.sarahmonitor.ui.Badge("%+.1f %s vs %d d".format(d, BodyProfile.massUnit, days), if (kotlin.math.abs(d) < 0.25) MonitorColors.label else if (d < 0) MonitorColors.good else MonitorColors.load)
+                    }
+                }
+                latest?.let { l ->
+                    (l.bmi ?: BodyStatus.bmiFrom(l.weightKg, height))?.let { b -> com.pulsepointlabs.sarahmonitor.ui.Badge("BMI %.1f · %s".format(b, BodyStatus.bmi(b).label), bandColor(BodyStatus.bmi(b))) }
+                    if (l.source.isNotBlank()) com.pulsepointlabs.sarahmonitor.ui.Badge(l.source, MonitorColors.dim)
+                }
+            }
+        }
+        val recent = all.takeLast(30).map { BodyProfile.massValue(it.weightKg) }
+        if (recent.size >= 2) com.pulsepointlabs.sarahmonitor.ui.Sparkline(recent, BodyColor, Modifier.fillMaxWidth().height(36.dp))
+        Text(status, color = if (busy) MonitorColors.warn else MonitorColors.label, fontSize = 13.sp, maxLines = 2)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.pulsepointlabs.sarahmonitor.ui.ActionButton(if (busy) "Cancel reading" else "Read the scale", if (busy) com.pulsepointlabs.sarahmonitor.ui.Intent.Caution else com.pulsepointlabs.sarahmonitor.ui.Intent.Go, Modifier.weight(1f), filled = !busy) {
+                if (busy) MonitorHub.scale.cancel() else MonitorHub.scale.measure()
+            }
+            com.pulsepointlabs.sarahmonitor.ui.ActionButton("Sync Health Connect", com.pulsepointlabs.sarahmonitor.ui.Intent.Primary, Modifier.weight(1f)) { onHealthConnect() }
+        }
+        // Wide screens: the last few weigh-ins with the change from the one before, beside the composition card.
+        val recentList = all.takeLast(recentRows + 1)
+        if (recentRows > 0 && recentList.size >= 2) {
+            Text("Recent weigh-ins", color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+            recentList.zipWithNext().reversed().forEach { (before, e) ->
+                val d = BodyProfile.massValue(e.weightKg) - BodyProfile.massValue(before.weightKg)
+                Row(
+                    Modifier.fillMaxWidth().background(MonitorColors.panelBorder.copy(alpha = 0.25f), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    com.pulsepointlabs.sarahmonitor.ui.Badge(java.time.Instant.ofEpochMilli(e.timestampMs).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("EEE MMM d")), BodyColor)
+                    Text("%.1f %s".format(BodyProfile.massValue(e.weightKg), BodyProfile.massUnit), color = MonitorColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+                    e.bodyFatPct?.let { Text("fat %.1f%%".format(it), color = MonitorColors.label, fontSize = 13.sp) }
+                    com.pulsepointlabs.sarahmonitor.ui.Badge("%+.1f".format(d), if (kotlin.math.abs(d) < 0.25) MonitorColors.label else if (d < 0) MonitorColors.good else MonitorColors.load)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(m: BodyMetric, series: List<Pair<Long, Double>>, selected: Boolean, rangeLabel: String, modifier: Modifier, onClick: () -> Unit) {
     val last = series.lastOrNull()?.second
     val first = series.firstOrNull()?.second
     val change = if (last != null && first != null && series.size >= 2) last - first else null
     val tone = when {
         change == null || m.goodDown == null || kotlin.math.abs(change) < 1e-6 -> MonitorColors.label
         (change < 0) == m.goodDown -> MonitorColors.good
-        else -> MonitorColors.warn
+        else -> MonitorColors.load
     }
-    Column(
-        modifier
-            .background(if (selected) BodyColor.copy(alpha = 0.12f) else MonitorColors.panel, RoundedCornerShape(10.dp))
-            .border(1.dp, if (selected) BodyColor else MonitorColors.panelBorder, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(10.dp)
-    ) {
-        Text(m.label, color = MonitorColors.label, fontSize = 12.sp, maxLines = 1)
-        Text(last?.let { "%.${m.decimals}f".format(it) + if (m.unit.isNotEmpty()) " ${m.unit}" else "" } ?: "--", color = MonitorColors.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1)
-        Text(change?.let { "%+.${m.decimals}f in range".format(it) } ?: " ", color = tone, fontSize = 11.sp)
-        Canvas(Modifier.fillMaxWidth().height(28.dp)) {
-            if (series.size < 2) return@Canvas
-            val lo = series.minOf { it.second }; val hi = series.maxOf { it.second }
-            val span = (hi - lo).takeIf { it > 1e-9 } ?: 1.0
-            val t0 = series.first().first; val t1 = series.last().first.coerceAtLeast(t0 + 1)
-            val p = Path()
-            series.forEachIndexed { i, (t, v) ->
-                val x = (t - t0).toFloat() / (t1 - t0) * size.width
-                val y = size.height - ((v - lo) / span).toFloat() * size.height
-                if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
-            }
-            drawPath(p, BodyColor, style = Stroke(1.8f * density, cap = StrokeCap.Round))
-        }
-    }
+    val band = last?.let { m.band?.invoke(it) }
+    com.pulsepointlabs.sarahmonitor.ui.StatTile(
+        m.label, last?.let { "%.${m.decimals}f".format(it) } ?: "--", m.color, modifier, unit = m.unit,
+        status = band?.let { it.label to bandColor(it) },
+        sub = change?.let { c ->
+            val shown = "%.${m.decimals}f".format(kotlin.math.abs(c))
+            (if (kotlin.math.abs(c) < 0.5 * Math.pow(10.0, -m.decimals.toDouble())) "Steady over $rangeLabel" else "${if (c > 0) "▲" else "▼"} $shown${if (m.unit.isNotBlank() && m.unit != "yr") " ${m.unit}" else ""} over $rangeLabel") to tone
+        },
+        trend = series.map { it.second }, selected = selected, onClick = onClick
+    )
 }
 
-/** Where the weight is: fat, muscle, bone and the rest, as one bar plus labeled values. */
+/** Where the weight is (fat, muscle, bone, the rest) as one bar, then each composition number with where it sits. */
 @Composable
-private fun Composition(e: BodyEntry?) {
+private fun Composition(e: BodyEntry?, metrics: List<BodyMetric>, onHealthConnect: () -> Unit) {
+    val height by BodyProfile.heightCm.collectAsState()
+    val birth by BodyProfile.birthYear.collectAsState()
     if (e?.bodyFatPct == null) {
-        Text("--", color = MonitorColors.label, fontSize = 13.sp)
+        Text(
+            if (e == null) "No weigh-in yet." else "The last reading was weight only, so there's no body composition yet.",
+            color = MonitorColors.text, fontSize = 14.sp
+        )
+        val steps = buildList {
+            if (height == null || birth == null) add("Add your height and birth year in Body profile below (the scale's math needs them).")
+            add("Step on barefoot so the scale can measure body impedance, then tap Read the scale.")
+            add("Or sync from the VeSync app through Health Connect, which brings its full composition.")
+        }
+        steps.forEachIndexed { i, t ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                com.pulsepointlabs.sarahmonitor.ui.Badge("${i + 1}", BodyColor, strong = true)
+                Text(t, color = MonitorColors.label, fontSize = 14.sp, lineHeight = 19.sp)
+            }
+        }
+        com.pulsepointlabs.sarahmonitor.ui.ActionButton("Sync Health Connect", com.pulsepointlabs.sarahmonitor.ui.Intent.Primary) { onHealthConnect() }
         return
     }
     val fatKg = e.weightKg * e.bodyFatPct / 100
@@ -221,7 +298,7 @@ private fun Composition(e: BodyEntry?) {
         Triple("Fat", fatKg, Color(0xFFFB923C)), Triple("Muscle", muscle, Color(0xFFF472B6)),
         Triple("Bone", bone, Color(0xFFE5E7EB)), Triple("Other", other, MonitorColors.dim)
     ).filter { it.second > 0.01 }
-    Canvas(Modifier.fillMaxWidth().height(26.dp)) {
+    Canvas(Modifier.fillMaxWidth().height(22.dp)) {
         var x = 0f
         parts.forEach { (_, kg, c) ->
             val w = (kg / e.weightKg).toFloat() * size.width
@@ -229,19 +306,19 @@ private fun Composition(e: BodyEntry?) {
             x += w
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        parts.forEach { (l, kg, c) ->
-            Column {
-                Text(l, color = c, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text("%.1f %s".format(BodyProfile.massValue(kg), BodyProfile.massUnit), color = MonitorColors.text, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
-                Text("${(kg / e.weightKg * 100).toInt()}%", color = MonitorColors.label, fontSize = 11.sp)
-            }
-        }
+    com.pulsepointlabs.sarahmonitor.ui.TileGrid(parts.size, minTileDp = 90f, gap = 6.dp) { i, mod ->
+        val (l, kg, c) = parts[i]
+        com.pulsepointlabs.sarahmonitor.ui.StatTile(l, "%.1f".format(BodyProfile.massValue(kg)), c, mod, unit = BodyProfile.massUnit,
+            sub = "${(kg / e.weightKg * 100).toInt()}% of weight" to MonitorColors.label)
     }
-    Text(
-        listOfNotNull(e.bodyWaterPct?.let { "water %.1f%%".format(it) }, e.visceralFat?.let { "visceral $it" }, e.bmrKcal?.let { "BMR $it kcal" }, e.metabolicAge?.let { "metabolic age $it" }).joinToString(" · "),
-        color = MonitorColors.label, fontSize = 12.sp
-    )
+    // The composition numbers with a band (like the scale app's Standard / Excellent labels).
+    val rated = metrics.filter { it.band != null && it.label != "BMI" }.mapNotNull { m -> m.value(e)?.let { v -> m to v } }
+    com.pulsepointlabs.sarahmonitor.ui.TileGrid(rated.size, minTileDp = 130f, gap = 6.dp) { i, mod ->
+        val (m, v) = rated[i]
+        val b = m.band?.invoke(v)
+        com.pulsepointlabs.sarahmonitor.ui.StatTile(m.label, "%.${m.decimals}f".format(v), m.color, mod, unit = m.unit, status = b?.let { it.label to bandColor(it) })
+    }
+    e.bmrKcal?.let { com.pulsepointlabs.sarahmonitor.ui.Badge("BMR $it kcal / day", MonitorColors.load) }
 }
 
 @Composable
@@ -256,10 +333,10 @@ private fun ProfilePanel() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(heightText, { heightText = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text(if (lb) "Height (in)" else "Height (cm)") }, singleLine = true, modifier = Modifier.width(140.dp))
             OutlinedTextField(birthText, { birthText = it.filter(Char::isDigit).take(4) }, label = { Text("Birth year") }, singleLine = true, modifier = Modifier.width(120.dp))
-            TextButton(onClick = {
+            com.pulsepointlabs.sarahmonitor.ui.ActionButton("Save", com.pulsepointlabs.sarahmonitor.ui.Intent.Go, filled = true) {
                 val h = heightText.toDoubleOrNull()?.let { if (lb) it * 2.54 else it }?.takeIf { it in 100.0..250.0 }
                 BodyProfile.save(h, birthText.toIntOrNull()?.takeIf { it in 1920..2015 }, male, lb)
-            }) { Text("Save") }
+            }
         }
         ChoiceRow {
             ChoiceChip("Male", male, BodyColor) { BodyProfile.save(height, birth, true, lb) }

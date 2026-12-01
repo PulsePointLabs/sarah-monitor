@@ -1,5 +1,11 @@
 package com.pulsepointlabs.sarahmonitor.response
 
+import androidx.compose.foundation.layout.size
+
+import androidx.compose.foundation.layout.fillMaxHeight
+
+import androidx.compose.ui.draw.clipToBounds
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -486,23 +492,55 @@ fun SarahLiveCard() {
     val status by MonitorHub.coach.status.collectAsState()
     val running = MonitorHub.session.collectAsState().value?.let { com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(it.category) }
     val s = LocalCardScale.current
-    com.pulsepointlabs.sarahmonitor.ui.FitColumn(Modifier.fillMaxSize(), gap = 5.dp) {
-        fixed { CardTitle("Sarah", ClimaxPink) { Pill(if (on) "On" else "Off", ClimaxPink, on) { ResponseSettings.setCoachOn(!on) } } }
-        flex(minDp = 20f) { Text(
-            last?.let { "“$it”" } ?: if (!on) "Live feedback is off." else status, color = if (last != null) MonitorColors.text else MonitorColors.label,
-            fontSize = s.sp(if (last != null) 15f else 12f), lineHeight = s.sp(if (last != null) 20f else 16f), maxLines = 4, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxSize()
-        ) }
-        // Session type and how she talks: one tidy row each, choices in a menu (no stack of pills).
-        // A general (non-sexual) recording says so, instead of a leftover "Masturbation" from the last sexual session.
-        if (running != null && !running.sexual) fixed { MenuPill("Session", running.label, listOf(running.label), Modifier.fillMaxWidth()) { } }
-        else fixed { MenuPill("Session", ctx.label, SessionContext.entries.map { it.label }, Modifier.fillMaxWidth()) { i -> ResponseSettings.setContext(SessionContext.entries[i]) } }
-        fixed(drop = 1) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            MenuPill("", mode.label, CoachMode.entries.map { it.label }, Modifier.weight(1f)) { i -> ResponseSettings.setMode(CoachMode.entries[i]) }
-            Pill("▶ Ask", ClimaxPink, false) { MonitorHub.coach.askNow() }
-        } }
+    // What she's said lately (live feedback, replies, stress check-ins), newest first: the card's main space.
+    val earlier = remember(last) {
+        com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(20).filter { it.who == "sarah" && it.text != last }.takeLast(4).reversed()
+    }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        val sideBySide = maxWidth >= 300.dp
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            CardTitle("Sarah", ClimaxPink) { Pill(if (on) "On" else "Off", ClimaxPink, on) { ResponseSettings.setCoachOn(!on) } }
+            // Session type and how she talks, right under the title (a general recording says so).
+            val sessionPill: @Composable (Modifier) -> Unit = { m ->
+                if (running != null && !running.sexual) MenuPill("Session", running.label, listOf(running.label), m) { }
+                else MenuPill("Session", ctx.label, SessionContext.entries.map { it.label }, m) { i -> ResponseSettings.setContext(SessionContext.entries[i]) }
+            }
+            if (sideBySide) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                sessionPill(Modifier.weight(1.2f))
+                MenuPill("", mode.label, CoachMode.entries.map { it.label }, Modifier.weight(1f)) { i -> ResponseSettings.setMode(CoachMode.entries[i]) }
+                Pill("▶ Ask", ClimaxPink, false) { MonitorHub.coach.askNow() }
+            } else {
+                sessionPill(Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    MenuPill("", mode.label, CoachMode.entries.map { it.label }, Modifier.weight(1f)) { i -> ResponseSettings.setMode(CoachMode.entries[i]) }
+                    Pill("▶ Ask", ClimaxPink, false) { MonitorHub.coach.askNow() }
+                }
+            }
+            // Her latest line in a bubble, then what she said before, as much as fits.
+            Column(Modifier.fillMaxWidth().weight(1f).androidxClip(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (last != null) Text(
+                    "“$last”", color = MonitorColors.text, fontSize = s.sp(15f), lineHeight = s.sp(20f), maxLines = 4, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().background(ClimaxPink.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                        .border(1.dp, ClimaxPink.copy(alpha = 0.4f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+                else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(8.dp).background(if (on) MonitorColors.good else MonitorColors.dim, androidx.compose.foundation.shape.CircleShape))
+                    Text(if (!on) "Live feedback is off · tap On and she'll talk you through it" else status,
+                        color = MonitorColors.label, fontSize = s.sp(13f), lineHeight = s.sp(17f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (earlier.isNotEmpty()) Text("Earlier", color = ClimaxPink.copy(alpha = 0.8f), fontSize = s.sp(13f), fontWeight = FontWeight.Bold)
+                earlier.forEach { l ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(com.pulsepointlabs.sarahmonitor.ui.agoLabel(l.t), color = MonitorColors.dim, fontSize = s.sp(13f), maxLines = 1)
+                        Text(l.text, color = MonitorColors.label, fontSize = s.sp(13f), lineHeight = s.sp(17f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
     }
 }
+
+private fun Modifier.androidxClip(): Modifier = this.then(Modifier.clipToBounds())
 
 @Composable
 fun QuickMarksCard() {
@@ -516,22 +554,35 @@ fun QuickMarksCard() {
         activities.isNotEmpty() -> com.pulsepointlabs.sarahmonitor.session.Activity.quickMarks(activities)
         ctx == SessionContext.Exploration -> listOf("insert", "resistance", "landmark", "erection", "sensation", "urge", "remove")
         else -> listOf("arousal", "plateau", "near", "orgasm", "ejaculation", "resolution")
-    }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        CardTitle("Mark", MonitorColors.text)
-        com.pulsepointlabs.sarahmonitor.ui.ChoiceRow {
-            ids.forEach { id ->
-                val type = MarkerTypes.all.firstOrNull { it.id == id } ?: return@forEach
-                val color = markerColor(id)
-                Text(
-                    type.label, color = if (session != null) color else color.copy(alpha = 0.4f), fontSize = s.sp(14f), fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .heightIn(min = 36.dp)
-                        .background(color.copy(alpha = 0.1f), RoundedCornerShape(18.dp))
-                        .border(1.dp, color.copy(alpha = if (session != null) 0.7f else 0.25f), RoundedCornerShape(18.dp))
-                        .clickable(enabled = session != null) { MonitorHub.markEvent(System.currentTimeMillis(), setOf(id), "") }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                )
+    }.mapNotNull { id -> MarkerTypes.all.firstOrNull { it.id == id } }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        CardTitle("Mark", MonitorColors.text) {
+            if (session == null) Text("start a recording to mark", color = MonitorColors.dim, fontSize = s.sp(13f), maxLines = 1)
+        }
+        // The marks as an even grid of big buttons that fills the card (no empty space under a row of pills).
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            val cols = (maxWidth.value / 130f).toInt().coerceIn(1, 4).coerceAtMost(ids.size.coerceAtLeast(1))
+            val rows = (ids.size + cols - 1) / cols
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ids.chunked(cols).forEach { row ->
+                    Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { type ->
+                            val color = markerColor(type.id)
+                            Box(
+                                Modifier.weight(1f).fillMaxHeight().heightIn(min = 34.dp)
+                                    .background(color.copy(alpha = if (session != null) 0.14f else 0.05f), RoundedCornerShape(12.dp))
+                                    .border(1.dp, color.copy(alpha = if (session != null) 0.75f else 0.25f), RoundedCornerShape(12.dp))
+                                    .clickable(enabled = session != null) { MonitorHub.markEvent(System.currentTimeMillis(), setOf(type.id), "") },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(type.label, color = if (session != null) color else color.copy(alpha = 0.4f), fontSize = s.sp(15f), fontWeight = FontWeight.Bold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            }
+                        }
+                        repeat(cols - row.size) { Box(Modifier.weight(1f)) }
+                    }
+                }
+                if (rows == 0) Unit
             }
         }
     }

@@ -14,6 +14,7 @@ import kotlin.math.sin
 object SampleSession {
     const val TITLE = "Sample session (synthetic)"
     const val EXPLORATION_TITLE = "Sample exploration (synthetic)"
+    const val DAY_TITLE = "Sample day (synthetic)"
 
     /** Everything a synthetic session is made of (also used by the tests, without a database). */
     class Parts(val session: SessionEntity, val hr: List<HrSampleEntity>, val pelvic: List<PelvicSampleEntity>, val markers: List<MarkerEntity>) {
@@ -94,6 +95,67 @@ object SampleSession {
         dao.insertPelvic(p.pelvic)
         p.markers.forEach { dao.upsertMarker(it) }
         dao.upsertSession(SessionAnalysis.summarize(p.session, p.hr, emptyList(), p.pelvic, p.markers.size, p.markers))
+        return id
+    }
+
+    /**
+     * A made-up ordinary day (General session, 2 h): calm, then rushing through chores with stress and fidgeting up,
+     * an HRV drop while frustrated, a cigarette break, then settling. Spoken notes along the way. For looking over
+     * the session review (zoom, tooltips, alerts) without a real day's data.
+     */
+    suspend fun addDay(dao: SessionDao): String {
+        val id = UUID.randomUUID().toString()
+        val t0 = System.currentTimeMillis() - 5 * 3_600_000L
+        val hr = mutableListOf<HrSampleEntity>()
+        var s = 0
+        fun add(bpm: Double, rmssd: Double, stress: Int, breaths: Double, motion: Double) {
+            val wobble = 2.5 * sin(s / 23.0) + 1.5 * sin(s / 7.0)
+            hr += HrSampleEntity(
+                sessionId = id, timestampMs = t0 + s * 1000L, bpm = (bpm + wobble).toInt(), rmssdMs = rmssd + 1.5 * sin(s / 31.0),
+                sdnnMs = rmssd * 1.6 + 3 * sin(s / 47.0), pnn50Percent = (rmssd / 4).coerceAtMost(20.0), load = ((bpm - 70) * 2).toInt().coerceIn(0, 100),
+                contact = true, stress = stress.coerceIn(0, 100), breathsPerMin = breaths + 0.6 * sin(s / 19.0),
+                motionMg = motion + (if (s % 37 == 0) 140.0 else 0.0), breathSource = "ecg"
+            )
+            s++
+        }
+        fun ramp(seconds: Int, from: DoubleArray, to: DoubleArray) = repeat(seconds) { i ->
+            val f = i.toDouble() / seconds
+            fun v(k: Int) = from[k] + (to[k] - from[k]) * f
+            add(v(0), v(1), v(2).toInt(), v(3), v(4))
+        }
+        val calm = doubleArrayOf(72.0, 30.0, 12.0, 12.0, 20.0)
+        val rush = doubleArrayOf(96.0, 14.0, 55.0, 17.0, 90.0)
+        val drop = doubleArrayOf(101.0, 7.0, 68.0, 18.0, 60.0)
+        val settle = doubleArrayOf(78.0, 24.0, 22.0, 13.0, 25.0)
+        ramp(1_800, calm, calm)
+        ramp(300, calm, rush); ramp(1_200, rush, rush)
+        ramp(180, rush, drop); ramp(720, drop, drop)
+        ramp(600, drop, settle); ramp(600, settle, settle)
+        ramp(300, settle, calm); ramp(1_500, calm, calm)
+        fun note(minute: Int, types: String, label: String, words: String, measures: String = "{}", answer: String? = null) = MarkerEntity(
+            UUID.randomUUID().toString(), id, t0 + minute * 60_000L, types, label, words,
+            snapshot = """{"voice":{"raw":"Sarah, ${words.replace("\"", "")}","measures":$measures${answer?.let { ",\"answer\":\"$it\"" } ?: ""}}}"""
+        )
+        val markers = listOf(
+            note(3, "activity,substance", "Activity + Substance", "Starting the day, coffee and emails.", """{"substance":"caffeine","substance_detail":"coffee"}"""),
+            note(33, "activity", "Activity", "Rushing to finish the chores before the call."),
+            note(58, "state", "How I feel", "Frustrated, the code still isn't working.", answer = "That's a lot at once. Your breathing's up, so a slower breath out might help before you dig back in."),
+            note(76, "activity,substance", "Activity + Substance", "Cigarette break on the porch.", """{"substance":"nicotine","substance_detail":"cigarette"}"""),
+            note(96, "state", "How I feel", "Feeling calmer now, the dogs are asleep.", answer = "Good. You've come down a long way from that stretch around the call.")
+        )
+        val end = t0 + s * 1000L
+        val session = SessionEntity(id, DAY_TITLE, t0, end, category = SessionCategory.General.name)
+        dao.upsertSession(session)
+        dao.insertHr(hr)
+        markers.forEach { dao.upsertMarker(it) }
+        val summed = SessionAnalysis.summarize(session, hr, emptyList(), emptyList(), markers.size, markers)
+        // No beat-to-beat intervals in made-up data, so the summary takes HRV from the per-second readings.
+        fun mid(v: List<Double>) = v.sorted()[v.size / 2]
+        dao.upsertSession(summed.copy(
+            rmssdMs = summed.rmssdMs ?: mid(hr.mapNotNull { it.rmssdMs }),
+            sdnnMs = summed.sdnnMs ?: mid(hr.mapNotNull { it.sdnnMs }),
+            pnn50Percent = summed.pnn50Percent ?: mid(hr.mapNotNull { it.pnn50Percent })
+        ))
         return id
     }
 

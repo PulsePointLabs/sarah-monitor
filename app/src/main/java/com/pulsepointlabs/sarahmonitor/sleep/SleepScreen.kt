@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -60,6 +62,12 @@ import java.time.format.DateTimeFormatter
 
 val SleepColor = Color(0xFF818CF8)
 
+/** Good / fair / poor for a sleep number. */
+private fun sleepGood(good: Boolean, fair: Boolean): Color = when { good -> MonitorColors.good; fair -> MonitorColors.warn; else -> MonitorColors.alarm }
+
+/** A sleep score's color: 80+ good, 60+ fair, below that poor. */
+fun scoreColor(score: Int): Color = sleepGood(score >= 80, score >= 60)
+
 fun stageColor(s: SleepStage): Color = when (s) {
     SleepStage.Wake -> Color(0xFFFBBF24)
     SleepStage.Rem -> Color(0xFF38BDF8)
@@ -69,6 +77,7 @@ fun stageColor(s: SleepStage): Color = when (s) {
 
 private val clock = DateTimeFormatter.ofPattern("h:mm a")
 private val day = DateTimeFormatter.ofPattern("EEE MMM d")
+private val shortDay = DateTimeFormatter.ofPattern("M/d")
 private fun at(ms: Long, f: DateTimeFormatter) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(f)
 private fun hm(min: Int) = "${min / 60}h ${"%02d".format(min % 60)}m"
 
@@ -136,12 +145,13 @@ private fun LiveNight(startMs: Long, live: List<SleepEpoch>) {
     LaunchedEffect(Unit) { while (true) { delay(1_000L); now = System.currentTimeMillis() } }
     val heart by MonitorHub.heart.collectAsState()
     val last = live.lastOrNull()
-    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-        Big("Since", at(startMs, clock), MonitorColors.text)
-        Big("Elapsed", hm(((now - startMs) / 60_000).toInt()), MonitorColors.text)
-        Big("HR", heart.heartRate?.toString() ?: "--", MonitorColors.hr)
-        Big("Stage", last?.stage?.label ?: "…", last?.let { stageColor(it.stage) } ?: MonitorColors.label)
-    }
+    val live4 = listOf(
+        Triple("Since", at(startMs, clock), SleepColor),
+        Triple("Elapsed", hm(((now - startMs) / 60_000).toInt()), SleepColor),
+        Triple("HR", heart.heartRate?.toString() ?: "--", MonitorColors.hr),
+        Triple("Stage", last?.stage?.label ?: "…", last?.let { stageColor(it.stage) } ?: MonitorColors.label)
+    )
+    com.pulsepointlabs.sarahmonitor.ui.TileGrid(live4.size, minTileDp = 110f) { i, m -> com.pulsepointlabs.sarahmonitor.ui.StatTile(live4[i].first, live4[i].second, live4[i].third, m) }
     Text(
         listOfNotNull(last?.breathsPerMin?.let { "breathing %.0f/min".format(it) }, last?.position?.takeIf { it != BodyPosition.Unknown }?.label, last?.rmssd?.let { "RMSSD %.0f".format(it) })
             .joinToString(" · ").ifBlank { "First epochs arrive after 30 s" },
@@ -186,46 +196,51 @@ private fun CalibrationPanel(modifier: Modifier) {
 @Composable
 private fun NightDetail(n: NightSummary, epochs: List<SleepEpoch>, wide: Boolean) {
     Panel("${at(n.startMs, day)} · ${at(n.startMs, clock)}–${at(n.endMs, clock)}", Modifier.fillMaxWidth(), trailing = {
-        ChoiceChip("Delete", false, MonitorColors.alarm) { MonitorHub.sleepStore.delete(n.startMs) }
+        com.pulsepointlabs.sarahmonitor.ui.ActionButton("Delete night", com.pulsepointlabs.sarahmonitor.ui.Intent.Danger) { MonitorHub.sleepStore.delete(n.startMs) }
     }) {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             ScoreRing(n.score, Modifier.size(if (wide) 130.dp else 104.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Big("Asleep", hm(n.asleepMin), MonitorColors.text)
-                    Big("Efficiency", "${n.efficiency}%", MonitorColors.text)
-                    if (wide) Big("To fall asleep", "${n.latencyMin} min", MonitorColors.text)
-                    if (wide) Big("Awake after onset", "${n.wasoMin} min", MonitorColors.text)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                val head = listOfNotNull(
+                    Triple("Asleep", hm(n.asleepMin), SleepColor),
+                    Triple("Efficiency", "${n.efficiency}%", sleepGood(n.efficiency >= 85, n.efficiency >= 75)),
+                    Triple("To fall asleep", "${n.latencyMin} min", sleepGood(n.latencyMin <= 20, n.latencyMin <= 45)),
+                    Triple("Awake in night", "${n.wasoMin} min", sleepGood(n.wasoMin <= 20, n.wasoMin <= 45))
+                )
+                com.pulsepointlabs.sarahmonitor.ui.TileGrid(head.size, minTileDp = 105f) { i, m ->
+                    val (l, v, c) = head[i]
+                    com.pulsepointlabs.sarahmonitor.ui.StatTile(l, v, c, m)
                 }
                 StageBar(n)
             }
         }
         if (epochs.isNotEmpty()) {
-            Text("Stages", color = MonitorColors.label, fontSize = 12.sp)
+            Text("Stages", color = MonitorColors.label, fontSize = 13.sp)
             Hypnogram(epochs, Modifier.fillMaxWidth().height(if (wide) 140.dp else 110.dp))
             Lines(epochs, n, Modifier.fillMaxWidth().height(if (wide) 200.dp else 170.dp))
         }
+        // Each detail as a tile: label, the value in its color with its unit, centered; even rows.
+        data class T(val label: String, val value: String, val unit: String, val color: Color)
         val tiles = listOfNotNull(
-            "Avg HR asleep" to (n.avgHr?.let { "%.0f".format(it) } ?: "--"),
-            "Lowest HR" to (n.minHr?.let { "%.0f".format(it) } ?: "--"),
-            "RMSSD" to (n.avgRmssd?.let { "%.0f ms".format(it) } ?: "--"),
-            "Breathing" to (n.avgBreaths?.let { "%.1f /min".format(it) } ?: "--"),
-            "Wake bouts" to "${n.wakeBouts}",
-            "Position changes" to "${n.positionChanges}",
-            n.spo2Avg?.let { "SpO2 avg" to "%.1f%%".format(it) },
-            n.spo2Min?.let { "SpO2 low" to "$it%" },
-            n.spo2Below90Min?.let { "SpO2 < 90%" to "$it min" }
+            T("Avg HR asleep", n.avgHr?.let { "%.0f".format(it) } ?: "--", "bpm", MonitorColors.hr),
+            T("Lowest HR", n.minHr?.let { "%.0f".format(it) } ?: "--", "bpm", MonitorColors.sdnn),
+            T("RMSSD", n.avgRmssd?.let { "%.0f".format(it) } ?: "--", "ms", MonitorColors.rmssd),
+            T("Breathing", n.avgBreaths?.let { "%.1f".format(it) } ?: "--", "/min", MonitorColors.pelvic),
+            T("Wake bouts", "${n.wakeBouts}", "", stageColor(SleepStage.Wake)),
+            T("Turns", "${n.positionChanges}", "", MonitorColors.load),
+            n.spo2Avg?.let { T("SpO2 avg", "%.1f".format(it), "%", SpO2Color) },
+            n.spo2Min?.let { T("SpO2 low", "$it", "%", if (it < 90) MonitorColors.warn else SpO2Color) },
+            n.spo2Below90Min?.let { T("SpO2 < 90%", "$it", "min", if (it > 0) MonitorColors.warn else SpO2Color) }
         )
-        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            tiles.forEach { (l, v) ->
-                Column(Modifier.background(MonitorColors.background, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
-                    Text(l, color = MonitorColors.label, fontSize = 11.sp)
-                    Text(v, color = MonitorColors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                }
-            }
+        com.pulsepointlabs.sarahmonitor.ui.TileGrid(tiles.size, minTileDp = 120f) { i, m ->
+            val t = tiles[i]
+            com.pulsepointlabs.sarahmonitor.ui.StatTile(t.label, t.value, t.color, m, unit = t.unit)
         }
         val pos = n.positionMin.filter { it.value > 0 }
-        if (pos.isNotEmpty()) Text("Position: " + pos.entries.sortedByDescending { it.value }.joinToString(" · ") { "${it.key.label} ${hm(it.value)}" }, color = MonitorColors.label, fontSize = 12.sp)
+        if (pos.isNotEmpty()) androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Position", color = MonitorColors.label, fontSize = 13.sp)
+            pos.entries.sortedByDescending { it.value }.forEach { com.pulsepointlabs.sarahmonitor.ui.Badge("${it.key.label} ${hm(it.value)}", SleepColor) }
+        }
     }
 }
 
@@ -238,8 +253,8 @@ private fun ScoreRing(score: Int, modifier: Modifier) {
             drawArc(SleepColor, -90f, 360f * score / 100f, false, Offset(st / 2, st / 2), Size(size.width - st, size.height - st), style = Stroke(st, cap = StrokeCap.Round))
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("$score", color = MonitorColors.text, fontSize = 32.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-            Text("sleep score", color = MonitorColors.label, fontSize = 11.sp)
+            Text("$score", color = scoreColor(score), fontSize = 32.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Text("sleep score", color = MonitorColors.label, fontSize = 13.sp)
         }
     }
 }
@@ -255,9 +270,9 @@ private fun StageBar(n: NightSummary) {
             x += w
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(SleepStage.Deep, SleepStage.Light, SleepStage.Rem, SleepStage.Wake).forEach { s ->
-            Text("${s.label} ${hm(n.stageMin[s] ?: 0)}", color = stageColor(s), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            com.pulsepointlabs.sarahmonitor.ui.Badge("${s.label} ${hm(n.stageMin[s] ?: 0)}", stageColor(s))
         }
     }
 }
@@ -265,7 +280,8 @@ private fun StageBar(n: NightSummary) {
 /** Classic hypnogram: awake on top, deep at the bottom. */
 @Composable
 private fun Hypnogram(epochs: List<SleepEpoch>, modifier: Modifier) {
-    Canvas(modifier) {
+    Box(modifier) {
+    Canvas(Modifier.fillMaxSize()) {
         val t0 = epochs.first().startMs
         val t1 = epochs.last().startMs + 30_000L
         val lane = size.height / 4
@@ -275,6 +291,39 @@ private fun Hypnogram(epochs: List<SleepEpoch>, modifier: Modifier) {
             drawRoundRect(stageColor(e.stage), Offset(x(e.startMs), lane * e.stage.lane + lane * 0.15f), Size((x(e.startMs + 30_000L) - x(e.startMs)).coerceAtLeast(1f) + 0.5f, lane * 0.7f), CornerRadius(2f))
         }
         hourTicks(t0, t1)
+    }
+    // Which lane is which, tucked at the left of each lane.
+    Column(Modifier.fillMaxSize()) {
+        SleepStage.entries.sortedBy { it.lane }.forEach { st ->
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.CenterStart) {
+                Text(st.label, color = stageColor(st), fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.background(MonitorColors.panel.copy(alpha = 0.85f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
+            }
+        }
+    }
+    }
+}
+
+/** Hour labels under the night's graphs, each centered on its hour line (every other hour on long nights). */
+@Composable
+private fun TimeAxis(t0: Long, t1: Long) {
+    val hour = 3_600_000L
+    val hours = generateSequence((t0 / hour + 1) * hour) { it + hour }.takeWhile { it < t1 }.toList()
+    val step = if (hours.size > 7) 2 else 1
+    val shown = hours.filterIndexed { i, _ -> i % step == 0 }
+    val fmt = DateTimeFormatter.ofPattern("h a")
+    androidx.compose.ui.layout.Layout(
+        content = { shown.forEach { Text(at(it, fmt), color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, softWrap = false) } },
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+    ) { ms, c ->
+        val ps = ms.map { it.measure(c.copy(minWidth = 0)) }
+        val h = ps.maxOfOrNull { it.height } ?: 0
+        layout(c.maxWidth, h) {
+            ps.forEachIndexed { i, p ->
+                val cx = (shown[i] - t0).toFloat() / (t1 - t0) * c.maxWidth
+                p.place((cx - p.width / 2f).toInt().coerceIn(0, (c.maxWidth - p.width).coerceAtLeast(0)), 0)
+            }
+        }
     }
 }
 
@@ -293,11 +342,11 @@ private fun DrawScope.hourTicks(t0: Long, t1: Long) {
 private fun Lines(epochs: List<SleepEpoch>, n: NightSummary, modifier: Modifier) {
     val spo2 = MonitorHub.spo2.items.collectAsState().value.filter { it.timestampMs in n.startMs..n.endMs }
     Column(modifier) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("HR", color = MonitorColors.hr, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            Text("Breathing", color = MonitorColors.pelvic, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            if (spo2.isNotEmpty()) Text("SpO2", color = SpO2Color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            Text("Movement", color = MonitorColors.load, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            com.pulsepointlabs.sarahmonitor.ui.Badge("HR", MonitorColors.hr)
+            com.pulsepointlabs.sarahmonitor.ui.Badge("Breathing", MonitorColors.pelvic)
+            if (spo2.isNotEmpty()) com.pulsepointlabs.sarahmonitor.ui.Badge("SpO2", SpO2Color)
+            com.pulsepointlabs.sarahmonitor.ui.Badge("Movement", MonitorColors.load)
         }
         Canvas(Modifier.fillMaxWidth().weight(1f)) {
             val t0 = epochs.first().startMs
@@ -324,6 +373,7 @@ private fun Lines(epochs: List<SleepEpoch>, n: NightSummary, modifier: Modifier)
             }
             hourTicks(t0, t1)
         }
+        TimeAxis(epochs.first().startMs, epochs.last().startMs + 30_000L)
     }
 }
 
@@ -331,18 +381,38 @@ private fun Lines(epochs: List<SleepEpoch>, n: NightSummary, modifier: Modifier)
 private fun History(nights: List<NightSummary>, selected: Long?, onPick: (Long) -> Unit) {
     Panel("History", Modifier.fillMaxWidth()) {
         val last = nights.takeLast(30)
-        Canvas(Modifier.fillMaxWidth().height(110.dp)) {
-            val w = minOf(size.width / last.size, 36.dp.toPx())
+        // One column per night, centered as a group: score on top (in its color), the bar, the date under it. Tap to open.
+        val every = ((last.size + 6) / 7).coerceAtLeast(1)
+        Row(Modifier.fillMaxWidth().height(140.dp), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.Bottom) {
             last.forEachIndexed { i, n ->
-                val h = size.height * n.score / 100f
-                drawRoundRect(if (n.startMs == selected) SleepColor else SleepColor.copy(alpha = 0.45f), Offset(i * w + w * 0.15f, size.height - h), Size(w * 0.7f, h), CornerRadius(3f))
+                val on = n.startMs == selected
+                Column(
+                    Modifier.weight(1f, fill = false).widthIn(max = 52.dp).fillMaxHeight().clickable { onPick(n.startMs) },
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom
+                ) {
+                    val f = n.score.coerceIn(5, 98) / 100f
+                    androidx.compose.foundation.layout.Spacer(Modifier.weight(1f - f))
+                    if (last.size <= 14) Text("${n.score}", color = scoreColor(n.score), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Box(
+                        Modifier.fillMaxWidth(0.72f).weight(f)
+                            .background(if (on) SleepColor else SleepColor.copy(alpha = 0.45f), RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                    )
+                    Text(if (i % every == 0 || i == last.lastIndex) at(n.startMs, shortDay) else "", color = if (on) SleepColor else MonitorColors.label, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                }
             }
         }
         nights.takeLast(10).reversed().forEach { n ->
-            Row(Modifier.fillMaxWidth().clickable { onPick(n.startMs) }.padding(vertical = 3.dp)) {
-                Text(at(n.startMs, day), color = if (n.startMs == selected) SleepColor else MonitorColors.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                Text(hm(n.asleepMin), color = MonitorColors.label, fontSize = 13.sp, modifier = Modifier.width(80.dp))
-                Text("${n.score}", color = MonitorColors.text, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            val on = n.startMs == selected
+            Row(
+                Modifier.fillMaxWidth().background(if (on) SleepColor.copy(alpha = 0.12f) else Color.Transparent, RoundedCornerShape(8.dp))
+                    .border(1.dp, if (on) SleepColor.copy(alpha = 0.7f) else MonitorColors.panelBorder, RoundedCornerShape(8.dp))
+                    .clickable { onPick(n.startMs) }.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                com.pulsepointlabs.sarahmonitor.ui.Badge(at(n.startMs, day), SleepColor)
+                Text("${at(n.startMs, clock)}–${at(n.endMs, clock)}", color = MonitorColors.label, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                Text(hm(n.asleepMin), color = MonitorColors.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                com.pulsepointlabs.sarahmonitor.ui.Badge("${n.score}", scoreColor(n.score), strong = true)
             }
         }
     }
