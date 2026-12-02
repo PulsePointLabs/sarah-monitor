@@ -386,6 +386,11 @@ private fun MonitorScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val responseStore = remember { LayoutStore(context, "response_v1", GridLayoutEngine.responseLayout) }
     var responseSlots by remember { mutableStateOf(responseStore.load()) }
+    // DeX / tablet boards: tiles that always fill the screen (made from the old grid layouts the first time).
+    val boardStore = remember { com.pulsepointlabs.sarahmonitor.ui.BoardStore(context, "board_monitor_v2", layoutStore) }
+    var board by remember { mutableStateOf(boardStore.load()) }
+    val responseBoardStore = remember { com.pulsepointlabs.sarahmonitor.ui.BoardStore(context, "board_response_v2", responseStore) }
+    var responseBoard by remember { mutableStateOf(responseBoardStore.load()) }
     // Phones (portrait or landscape) have their own card sets, laid out to fit one screen.
     val compact = com.pulsepointlabs.sarahmonitor.ui.isCompactWindow()
     val fitStore = remember { LayoutStore(context, "fit_monitor_v1", com.pulsepointlabs.sarahmonitor.ui.FitLayout.monitorDefaults) }
@@ -499,13 +504,16 @@ private fun MonitorScreen(
                     onArrangingChange = { arranging = it },
                     onChange = { if (compact) { fitResponseSlots = it; fitResponseStore.save(it) } else { responseSlots = it; responseStore.save(it) } },
                     modifier = Modifier.fillMaxSize(),
-                    compact = compact
+                    compact = compact,
+                    board = responseBoard,
+                    onBoardChange = { responseBoard = it; responseBoardStore.save(it) }
                 )
                 screen == Screen.Kegel -> com.pulsepointlabs.sarahmonitor.kegel.KegelScreen(Modifier.fillMaxSize())
                 focusMode && screen != Screen.Response -> Dashboard(
                     slots = if (compact) fitSlots else slots,
                     arranging = false, onArrangingChange = {}, onChange = { if (compact) { fitSlots = it; fitStore.save(it) } else { slots = it; layoutStore.save(it) } },
-                    modifier = Modifier.fillMaxSize(), compact = compact
+                    modifier = Modifier.fillMaxSize(), compact = compact,
+                    board = board, onBoardChange = { board = it; boardStore.save(it) }
                 )
                 screen == Screen.Health -> com.pulsepointlabs.sarahmonitor.vitals.HealthScreen(onCsvImport, onHealthConnect, Modifier.fillMaxSize()) { m -> com.pulsepointlabs.sarahmonitor.sleep.SleepScreen(m) }
                 screen == Screen.Sessions -> SessionsScreen(onOpen = { reviewId = it }, modifier = Modifier.fillMaxSize())
@@ -518,7 +526,9 @@ private fun MonitorScreen(
                     onArrangingChange = { arranging = it },
                     onChange = { if (compact) { fitSlots = it; fitStore.save(it) } else { slots = it; layoutStore.save(it) } },
                     modifier = Modifier.fillMaxSize(),
-                    compact = compact
+                    compact = compact,
+                    board = board,
+                    onBoardChange = { board = it; boardStore.save(it) }
                 )
             }
         }
@@ -644,16 +654,22 @@ private fun MonitorScreen(
             onResetLayout = { fitSlots = com.pulsepointlabs.sarahmonitor.ui.FitLayout.monitorDefaults; fitStore.save(fitSlots) },
             onDismiss = { showCards = false }
         ) else if (screen == Screen.Response) CardsDialog(
-            slots = responseSlots,
-            types = GridLayoutEngine.responseLayout.map { it.type },
-            onToggle = { type, on -> responseSlots = GridLayoutEngine.setVisible(responseSlots, type, on); responseStore.save(responseSlots) },
-            onResetLayout = { responseSlots = GridLayoutEngine.responseLayout; responseStore.save(responseSlots) },
+            slots = com.pulsepointlabs.sarahmonitor.ui.BoardTree.asSlots(responseBoard, responseBoardStore.types),
+            types = responseBoardStore.types.filter { it != com.pulsepointlabs.sarahmonitor.ui.CardType.SarahLive },
+            onToggle = { type, on ->
+                responseBoard = if (on) com.pulsepointlabs.sarahmonitor.ui.BoardTree.add(responseBoard, type, shown = { t -> t.sensor == null || t.sensor in MonitorHub.sensorsInUse.value }) else com.pulsepointlabs.sarahmonitor.ui.BoardTree.remove(responseBoard, type)
+                responseBoardStore.save(responseBoard)
+            },
+            onResetLayout = { responseBoard = responseBoardStore.defaults(); responseBoardStore.save(responseBoard) },
             onDismiss = { showCards = false }
         ) else CardsDialog(
-            slots = slots,
-            types = GridLayoutEngine.defaultLayout.map { it.type },
-            onToggle = { type, on -> slots = GridLayoutEngine.setVisible(slots, type, on); layoutStore.save(slots) },
-            onResetLayout = { slots = GridLayoutEngine.defaultLayout; layoutStore.save(slots) },
+            slots = com.pulsepointlabs.sarahmonitor.ui.BoardTree.asSlots(board, boardStore.types),
+            types = boardStore.types,
+            onToggle = { type, on ->
+                board = if (on) com.pulsepointlabs.sarahmonitor.ui.BoardTree.add(board, type, shown = { t -> t.sensor == null || t.sensor in MonitorHub.sensorsInUse.value }) else com.pulsepointlabs.sarahmonitor.ui.BoardTree.remove(board, type)
+                boardStore.save(board)
+            },
+            onResetLayout = { board = boardStore.defaults(); boardStore.save(board) },
             onDismiss = { showCards = false }
         )
     }
@@ -993,7 +1009,8 @@ private fun CardsDialog(
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 types.forEach { type ->
                     val on = slots.firstOrNull { it.type == type }?.visible ?: false
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // The whole row toggles (tapping the name used to do nothing).
+                    Row(Modifier.fillMaxWidth().clickable { onToggle(type, !on) }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = on, onCheckedChange = { onToggle(type, it) })
                         Text(type.title, color = MonitorColors.text)
                     }

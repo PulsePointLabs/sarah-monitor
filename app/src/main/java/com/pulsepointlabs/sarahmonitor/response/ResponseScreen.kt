@@ -82,10 +82,12 @@ fun ResponseScreen(
     onArrangingChange: (Boolean) -> Unit,
     onChange: (List<com.pulsepointlabs.sarahmonitor.ui.CardSlot>) -> Unit,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    board: com.pulsepointlabs.sarahmonitor.ui.Tile? = null,
+    onBoardChange: (com.pulsepointlabs.sarahmonitor.ui.Tile?) -> Unit = {}
 ) {
     Box(modifier) {
-        com.pulsepointlabs.sarahmonitor.ui.Dashboard(slots, arranging, onArrangingChange, onChange, Modifier.fillMaxSize(), compact)
+        com.pulsepointlabs.sarahmonitor.ui.Dashboard(slots, arranging, onArrangingChange, onChange, Modifier.fillMaxSize(), compact, board, onBoardChange)
         UrgencyFrame()
     }
 }
