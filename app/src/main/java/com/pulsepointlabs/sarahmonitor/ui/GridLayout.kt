@@ -64,6 +64,8 @@ object GridLayoutEngine {
     const val COLUMNS = 24
     /** Rows that fill one screen height on a wide display. */
     const val SCREEN_ROWS = 16
+    /** A pushed card is never squeezed below this many rows (enough for its title and number). */
+    const val READABLE_ROWS = 3
     /** A layout taller than one screen fits it when every row keeps at least this share of its usual height. */
     const val FIT_MIN = 0.65f
     /** The tallest a layout may get by moving or resizing: rows never drop below [FIT_MIN] of their usual height. */
@@ -160,6 +162,14 @@ object GridLayoutEngine {
             val out = mutableListOf(fixed)
             slots.filter { it.visible && it.type != fixed.type }.sortedWith(compareBy({ it.y }, { it.x })).forEach { card ->
                 var c = card.copy(h = heights[card.type] ?: card.h)
+                // A wide card bumped at one end by a pushed card gives up that end (keeping its minimum width)
+                // instead of dropping its whole width and leaving an empty patch above it.
+                val bumped = out.filter { it.overlaps(c) }
+                if (bumped.isNotEmpty() && card.type != fixed.type) {
+                    val left = c.copy(w = bumped.minOf { it.x } - c.x)
+                    val right = c.copy(x = bumped.maxOf { it.right }, w = c.right - bumped.maxOf { it.right })
+                    listOf(left, right).filter { it.w >= it.type.minW && out.none { o -> o.overlaps(it) } }.maxByOrNull { it.w }?.let { c = it }
+                }
                 while (out.any { it.overlaps(c) }) c = c.copy(y = out.filter { it.overlaps(c) }.maxOf { it.bottom })
                 out += c
             }
@@ -168,8 +178,11 @@ object GridLayoutEngine {
         var out = run()
         for (i in 0 until 120) {
             if (out.maxOf { it.bottom } <= limit) break
-            val pushed = out.filter { c -> c.type != fixed.type && slots.first { it.type == c.type }.y != c.y && c.h > c.type.minH }
-            val give = pushed.maxByOrNull { it.h - it.type.minH } ?: break
+            // Pushed cards give up height, but never below a readable 3 rows (a 2-row card showed no number at all).
+            // Past that the board's rows shrink a little instead (up to MAX_ROWS), which keeps every card legible.
+            fun floor(c: CardSlot) = maxOf(c.type.minH, minOf(READABLE_ROWS, slots.first { it.type == c.type }.h))
+            val pushed = out.filter { c -> c.type != fixed.type && slots.first { it.type == c.type }.y != c.y && c.h > floor(c) }
+            val give = pushed.maxByOrNull { it.h - floor(it) } ?: break
             heights[give.type] = give.h - 1
             out = run()
         }
@@ -340,18 +353,25 @@ object GridLayoutEngine {
         }
         val start = slots.toList()
         // Never stretch a card into a tall, narrow strip: growing down or up stops at about 1.6 rows per column.
-        fun shapeOk(i: Int, c: CardSlot) = c.h <= start[i].h || c.h <= c.w * 1.6
+        // First pass also avoids long, flat ribbons (wider than about 5 columns per row, unless it was already that
+        // wide), so a better-shaped neighbor takes a gap when one can; a second pass lets anything fill what's left,
+        // because an empty patch is worse than a wide card.
+        var noRibbons = true
+        fun shapeOk(i: Int, c: CardSlot) = (c.h <= start[i].h || c.h <= c.w * 1.6) && (!noRibbons || c.w <= start[i].w || c.w <= c.h * 5)
         fun free(i: Int, c: CardSlot) = c.x >= 0 && c.right <= COLUMNS && c.y >= 0 && c.bottom <= bottom &&
             out.indices.none { j -> j != i && out[j].visible && out[j].overlaps(c) } && fillable(start[i], c) && shapeOk(i, c)
         val grows = listOf<(CardSlot) -> CardSlot>(
             { it.copy(w = it.w + 1) }, { it.copy(x = it.x - 1, w = it.w + 1) }, { it.copy(h = it.h + 1) }, { it.copy(y = it.y - 1, h = it.h + 1) }
         )
-        grows.forEach { grow ->
-            out.indices.filter { out[it].visible && out[it].type != fixed }.sortedByDescending { out[it].y }.forEach { i ->
-                var c = out[i]
-                while (free(i, grow(c))) c = grow(c)
-                out[i] = c
+        repeat(2) {
+            grows.forEach { grow ->
+                out.indices.filter { out[it].visible && out[it].type != fixed }.sortedByDescending { out[it].y }.forEach { i ->
+                    var c = out[i]
+                    while (free(i, grow(c))) c = grow(c)
+                    out[i] = c
+                }
             }
+            noRibbons = false
         }
         return out
     }

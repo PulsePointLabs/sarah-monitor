@@ -77,6 +77,19 @@ class GridArrangeTest {
         assertEquals(0, at(out, CardType.Matrix).x)
     }
 
+    @Test fun cardsPushedAsideStayReadable() {
+        // What the emulator showed: HRV stretched to the right edge squeezed Recovery into a flat 2-row ribbon.
+        val hrv = at(board, CardType.Hrv)
+        val out = GridLayoutEngine.dropAt(board, hrv.copy(w = 24 - hrv.x))
+        assertTidy(out)
+        assertEquals(24, at(out, CardType.Hrv).right)
+        out.filter { it.visible && it.type != CardType.Hrv }.forEach { c ->
+            val was = at(board, c.type)
+            assertTrue("$c too short", c.h >= minOf(GridLayoutEngine.READABLE_ROWS, was.h))
+            assertTrue("$c a ribbon", c.w <= was.w || c.w <= c.h * 5)
+        }
+    }
+
     @Test fun anyDropLeavesATidyBoard() {
         // Every card dropped at a spread of places and sizes: never an overlap, never off the board.
         board.forEach { c ->
