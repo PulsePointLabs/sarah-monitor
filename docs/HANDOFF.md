@@ -478,6 +478,25 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
 - Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
 
+## 0.42.1 (Sarah can look back over any stretch of time)
+
+- `core/LookBack.kt`: a digest of any stretch (sessions of every type with his notes, flags and summary, sleep,
+  glucose, BP, weigh-ins, SpO2, and what he and Sarah said). A day and a half or less (or `full`, up to a week) is
+  full detail; longer is day by day with a couple of his notes per session. `build` is pure (LookBackTest);
+  `gather` loads (flags and summaries for up to 4 sessions).
+- Sarah's tool `look_back(start, end, detail)` (`SarahChat.LOOK_BACK`, run through `ClaudeText.askWithTools`, up to
+  3 calls then she must answer; 45 s per call). She works out times from `today` + `local_time` in her context.
+- `since_you_last_talked`: when it's been 20+ minutes since their last line, every reply carries when they last
+  talked, how long apart, and what happened in between (up to 14 days). She uses it when he asks to be caught up;
+  otherwise at most one light touch. Prompt asks for a flowing, person-who-was-there rundown, honest gaps, an offer to
+  go deeper, and to follow his voice settings.
+- `SarahMemory` keeps 90 days / 3,000 lines in `files/sarah_memory.json` (was 48 h in preferences; carried over once).
+  Every reply still sees only the last two days; look-backs reach the rest.
+- "Catch me up", "fill me in", "walk me through", "recap", "break it down", "review" count as questions (real answers).
+- Reply length: 60 words for notes, 120 for questions, 220 for a catch-up or look-back.
+- Tested: digest, parsing, tool wire shape (unit tests), memory carry-over and startup on the emulator. Not tested:
+  her actual spoken rundowns (needs his key). A catch-up sends a bigger read to Claude (a few thousand tokens).
+
 ## 0.42.0 (session review you can dig into; one colorful kit; Body, Sleep, Sarah's health picture)
 
 - Shared look (`ui/Kit.kt`): `Badge`, `CountPill`, `ActionButton` colored by what it does (`Intent`: Primary teal,

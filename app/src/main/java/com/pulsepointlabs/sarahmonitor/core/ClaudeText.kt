@@ -68,6 +68,66 @@ object ClaudeText {
         }.onFailure { lastProblem = it.message?.take(120) ?: it.javaClass.simpleName }.getOrNull()
     }
 
+    /** A tool Claude may call: [properties] is the JSON-schema "properties" map (plain Kotlin maps and lists). */
+    data class Tool(val name: String, val description: String, val properties: Map<String, Any>, val required: List<String> = emptyList())
+
+    /** [Tool] as the SDK's tool definition (name, description, JSON-schema input). Unit-tested for its wire shape. */
+    fun betaTool(t: Tool): com.anthropic.models.beta.messages.BetaTool =
+        com.anthropic.models.beta.messages.BetaTool.builder().name(t.name).description(t.description)
+            .inputSchema(com.anthropic.models.beta.messages.BetaTool.InputSchema.builder()
+                .properties(com.anthropic.models.beta.messages.BetaTool.InputSchema.Properties.builder().apply {
+                    t.properties.forEach { (k, v) -> putAdditionalProperty(k, com.anthropic.core.JsonValue.from(v)) }
+                }.build())
+                .required(t.required).build())
+            .build()
+
+    /**
+     * Like [ask], but Claude may call [tools] first (up to [maxRounds] times): each call runs [run] with the tool's
+     * name and input and its result goes back, then she answers. The last round forbids tools so there's always text.
+     */
+    suspend fun askWithTools(
+        system: String, user: String, tools: List<Tool>, run: suspend (String, org.json.JSONObject) -> String,
+        maxTokens: Long = 1_500L, model: String = FAST_MODEL, maxRounds: Int = 3
+    ): String? = withContext(Dispatchers.IO) {
+        val key = ResponseSettings.apiKey.value
+        if (key.isBlank()) { lastProblem = "no Anthropic key"; return@withContext null }
+        runCatching {
+            val b = MessageCreateParams.builder()
+                .model(model)
+                .maxTokens(maxOf(maxTokens, 1_500L))
+                .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
+                .systemOfBetaTextBlockParams(listOf(BetaTextBlockParam.builder().text(system).cacheControl(BetaCacheControlEphemeral.builder().build()).build()))
+                .addUserMessage(user)
+                .apply { noThinking(model) }
+            tools.forEach { b.addTool(betaTool(it)) }
+            var round = 0
+            while (true) {
+                if (round == maxRounds) b.toolChoice(com.anthropic.models.beta.messages.BetaToolChoiceNone.builder().build())
+                // Looking back over a long stretch is a bigger read than a quick reply: more time per call.
+                val response = client(key).beta().messages().create(b.build(), com.anthropic.core.RequestOptions.builder().timeout(Duration.ofSeconds(45)).build())
+                val stop = response.stopReason().orElse(null)
+                if (stop == BetaStopReason.REFUSAL) { lastProblem = "declined"; return@runCatching null }
+                val uses = response.content().filter { it.isToolUse() }.map { it.asToolUse() }
+                if (uses.isEmpty() || round == maxRounds) {
+                    val text = response.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString("").trim().ifBlank { null }
+                    lastProblem = if (text == null) "empty reply ($stop)" else null
+                    return@runCatching text
+                }
+                b.addMessage(response)
+                b.addUserMessageOfContentBlockParams(uses.map { u ->
+                    @Suppress("UNCHECKED_CAST")
+                    val input = runCatching { org.json.JSONObject(u._input().convert(Map::class.java) as Map<String, Any?>) }.getOrDefault(org.json.JSONObject())
+                    val result = runCatching { run(u.name(), input) }.getOrElse { "Couldn't read that: ${it.message?.take(80)}" }
+                    com.anthropic.models.beta.messages.BetaContentBlockParam.ofToolResult(
+                        com.anthropic.models.beta.messages.BetaToolResultBlockParam.builder().toolUseId(u.id()).content(result).build()
+                    )
+                })
+                round++
+            }
+            @Suppress("UNREACHABLE_CODE") null
+        }.onFailure { lastProblem = it.message?.take(120) ?: it.javaClass.simpleName }.getOrNull()
+    }
+
     /**
      * One turn with photos: [images] are JPEG bytes (already downscaled), sent before [text]. Uses [model] (Sarah's own
      * brain, for looking at gear). Returns the text, or null (see [lastProblem]).

@@ -393,7 +393,7 @@ object ProcedureLog {
     }
 
     // A question for Sarah, not a note to file: "how long have I been holding?", "what's my heart rate", "tell me…".
-    private val QUESTION_START = Regex("^(?:(?:so|okay|ok|and|hey|um|uh)\\s+)?(?:what|what's|whats|how|how's|hows|is|are|am i|can|could|should|would|will|do|does|did|why|when|where|which|who|tell me|remind me|give me|read me|any idea|any thoughts)\\b(?!')")
+    private val QUESTION_START = Regex("^(?:(?:so|okay|ok|and|hey|um|uh)\\s+)?(?:what|what's|whats|how|how's|hows|is|are|am i|can|could|should|would|will|do|does|did|why|when|where|which|who|tell me|remind me|give me|read me|any idea|any thoughts|catch me up|fill me in|walk me through|run me through|bring me up to speed|go over|recap|summarize|summarise|sum up|break down|break it down|review|let's review|lets review|let's go over)\\b(?!')")
 
     fun isQuestion(command: String): Boolean {
         val t = command.trim().lowercase()

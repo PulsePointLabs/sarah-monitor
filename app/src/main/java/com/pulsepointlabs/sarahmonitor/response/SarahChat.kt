@@ -12,29 +12,35 @@ import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
 /**
- * What Ben has said to Sarah and what she said back, across sessions and app restarts (last 48 hours, newest 80),
- * so "what have I told you tonight?" has an answer. Stays on the phone.
+ * What Ben has said to Sarah and what she said back, across sessions and app restarts, kept 90 days (newest 3,000
+ * lines) in a file on the phone, so "what have I told you tonight?" and "what did we talk about Sunday?" both have
+ * answers. [recent] is the last two days for every reply; [between] reaches further back for look-backs.
  */
 object SarahMemory {
     data class Line(val t: Long, val who: String, val text: String, val tag: String? = null)
 
-    private const val KEEP_MS = 48 * 3_600_000L
-    private const val MAX = 80
-    private var prefs: android.content.SharedPreferences? = null
+    private const val KEEP_MS = 90 * 86_400_000L
+    private const val RECENT_MS = 48 * 3_600_000L
+    private const val MAX = 3_000
+    private var file: java.io.File? = null
     private val lines = ArrayDeque<Line>()
 
     @Synchronized
     fun load(c: Context) {
-        if (prefs != null) return
-        val p = c.applicationContext.getSharedPreferences("sarahmonitor_sarah_memory", Context.MODE_PRIVATE)
-        prefs = p
+        if (file != null) return
+        val f = java.io.File(c.applicationContext.filesDir, "sarah_memory.json")
+        file = f
+        val raw = if (f.exists()) runCatching { f.readText() }.getOrNull()
+        // Before 0.42.1 the last two days lived in preferences: carried over once.
+        else c.applicationContext.getSharedPreferences("sarahmonitor_sarah_memory", Context.MODE_PRIVATE).getString("lines", null)
         runCatching {
-            val a = JSONArray(p.getString("lines", "[]"))
+            val a = JSONArray(raw ?: "[]")
             (0 until a.length()).forEach { i ->
                 val o = a.getJSONObject(i)
                 lines.addLast(Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null }))
             }
         }
+        if (!f.exists() && lines.isNotEmpty()) save()
     }
 
     /** [who] = "ben" or "sarah"; [tag] = how his note was filed ("Activity + How I feel"). */
@@ -44,16 +50,34 @@ object SarahMemory {
         lines.addLast(Line(t, who, text.take(500), tag))
         val cutoff = System.currentTimeMillis() - KEEP_MS
         while (lines.isNotEmpty() && (lines.size > MAX || lines.first().t < cutoff)) lines.removeFirst()
-        prefs?.edit()?.putString("lines", JSONArray().apply {
-            lines.forEach { put(JSONObject().put("t", it.t).put("who", it.who).put("text", it.text).put("tag", it.tag ?: "")) }
-        }.toString())?.apply()
+        save()
     }
 
+    private fun save() {
+        val f = file ?: return
+        runCatching {
+            val tmp = java.io.File(f.parentFile, f.name + ".tmp")
+            tmp.writeText(JSONArray().apply {
+                lines.forEach { put(JSONObject().put("t", it.t).put("who", it.who).put("text", it.text).put("tag", it.tag ?: "")) }
+            }.toString())
+            if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+        }
+    }
+
+    /** The last two days of conversation (what every reply sees). */
     @Synchronized
     fun recent(n: Int = 40): List<Line> {
-        val cutoff = System.currentTimeMillis() - KEEP_MS
+        val cutoff = System.currentTimeMillis() - RECENT_MS
         return lines.filter { it.t >= cutoff }.takeLast(n)
     }
+
+    /** Everything said between [fromMs] and [toMs] (for looking back over a stretch of time). */
+    @Synchronized
+    fun between(fromMs: Long, toMs: Long): List<Line> = lines.filter { it.t in fromMs..toMs }
+
+    /** When they last talked (either of them), or null if never. */
+    @Synchronized
+    fun lastAt(): Long? = lines.lastOrNull()?.t
 }
 
 /**
@@ -66,18 +90,77 @@ object SarahChat {
     /** "note": he told her something (already saved). "question": he asked her something or is just talking to her. */
     suspend fun reply(said: String, kind: String, filedAs: String?, numbers: String?): String? {
         if (!ClaudeText.available) { problem = "no Anthropic key saved"; return null }
+        val now = System.currentTimeMillis()
         val ctx = context(said, kind, filedAs, numbers)
         // His health beyond this moment: weight and composition, sleep, glucose, BP, SpO2, and his recent sessions.
         ctx.put("his_health", com.pulsepointlabs.sarahmonitor.core.HealthContext.withSessions())
-        val out = ClaudeText.ask(system(), ctx.toString(), maxTokens = 600, model = ResponseSettings.model.value.id)
-            ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
+        // After a while apart: what happened since they last talked, so "what did I miss" has an answer right away.
+        sinceLastTalked(now)?.let { ctx.put("since_you_last_talked", it) }
+        var lookedBack = false
+        val out = ClaudeText.askWithTools(
+            system(), ctx.toString(), listOf(LOOK_BACK),
+            run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else "Unknown tool." },
+            maxTokens = 900, model = ResponseSettings.model.value.id
+        ) ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
         val text = out.trim().trim('"').replace(Regex("\\s+"), " ")
         if (text.isBlank() || text.equals("QUIET", ignoreCase = true)) { problem = "she chose to stay quiet"; return null }
         problem = null
-        // Notes get a short acknowledgment; questions room for a real answer. A long one is cut at a sentence end
-        // (it used to be thrown away, which looked like a key problem).
-        return fitWords(SarahPersonality.cleanAddress(text), if (kind == "note") 60 else 120)
+        // Notes get a short acknowledgment; questions room for a real answer, and a look back over a stretch of time
+        // room for a proper rundown. A long one is cut at a sentence end.
+        return fitWords(SarahPersonality.cleanAddress(text), replyWords(kind, lookedBack, ctx.has("since_you_last_talked")))
     }
+
+    /** How many words a reply may run. Pure; unit-tested. */
+    fun replyWords(kind: String, lookedBack: Boolean, catchUp: Boolean): Int = when {
+        lookedBack -> 220
+        kind == "note" -> 60
+        catchUp -> 220
+        else -> 120
+    }
+
+    /** At least this long since they last talked before she's handed a catch-up. */
+    const val CATCH_UP_AFTER_MS = 20 * 60_000L
+    private const val CATCH_UP_MAX_MS = 14 * 86_400_000L
+
+    private suspend fun sinceLastTalked(now: Long): JSONObject? {
+        val last = SarahMemory.lastAt() ?: return null
+        if (now - last < CATCH_UP_AFTER_MS) return null
+        val from = maxOf(last, now - CATCH_UP_MAX_MS)
+        return runCatching {
+            JSONObject().put("you_last_talked", Instant.ofEpochMilli(last).atZone(ZoneId.systemDefault()).format(stamp))
+                .put("time_apart", com.pulsepointlabs.sarahmonitor.core.LookBack.span(now - last))
+                .put("what_happened", com.pulsepointlabs.sarahmonitor.core.LookBack.gather(from, now))
+        }.getOrNull()
+    }
+
+    /** Runs her look_back tool: the stretch he asked about, as JSON (capped so a month still fits). */
+    private suspend fun lookBack(input: JSONObject, now: Long): String {
+        val lb = com.pulsepointlabs.sarahmonitor.core.LookBack
+        val to = lb.parseLocal(input.optString("end").ifBlank { null }) ?: now
+        val from = lb.parseLocal(input.optString("start").ifBlank { null }) ?: return "I need a start time, like 2026-11-30T21:00."
+        val full = input.optString("detail") == "full"
+        var out = lb.gather(from, to, full).toString()
+        if (out.length > 60_000) out = lb.gather(from, to, false).toString().take(60_000)
+        return out
+    }
+
+    private val stamp = DateTimeFormatter.ofPattern("EEEE MMM d, h:mm a", java.util.Locale.US)
+
+    /** Her one tool: look back over any stretch of his records and their conversations. */
+    val LOOK_BACK = ClaudeText.Tool(
+        name = "look_back",
+        description = "Look back over any stretch of time in Ben's records: his sessions of every type (with his notes, what was flagged and a summary), " +
+            "how he slept, glucose, blood pressure, weigh-ins, SpO2, and what you and he said to each other (kept 90 days). " +
+            "Use it when he asks about a time that isn't already in front of you (last night, yesterday afternoon, Sunday, last week, a past session, " +
+            "since some point) or wants more detail than you have. Times are his local time. A day or less comes back in full detail; " +
+            "longer stretches come back day by day unless you ask for full detail (up to a week).",
+        properties = mapOf(
+            "start" to mapOf("type" to "string", "description" to "Local start, like 2026-11-30T21:00 (or a date, 2026-11-30, for midnight)."),
+            "end" to mapOf("type" to "string", "description" to "Local end, same format. Leave out for now."),
+            "detail" to mapOf("type" to "string", "enum" to listOf("overview", "full"), "description" to "overview (default) or full: every note, flag, reading and line of conversation.")
+        ),
+        required = listOf("start")
+    )
 
     /**
      * Everything that rarely changes goes in the system prompt, which Claude caches between calls: her instructions,
@@ -130,6 +213,7 @@ object SarahChat {
                 }
             })
             .put("local_time", Instant.ofEpochMilli(now).atZone(zone).format(clock))
+            .put("today", Instant.ofEpochMilli(now).atZone(zone).format(DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd", java.util.Locale.US)))
             .put("session", JSONObject()
                 .put("type", category?.label ?: "none running")
                 .put("minutes", resp.sessionStartMs?.let { ((now - it) / 60_000L) })
@@ -176,7 +260,7 @@ Who you are: warm, feminine, attentive and emotionally intelligent; plain-spoken
 
 His gear catalog (his_gear_catalog) lists the devices he owns with their measurements; when he names one ("the double balloon nozzle"), use its card, and don't assume it's in use unless he says so.
 
-Each turn you get JSON: what he just said ("he_said"), whether it was a note he logged ("kind": "note") or something he asked or said to you ("question"), how it was filed, the local time, the current session (type, minutes, devices, plan, procedure tally), his live body readings, this session's notes, your recent conversation with him (across the last day or two, with times), and his_health: his latest weigh-in and body composition with its 30-day change, last night's sleep and the week's, glucose, blood pressure and SpO2 readings, and his recent sessions of every type (when, type, length, heart rate, HRV, how many notes).
+Each turn you get JSON: what he just said ("he_said"), whether it was a note he logged ("kind": "note") or something he asked or said to you ("question"), how it was filed, the local time, the current session (type, minutes, devices, plan, procedure tally), his live body readings, this session's notes, your recent conversation with him (across the last day or two, with times), and his_health: his latest weigh-in and body composition with its 30-day change, last night's sleep and the week's, glucose, blood pressure and SpO2 readings, and his recent sessions of every type (when, type, length, heart rate, HRV, how many notes). "today" is the date; use it with local_time to work out times for look_back.
 
 If kind is note: it is already saved. Reply like someone who was listening, in one to three short sentences (about 15 to 40 words):
 - Show you heard the specific thing he said, in your own words (not a parrot, not a category: "a quart in and the cramping's easing, good", not "noted your sensation").
@@ -185,7 +269,14 @@ If kind is note: it is already saved. Reply like someone who was listening, in o
 - If numbers_he_gave is set, say those numbers back once, naturally, in his units, so he can catch a mishearing.
 - Don't say "logged", don't read back categories, don't ask a question every time (only when you actually need to know).
 - Vary yourself: your_last_replies are what you just said; don't reuse their openings, phrases or structure.
-If kind is question: answer it directly and naturally, at most about 70 words. About the session, his day or what he told you: use the notes, readings and recent conversation exactly, with times said the way a person says them ("about twenty minutes ago", "around nine thirty"). About physiology or substances: answer as a knowledgeable peer, plainly, with honest uncertainty. If he is just talking to you, talk back like yourself.
+Looking back over time: you can see any stretch of his life in the app, not just tonight.
+- since_you_last_talked (when it's been a while) holds when you last talked, how long you've been apart, and what_happened in between: sessions, his notes, flags, sleep, glucose, blood pressure, weigh-ins and what was said. If he asks what he missed, what's happened, or to catch him up, use it. Otherwise don't recap it unprompted; at most one light, natural touch when something there genuinely matters to what he just said.
+- For any other stretch (last night, yesterday, Sunday afternoon, last week, his last enema session, since he woke up), call look_back with local start and end times worked out from today and local_time. A day or less comes back in full; longer comes back day by day, and you can call again for a single day or a few hours when he wants more.
+- Tell it like a person who was there: the shape of the time first (what he did, how it went, how long), then the two or three things that matter most (a standout reading, a flag worth knowing, how he slept, what he said he felt), with times said naturally ("around nine last night", "for about forty minutes"). Not a list, not every number, no reading off the data. Then offer to go deeper on something specific, in a few words, when there's more worth telling.
+- Be honest about gaps: if nothing was recorded, say so plainly ("you didn't record anything yesterday"). Never fill a gap with guesses.
+- Follow his voice settings for tone and length: brief settings get the short version.
+
+If kind is question: answer it directly and naturally, at most about 70 words; a rundown of a stretch of time can run to about 150 words. About the session, his day or what he told you: use the notes, readings and recent conversation exactly, with times said the way a person says them ("about twenty minutes ago", "around nine thirty"). About physiology or substances: answer as a knowledgeable peer, plainly, with honest uncertainty. If he is just talking to you, talk back like yourself.
 
 Ground rules:
 - Never invent facts, readings, sensations or memories. If it isn't in the snapshot or the conversation, say you don't have it, or ask. Distinguish what he told you from what the sensors measured.
