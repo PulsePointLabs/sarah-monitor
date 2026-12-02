@@ -134,6 +134,16 @@ class EdrEstimator {
         val off = if (abs(den) > 1e-9) (0.5 * (y0 - y2) / den).coerceIn(-0.5, 0.5) else 0.0
         val h = (x - 0.25 * (y0 - y2) * off) - base / bn
         if (h < max(thresh * 0.45, 150.0) || ti - lastR < 300) return
+        // A tall T wave at a resting heart rate comes after the 300 ms lockout and looked like a second beat, which
+        // turned the R-height wave into fast noise (read as 40+ breaths a minute sitting still). A real R is close to
+        // the recent R heights and comes at least about half a beat after the last one.
+        val recent = beats.takeLast(8)
+        if (recent.size >= 4) {
+            val refH = recent.map { it.second }.sorted()[recent.size / 2]
+            val gaps = recent.zipWithNext { a, b -> b.first - a.first }.sorted()
+            val refGap = gaps[gaps.size / 2]
+            if (h < refH * 0.6 || ti - lastR < max(300L, (refGap * 0.55).toLong())) return
+        }
         thresh = max(thresh, h)
         lastR = ti
         beats.addLast(ti to h)
@@ -162,11 +172,28 @@ class EdrEstimator {
             val resp = movAvg(DoubleArray(n) { wave[it] - slow[it] }, 4)
             val sd = sqrt(resp.sumOf { it * it } / n)
             if (sd <= 0) return BreathRead(null, false, "ecg")
-            // Breaths: peaks above +0.3 SD at least 1.5 s apart (≤ 40/min).
-            var count = 0; var lastPeak = -100
-            for (k in 1 until n - 1) if (resp[k] > 0.3 * sd && resp[k] >= resp[k - 1] && resp[k] > resp[k + 1] && k - lastPeak >= 6) { count++; lastPeak = k }
-            val minutes = n * 0.25 / 60.0
-            val rate = (count / minutes).takeIf { it in 3.0..45.0 }
+            // The rate is the breathing wave's strongest rhythm between 5 and 42 a minute, and only when it stands
+            // well clear of the rest (beat-to-beat wobble alone has no clear rhythm: no reading, not a made-up one).
+            // Counting peaks counted that wobble as breaths.
+            var bestF = 0.0; var bestP = 0.0; var total = 0.0; var steps = 0
+            var f = 0.08
+            while (f <= 0.70) {
+                var re = 0.0; var im = 0.0
+                for (k in 0 until n) { val a = 2 * Math.PI * f * k * 0.25; re += resp[k] * kotlin.math.cos(a); im -= resp[k] * kotlin.math.sin(a) }
+                val pw = re * re + im * im
+                total += pw; steps++
+                if (pw > bestP) { bestP = pw; bestF = f }
+                f += 0.005
+            }
+            val clear = bestP > total / steps * PEAK_CLEAR
+            // Second opinion: whole breaths counted (up through +0.3 SD after being below -0.3 SD, so small wiggles
+            // don't count). If the two disagree by more than 30%, neither is trusted: no reading.
+            var cycles = 0; var low = false
+            for (k in 0 until n) { if (resp[k] < -0.3 * sd) low = true else if (low && resp[k] > 0.3 * sd) { cycles++; low = false } }
+            val counted = cycles / (n * 0.25 / 60.0)
+            val spectral = bestF * 60
+            val agree = kotlin.math.abs(counted - spectral) <= 0.3 * spectral
+            val rate = spectral.takeIf { clear && agree && it in 4.0..42.0 }
             // Hold: the last 8 s nearly flat next to the breathing before it.
             val tail = resp.takeLast(32)
             val tailSd = sqrt(tail.sumOf { it * it } / tail.size)
@@ -176,8 +203,16 @@ class EdrEstimator {
             return BreathRead(rate, holding, "ecg")
         }
 
-        /** The breathing rate to use: ECG-derived when there is one, then chest motion, then the RR-based estimate. */
+        /** How far the breathing rhythm must stand above the band's average power to count. */
+        const val PEAK_CLEAR = 8.0
+
+        /**
+         * The breathing rate to use: ECG-derived when there is one, then chest motion, then the RR-based estimate.
+         * When the ECG rate is far above the heart-rhythm one (the ECG read fails high, the heart rhythm doesn't),
+         * the heart-rhythm one wins.
+         */
         fun best(ecg: BreathRead?, chest: Double?, rr: Double?): BreathRead? = when {
+            ecg?.perMin != null && rr != null && ecg.perMin > rr * 1.5 -> BreathRead(rr, ecg.holding, "rr")
             ecg?.perMin != null -> ecg
             chest != null -> BreathRead(chest, ecg?.holding ?: false, "chest")
             rr != null -> BreathRead(rr, ecg?.holding ?: false, "rr")
@@ -190,18 +225,21 @@ class EdrEstimator {
 /** Synthetic signals for tests (never real data). */
 object BodyFixtures {
     /** 130 Hz ECG at [bpm] whose R heights swell and shrink at [breathsPerMin], flat (held) from [holdFromMs]. */
-    fun ecg(seconds: Int, bpm: Double = 70.0, breathsPerMin: Double = 15.0, holdFromMs: Long? = null): Pair<LongArray, IntArray> {
+    fun ecg(seconds: Int, bpm: Double = 70.0, breathsPerMin: Double = 15.0, holdFromMs: Long? = null, depth: Double = 0.15, beatNoise: Double = 0.0, seed: Long = 7L, tHeight: Double = 200.0, tAt: Double = 380.0): Pair<LongArray, IntArray> {
         val n = seconds * 130
         val t = LongArray(n) { (it * 1000L) / 130 }
         val beatMs = 60_000.0 / bpm
+        // [beatNoise]: each beat's R height also wanders at random by up to that share (real hearts, real straps).
+        val rnd = java.util.Random(seed)
+        val jitter = DoubleArray(seconds * 4 + 4) { 1.0 + beatNoise * (rnd.nextDouble() * 2 - 1) }
         val v = IntArray(n) { i ->
             val ms = t[i].toDouble()
             val inBeat = ms % beatMs                       // ms into this beat
             val held = holdFromMs != null && ms >= holdFromMs
-            val mod = if (held) 1.0 else 1.0 + 0.15 * kotlin.math.sin(2 * Math.PI * ms / 60_000.0 * breathsPerMin)
+            val mod = (if (held) 1.0 else 1.0 + depth * kotlin.math.sin(2 * Math.PI * ms / 60_000.0 * breathsPerMin)) * jitter[(ms / beatMs).toInt().coerceAtMost(jitter.size - 1)]
             // A QRS about 60 ms wide (R at 150 ms into the beat) and a T wave at 380 ms: real widths, not rate-scaled.
             val r = 1100 * mod * kotlin.math.exp(-((inBeat - 150) * (inBeat - 150)) / (2 * 12.0 * 12.0))
-            val tw = 200 * kotlin.math.exp(-((inBeat - 380) * (inBeat - 380)) / (2 * 40.0 * 40.0))
+            val tw = tHeight * kotlin.math.exp(-((inBeat - tAt) * (inBeat - tAt)) / (2 * 40.0 * 40.0))
             (r + tw + 20 * kotlin.math.sin(ms / 3.0)).toInt()
         }
         return t to v
