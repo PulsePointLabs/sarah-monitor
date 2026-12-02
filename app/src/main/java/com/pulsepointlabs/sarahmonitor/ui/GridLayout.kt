@@ -27,6 +27,7 @@ enum class CardType(val title: String, val minW: Int, val minH: Int) {
     Cardiac("Cardiac timeline", 6, 3),
     Recovery("Recovery", 3, 2),
     Respiration("Respiration & motion", 3, 2),
+    /** Retired 0.42.2: Sarah's live feedback is a top-bar button and pop-up now (saved layouts drop the card). */
     SarahLive("Sarah, live", 4, 3),
     QuickMarks("Quick marks", 4, 2),
     /** Howl e-stim controls (only shown while Howl is connected). */
@@ -94,6 +95,108 @@ object GridLayoutEngine {
         return slots
     }
 
+    /**
+     * Where a moved or resized card lands and what happens to the cards in its way. [changed] goes exactly where and
+     * how big he put it. Each card it covers, in turn, takes the cheapest of:
+     * 1. shrinking away from it (it keeps its far edge and at least its minimum size);
+     * 2. sliding into the nearest free space at its own size (the space a moved card left is free);
+     * 3. the nearest free space a little smaller (never below its minimum).
+     * If one can't be placed that way, the cards in its column are pushed down instead, and the pushed cards give up
+     * height until the board fits one screen again (as far as their minimums allow). Nothing else floats or reflows,
+     * so the rest of the board stays where he put it. Null when it can't fit even then. Pure; unit-tested.
+     */
+    fun arrange(slots: List<CardSlot>, changed: CardSlot): List<CardSlot>? {
+        val shown = slots.filter { it.visible }
+        val limit = maxOf(SCREEN_ROWS, shown.maxOfOrNull { it.bottom } ?: 0)
+        val fixed = clampSlot(changed).let { c -> c.copy(y = c.y.coerceAtMost((limit - c.h).coerceAtLeast(0))) }
+        val others = shown.filter { it.type != fixed.type }
+        val placed = mutableListOf(fixed)
+        placed += others.filter { !it.overlaps(fixed) }
+        val displaced = others.filter { it.overlaps(fixed) }.sortedWith(compareBy({ it.y }, { it.x }))
+        for (b in displaced) {
+            val spot = bestSpot(b, fixed, placed, limit) ?: return pushDown(slots, fixed, limit)
+            placed += spot
+        }
+        val byType = placed.associateBy { it.type }
+        return slots.map { byType[it.type] ?: it }
+    }
+
+    private fun bestSpot(b: CardSlot, fixed: CardSlot, placed: List<CardSlot>, limit: Int): CardSlot? {
+        // Occupancy with prefix sums, so each candidate is checked in constant time.
+        val occ = Array(limit + 1) { IntArray(COLUMNS + 1) }
+        placed.forEach { p -> for (y in p.y until minOf(p.bottom, limit)) for (x in p.x until p.right) occ[y + 1][x + 1] = 1 }
+        for (y in 1..limit) for (x in 1..COLUMNS) occ[y][x] += occ[y - 1][x] + occ[y][x - 1] - occ[y - 1][x - 1]
+        fun free(c: CardSlot) = c.x >= 0 && c.y >= 0 && c.right <= COLUMNS && c.bottom <= limit &&
+            occ[c.bottom][c.right] - occ[c.y][c.right] - occ[c.bottom][c.x] + occ[c.y][c.x] == 0
+        var best: CardSlot? = null
+        var bestCost = Double.MAX_VALUE
+        fun consider(c: CardSlot, cost: Double) { if (cost < bestCost && free(c)) { best = c; bestCost = cost } }
+        val area = b.w * b.h
+        // 1. Shrink away: trim the side that's covered, keep the far edge.
+        listOf(
+            b.copy(x = fixed.right, w = b.right - fixed.right),
+            b.copy(w = fixed.x - b.x),
+            b.copy(y = fixed.bottom, h = b.bottom - fixed.bottom),
+            b.copy(h = fixed.y - b.y)
+        ).filter { it.w >= b.type.minW && it.h >= b.type.minH }.forEach { c -> consider(c, (area - c.w * c.h).toDouble()) }
+        // 2 and 3. The nearest free space, at its own size first, then smaller.
+        for (h in b.h downTo b.type.minH) for (w in b.w downTo b.type.minW) {
+            val lost = (area - w * h).toDouble()
+            for (y in 0..(limit - h)) for (x in 0..(COLUMNS - w)) {
+                val dist = kotlin.math.abs(x - b.x) + kotlin.math.abs(y - b.y)
+                consider(CardSlot(b.type, x, y, w, h, b.visible, b.fitSpan, b.fitHeight), 2.0 + dist * 0.5 + lost)
+            }
+        }
+        return best
+    }
+
+    /**
+     * The fallback: the cards under [fixed] and below them in their columns move down (no floating back up), then
+     * the cards that moved give up height, most to spare first, until the board is back within [limit] rows.
+     */
+    private fun pushDown(slots: List<CardSlot>, fixed: CardSlot, limit: Int): List<CardSlot>? {
+        val heights = slots.associate { it.type to it.h }.toMutableMap()
+        fun run(): List<CardSlot> {
+            val out = mutableListOf(fixed)
+            slots.filter { it.visible && it.type != fixed.type }.sortedWith(compareBy({ it.y }, { it.x })).forEach { card ->
+                var c = card.copy(h = heights[card.type] ?: card.h)
+                while (out.any { it.overlaps(c) }) c = c.copy(y = out.filter { it.overlaps(c) }.maxOf { it.bottom })
+                out += c
+            }
+            return out
+        }
+        var out = run()
+        for (i in 0 until 120) {
+            if (out.maxOf { it.bottom } <= limit) break
+            val pushed = out.filter { c -> c.type != fixed.type && slots.first { it.type == c.type }.y != c.y && c.h > c.type.minH }
+            val give = pushed.maxByOrNull { it.h - it.type.minH } ?: break
+            heights[give.type] = give.h - 1
+            out = run()
+        }
+        if (out.maxOf { it.bottom } > MAX_ROWS) return null
+        val byType = out.associateBy { it.type }
+        return slots.map { byType[it.type] ?: it }
+    }
+
+    /**
+     * What the board looks like if [changed] is dropped now: [arrange], then the neighbors close any gap it left. A
+     * resize that can't fit grows only as far as it can. Unchanged when nothing fits. Pure; unit-tested.
+     */
+    fun dropAt(slots: List<CardSlot>, changed: CardSlot): List<CardSlot> {
+        val old = slots.firstOrNull { it.type == changed.type } ?: return slots
+        arrange(slots, changed)?.let { return closeGaps(it, changed.type) }
+        // A resize that doesn't fit: back off toward the old size until it does.
+        var c = changed
+        while (c.w != old.w || c.h != old.h || c.x != old.x || c.y != old.y) {
+            c = c.copy(
+                x = c.x + Integer.signum(old.x - c.x), y = c.y + Integer.signum(old.y - c.y),
+                w = c.w + Integer.signum(old.w - c.w), h = c.h + Integer.signum(old.h - c.h)
+            )
+            arrange(slots, c)?.let { return closeGaps(it, changed.type) }
+        }
+        return slots
+    }
+
     val defaultLayout: List<CardSlot> = listOf(
         CardSlot(CardType.HeartRate, 0, 0, 5, 5),
         CardSlot(CardType.Hrv, 0, 5, 5, 5),
@@ -117,17 +220,16 @@ object GridLayoutEngine {
         CardSlot(CardType.Phase, 0, 0, 6, 4),
         CardSlot(CardType.NearClimax, 6, 0, 6, 4),
         CardSlot(CardType.Pelvic, 12, 0, 6, 8),
-        CardSlot(CardType.SarahLive, 18, 0, 6, 4),
+        CardSlot(CardType.QuickMarks, 18, 0, 6, 4),
         CardSlot(CardType.Matrix, 0, 4, 6, 4),
         CardSlot(CardType.Hrv, 6, 4, 6, 4),
-        CardSlot(CardType.QuickMarks, 18, 4, 6, 4),
+        CardSlot(CardType.Recovery, 18, 4, 3, 4),
+        CardSlot(CardType.Respiration, 21, 4, 3, 4),
         CardSlot(CardType.ResponseTimeline, 0, 8, 12, 4),
         CardSlot(CardType.Emg, 12, 8, 6, 4),
-        CardSlot(CardType.Recovery, 18, 8, 3, 4),
-        CardSlot(CardType.Respiration, 21, 8, 3, 4),
+        CardSlot(CardType.Load, 18, 8, 6, 4),
         CardSlot(CardType.Cardiac, 0, 12, 12, 4),
-        CardSlot(CardType.HeartRate, 12, 12, 6, 4),
-        CardSlot(CardType.Load, 18, 12, 6, 4),
+        CardSlot(CardType.HeartRate, 12, 12, 12, 4),
         CardSlot(CardType.Ecg, 0, 16, 12, 4, visible = false),
         CardSlot(CardType.BloodPressure, 12, 16, 6, 4, visible = false),
         CardSlot(CardType.PelvicTrend, 0, 20, 12, 4, visible = false),
@@ -405,8 +507,8 @@ object FitLayout {
     )
 
     val responseDefaults = compactSlots(
-        listOf(CardType.Phase, CardType.NearClimax, CardType.Howl, CardType.Pelvic, CardType.HeartRate, CardType.ResponseTimeline, CardType.SarahLive, CardType.Hrv),
-        listOf(CardType.QuickMarks, CardType.Matrix, CardType.Emg, CardType.Recovery, CardType.Respiration, CardType.Cardiac, CardType.Load,
+        listOf(CardType.Phase, CardType.NearClimax, CardType.Howl, CardType.Pelvic, CardType.HeartRate, CardType.ResponseTimeline, CardType.QuickMarks, CardType.Hrv),
+        listOf(CardType.Matrix, CardType.Emg, CardType.Recovery, CardType.Respiration, CardType.Cardiac, CardType.Load,
             CardType.Ecg, CardType.BloodPressure, CardType.PelvicTrend, CardType.HrTrend)
     )
 }

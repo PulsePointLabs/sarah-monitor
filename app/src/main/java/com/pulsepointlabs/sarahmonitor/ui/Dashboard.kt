@@ -529,16 +529,25 @@ private fun GridDashboard(
         }
     } else {
         GridLayoutEngine.clampSlot(slot.copy(x = slot.x + (d.dx / colPx).roundToInt(), y = slot.y + (d.dy / rowPx).roundToInt()))
+            .let { c -> c.copy(y = c.y.coerceAtMost((fitRows - c.h).coerceAtLeast(0))) }
     }
 
-    /** The layout if the card were dropped now, or the layout as it is when that would squash the board. */
-    fun dropped(from: List<CardSlot>, d: DragState): List<CardSlot> =
-        GridLayoutEngine.placeWithinScreen(from, target(from.first { it.type == d.type }, d))
+    /**
+     * The layout if the card were dropped now ([GridLayoutEngine.dropAt]: it lands where it is at its size, the cards
+     * in its way shrink aside or slide into free space, gaps close). Worked out once per grid cell the pointer
+     * reaches, not on every pixel of movement.
+     */
+    val dropCache = remember { mutableMapOf<Pair<List<CardSlot>, CardSlot>, List<CardSlot>>() }
+    fun dropped(from: List<CardSlot>, d: DragState): List<CardSlot> {
+        val t = target(from.first { it.type == d.type }, d)
+        if (dropCache.size > 200) dropCache.clear()
+        return dropCache.getOrPut(from to t) { GridLayoutEngine.dropAt(from, t) }
+    }
 
     fun commit() {
         val d = drag ?: return
-        // Neighbors close any gap the change left (he hates empty patches); the card he moved stays as he left it.
-        onChange(GridLayoutEngine.closeGaps(dropped(currentSlots, d), d.type))
+        // Exactly what the preview showed: the card where he left it, neighbors moved aside, gaps closed.
+        onChange(dropped(currentSlots, d))
         drag = null
     }
 
@@ -607,16 +616,27 @@ private fun GridDashboard(
                     }
                 }
         ) {
-            // Translucent placeholder where the dragged card will land.
+            // Where the dragged card will land, at the size it will have. Red with a note when there's no room there
+            // (it would go back where it was).
             drag?.let { d ->
                 val landing = preview.first { it.type == d.type }
+                val original = slots.first { it.type == d.type }
+                val wanted = target(original, d)
+                val noRoom = landing == original && (wanted.x != original.x || wanted.y != original.y || wanted.w != original.w || wanted.h != original.h)
+                val show = if (noRoom) wanted else landing
+                val c = if (noRoom) MonitorColors.alarm else MonitorColors.pelvic
                 Box(
                     Modifier
-                        .offset { px(landing) }
-                        .size((colPx * landing.w - gapPx).toDpValue(), (rowPx * landing.h - gapPx).toDpValue())
-                        .background(MonitorColors.pelvic.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
-                        .border(2.dp, MonitorColors.pelvic.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                )
+                        .zIndex(2f)
+                        .offset { px(show) }
+                        .size((colPx * show.w - gapPx).toDpValue(), (rowPx * show.h - gapPx).toDpValue())
+                        .background(c.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
+                        .border(2.dp, c.copy(alpha = 0.85f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (noRoom) Text("No room here", color = c, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.background(MonitorColors.background.copy(alpha = 0.85f), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp))
+                }
             }
             preview.filter { it.visible }.forEach { slot ->
                 key(slot.type) {

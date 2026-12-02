@@ -724,6 +724,8 @@ internal fun TopBar(
                     // With Howl connected its button takes the clock's place (the row has no room for both).
                     val howlOn = com.pulsepointlabs.sarahmonitor.howl.Howl.state.collectAsState().value.connected
                     if (howlOn) com.pulsepointlabs.sarahmonitor.howl.HowlButton({ com.pulsepointlabs.sarahmonitor.howl.HowlSheetState.open.value = true })
+                    // On the Response screen Sarah's live feedback takes the clock's place (no room for both).
+                    else if (screen == Screen.Response) com.pulsepointlabs.sarahmonitor.response.SarahLiveButton(labeled = false, height = BAR_BUTTON_H)
                     else Text(java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalTime().format(clockFormat), color = MonitorColors.label, fontSize = 14.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
                     Spacer(Modifier.weight(1f))
                     RecordButton(recording, now, compact = false, onClick = onRecord)
@@ -756,6 +758,7 @@ internal fun TopBar(
             RecordButton(recording, now, compact = false, onClick = onRecord)
             MarkButton(enabled = recording != null, compact = !full, onClick = onMark)
             ListenButton(labeled = true)
+            if (screen == Screen.Response) com.pulsepointlabs.sarahmonitor.response.SarahLiveButton(labeled = full, height = BAR_BUTTON_H)
             PopupsToggle()
             OverlayToggle()
             if (full) {

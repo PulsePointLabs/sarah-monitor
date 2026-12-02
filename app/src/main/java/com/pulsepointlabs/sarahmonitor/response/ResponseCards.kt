@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +53,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import com.pulsepointlabs.sarahmonitor.core.MonitorHub
 import com.pulsepointlabs.sarahmonitor.review.markerColor
 import com.pulsepointlabs.sarahmonitor.session.MarkerTypes
@@ -538,6 +542,56 @@ fun SarahLiveCard() {
             }
         }
     }
+}
+
+/**
+ * Sarah's live feedback as a pop-up (the top-bar "Sarah live" button on the Response screen opens it): on/off,
+ * session type, how she talks, Ask, her latest line and what she said before. It replaced the board card, which
+ * got clipped when the board was rearranged.
+ */
+@Composable
+fun SarahLiveDialog(onDismiss: () -> Unit) {
+    val screenH = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.widthIn(max = 540.dp).fillMaxWidth()
+                .background(MonitorColors.panel, RoundedCornerShape(14.dp))
+                .border(1.dp, ClimaxPink.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Room for her lines when she has some; just the controls when she hasn't said anything yet.
+            val last by MonitorHub.coach.last.collectAsState()
+            val talked = last != null || SarahMemory.recent(20).any { it.who == "sarah" }
+            Box(Modifier.fillMaxWidth().height(minOf(if (talked) 330 else 150, (screenH * 0.62f).toInt()).dp)) { SarahLiveCard() }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                com.pulsepointlabs.sarahmonitor.ui.ActionButton("Done", com.pulsepointlabs.sarahmonitor.ui.Intent.Quiet, onClick = onDismiss)
+            }
+        }
+    }
+}
+
+/** Top-bar button on the Response screen: Sarah's live feedback, pink when on; tap for its pop-up. */
+@Composable
+fun SarahLiveButton(labeled: Boolean, height: androidx.compose.ui.unit.Dp) {
+    val on by ResponseSettings.coachOn.collectAsState()
+    var open by remember { mutableStateOf(false) }
+    val c = if (on) ClimaxPink else MonitorColors.label
+    Row(
+        Modifier.height(height)
+            .background(if (on) ClimaxPink.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(8.dp))
+            .border(1.dp, c.copy(alpha = if (on) 0.9f else 0.5f), RoundedCornerShape(8.dp))
+            .clickable { open = true }
+            .padding(horizontal = if (labeled) 10.dp else 7.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        androidx.compose.material3.Icon(
+            androidx.compose.material.icons.Icons.Default.RecordVoiceOver,
+            contentDescription = "Sarah live feedback: ${if (on) "on" else "off"}", tint = c, modifier = Modifier.size(18.dp)
+        )
+        if (labeled) Text(if (on) "Sarah live: on" else "Sarah live", color = c, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+    if (open) SarahLiveDialog { open = false }
 }
 
 private fun Modifier.androidxClip(): Modifier = this.then(Modifier.clipToBounds())
