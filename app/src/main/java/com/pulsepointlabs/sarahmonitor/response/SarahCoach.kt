@@ -358,6 +358,7 @@ class SarahCoach(
                 val events = hub.sessionEvents()
                 val proc = com.pulsepointlabs.sarahmonitor.session.ProcedureLog.state(events, now)
                 if (proc.length() > 0) put("procedure_so_far", proc)
+                com.pulsepointlabs.sarahmonitor.core.WhatHesDoing.forSarah(events, now)?.let { put("what_he_is_doing", it) }
                 // Questions get the whole session's notes; routine lines just the recent ones.
                 if (reason == "question") put("all_notes_this_session", com.pulsepointlabs.sarahmonitor.session.ProcedureLog.timeline(events, s.sessionStartMs, now))
                 events.lastOrNull()?.let { put("minutes_since_he_last_logged_anything", ((now - it.timestampMs) / 6_000L) / 10.0) }
@@ -405,7 +406,7 @@ Rules for every voice:
 - Mention breathing only if the data gives a reason. Don't repeat wording from recent_things_you_said.
 - Written for text-to-speech: no emoji, no markdown, no quotation marks, no lists, no preamble.
 - If nothing new is worth saying, reply with exactly QUIET.
-""".trimIndent()
+""".trimIndent() + "\n\n" + com.pulsepointlabs.sarahmonitor.core.WhatHesDoing.RULES
 
         /** Answering a question he asks out loud mid-session. */
         val ANSWER_PROMPT = """
@@ -418,6 +419,6 @@ Answer it directly in at most 60 words, in the tone the mode sets (a lover voice
 - He is American: give lengths in inches, volumes in ounces, quarts or cc, weights in pounds, temperatures in Fahrenheit; never metric unless he used it.
 - Physiology or procedure questions (is this normal, why does that happen, what is that sensation likely to be): answer from established anatomy and physiology, plainly and briefly, the way a sharp colleague would. Be clear about uncertainty. No diagnoses or safety guarantees; if what he describes sounds like a red flag (severe or worsening pain, bleeding, fever, inability to void or pass the device, a balloon that won't deflate), say so plainly and that stopping or getting help is the sensible move.
 - Written for text-to-speech: no emoji, no markdown, no lists, no quotation marks, no preamble.
-""".trimIndent()
+""".trimIndent() + "\n\n" + com.pulsepointlabs.sarahmonitor.core.WhatHesDoing.RULES
     }
 }
