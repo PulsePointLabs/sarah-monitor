@@ -442,7 +442,7 @@ private fun OverlaysSection() {
     val canDraw = OverlaySettings.canDraw(context)
     SettingsSection(
         "Floating overlays", MonitorColors.pelvic, icon = androidx.compose.material.icons.Icons.Default.Layers, subtitle =
-        "Float over other apps: drag to move, drag to the circle to close, corner to resize. Triple-click, 3-finger tap or middle-click a card to shrink it to a small pill (tap the pill to bring it back). The phone and DeX each keep their own set, sizes and spots (portrait and landscape too). Long-press ＋ to show or hide the others. They hide while Sarah Monitor is in front, except on this page."
+        "Float over other apps: drag to move, drag to the circle to close, corner to resize. Triple-click, 3-finger tap or middle-click a card to shrink it to a small pill (tap the pill to bring it back). Mouse wheel over a card sets its own opacity. The phone and DeX each keep their own set, sizes and spots (portrait and landscape too). Long-press ＋ to show or hide the others. They hide while Sarah Monitor is in front, except on this page."
     ) {
         SettingGroup {
             if (!canDraw) {

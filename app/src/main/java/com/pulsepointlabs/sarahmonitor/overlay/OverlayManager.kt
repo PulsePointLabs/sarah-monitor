@@ -46,6 +46,7 @@ import com.pulsepointlabs.sarahmonitor.MainActivity
 import com.pulsepointlabs.sarahmonitor.core.MonitorHub
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import com.pulsepointlabs.sarahmonitor.ui.CardType
 import com.pulsepointlabs.sarahmonitor.ui.MonitorCard
 import com.pulsepointlabs.sarahmonitor.ui.MonitorColors
@@ -255,6 +256,35 @@ object OverlaySettings {
         val v = value.coerceIn(MIN_OPACITY, 1f)
         update(profile) { it.copy(opacity = v) }
         prefs(context).edit().putFloat("alpha_${profile.key}", v).apply()
+        // The slider sets every overlay on this screen, so one-off wheel settings give way to it.
+        cardOpacity(context, OverlayKind.HeartRate, profile)
+        val gone = _cardOpacity.value.keys.filter { it.endsWith("_${profile.key}") }
+        if (gone.isNotEmpty()) {
+            _cardOpacity.value = _cardOpacity.value - gone.toSet()
+            prefs(context).edit().apply { gone.forEach { remove("op_$it") } }.apply()
+        }
+    }
+
+    private val _cardOpacity = MutableStateFlow<Map<String, Float>>(emptyMap())
+    private var cardOpacityLoaded = false
+    /** One overlay's own opacity, set with the mouse wheel over it ("Kind_profile" → 0.2–1); none = the screen's. */
+    val cardOpacities: StateFlow<Map<String, Float>> = _cardOpacity
+
+    fun cardOpacity(context: Context, kind: OverlayKind, profile: OverlayProfile): Float? {
+        if (!cardOpacityLoaded) {
+            cardOpacityLoaded = true
+            val p = prefs(context)
+            _cardOpacity.value = OverlayKind.entries.flatMap { k -> OverlayProfile.entries.map { minKey(k, it) } }
+                .filter { p.contains("op_$it") }.associateWith { p.getFloat("op_$it", 1f) }
+        }
+        return _cardOpacity.value[minKey(kind, profile)]
+    }
+
+    fun setCardOpacity(context: Context, kind: OverlayKind, profile: OverlayProfile, value: Float) {
+        cardOpacity(context, kind, profile)
+        val v = value.coerceIn(MIN_OPACITY, 1f)
+        _cardOpacity.value = _cardOpacity.value + (minKey(kind, profile) to v)
+        prefs(context).edit().putFloat("op_${minKey(kind, profile)}", v).apply()
     }
 
     fun setFadeReadings(context: Context, on: Boolean, profile: OverlayProfile = _profile.value) {
@@ -441,6 +471,16 @@ class OverlayManager(private val base: Context) {
         commit(kind, s)
     }
 
+    /** Mouse wheel over an overlay: up = more solid, down = more see-through, 5% a notch, just this one. */
+    private fun wheelOpacity(kind: OverlayKind, displayId: Int, notches: Float, flash: MutableStateFlow<Long>) {
+        if (notches == 0f) return
+        val profile = OverlayProfile.forDisplay(displayId)
+        val now = OverlaySettings.cardOpacity(base, kind, profile) ?: (OverlaySettings.states.value[profile]?.opacity ?: 1f)
+        val next = (Math.round((now + 0.05f * kotlin.math.sign(notches)) * 20f) / 20f).coerceIn(OverlaySettings.MIN_OPACITY, 1f)
+        OverlaySettings.setCardOpacity(base, kind, profile, next)
+        flash.value = android.os.SystemClock.uptimeMillis()
+    }
+
     /** Shrinks a card to its pill; its place and size are kept for coming back. */
     private fun minimize(kind: OverlayKind, s: Shown) {
         if (kind.card == null || isMin(kind, s)) return
@@ -479,11 +519,16 @@ class OverlayManager(private val base: Context) {
             OverlayDisplay.underTaskbar(this, displayId)
         }
         val owner = OverlayOwner().also { it.start() }
+        /** When the wheel last changed this overlay's opacity (shows the percent briefly). */
+        val flash = MutableStateFlow(0L)
         val view = ComposeView(context).apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
-                val alpha by OverlaySettings.opacity.collectAsState()
+                val screenAlpha by OverlaySettings.opacity.collectAsState()
+                val own by OverlaySettings.cardOpacities.collectAsState()
+                val alpha = own[OverlaySettings.minKey(kind, profile)] ?: screenAlpha
+                val shownAt by flash.collectAsState()
                 val fadeAll by OverlaySettings.fadeReadings.collectAsState()
                 val plusDp by OverlaySettings.plusSizeDp.collectAsState()
                 val mins by OverlaySettings.minimized.collectAsState()
@@ -515,13 +560,24 @@ class OverlayManager(private val base: Context) {
                             else -> MonitorCard(kind.card, Modifier.fillMaxSize())
                         }
                         if (kind.card != null && !mini) ResizeGrip(Modifier.align(Alignment.BottomEnd))
+                        // Brief "70%" while the wheel changes this overlay's opacity.
+                        var showPct by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                        androidx.compose.runtime.LaunchedEffect(shownAt) {
+                            if (shownAt > 0L) { showPct = true; kotlinx.coroutines.delay(1_200L); showPct = false }
+                        }
+                        if (showPct) Text(
+                            "${(alpha * 100).roundToInt()}%", color = MonitorColors.text, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            modifier = Modifier.align(Alignment.Center)
+                                .background(MonitorColors.background.copy(alpha = 0.85f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }
         }
         // The card is display-only: this frame takes every touch first (move, resize, tap, long-press).
         val gesture = Gesture(kind)
-        val frame = TouchFrame(context, gesture, gesture::middleClick).apply {
+        val frame = TouchFrame(context, gesture, gesture::middleClick) { notches -> wheelOpacity(kind, displayId, notches, flash) }.apply {
             // Compose finds its lifecycle from the window's root view, which is this frame.
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
@@ -836,12 +892,14 @@ class OverlayManager(private val base: Context) {
 private const val MINI_H_DP = 40
 
 private class TouchFrame(
-    context: Context, private val gesture: android.view.View.OnTouchListener, private val onMiddleClick: () -> Unit = {}
+    context: Context, private val gesture: android.view.View.OnTouchListener, private val onMiddleClick: () -> Unit = {},
+    private val onWheel: (Float) -> Unit = {}
 ) : android.widget.FrameLayout(context) {
     override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean = true
-    // A mouse's middle button (and a touchpad's 3-finger tap, which Android sends as one).
+    // A mouse's middle button (and a touchpad's 3-finger tap, which Android sends as one); the wheel sets opacity.
     override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
         if (ev.actionMasked == android.view.MotionEvent.ACTION_BUTTON_PRESS && ev.actionButton == android.view.MotionEvent.BUTTON_TERTIARY) { onMiddleClick(); return true }
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_SCROLL) { onWheel(ev.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)); return true }
         return super.dispatchGenericMotionEvent(ev)
     }
     @android.annotation.SuppressLint("ClickableViewAccessibility")
