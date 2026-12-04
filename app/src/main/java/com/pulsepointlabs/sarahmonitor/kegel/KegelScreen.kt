@@ -150,9 +150,9 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
                     val step = n.step
                     when (cues) {
                         Cues.Silent -> Unit
-                        Cues.Tones -> MonitorHub.audio.previewBeat(if (step.kind == StepKind.Relax) BeatSound.SoftTick else BeatSound.WoodBlock)
+                        Cues.Tones -> MonitorHub.audio.previewBeat(if (step.kind == StepKind.Relax) BeatSound.SoftTick else BeatSound.WoodBlock, followHr = false)
                         Cues.Voice -> {
-                            MonitorHub.audio.previewBeat(if (step.kind == StepKind.Relax) BeatSound.SoftTick else BeatSound.WoodBlock)
+                            MonitorHub.audio.previewBeat(if (step.kind == StepKind.Relax) BeatSound.SoftTick else BeatSound.WoodBlock, followHr = false)
                             // Short steps only get the tone — words would lag behind the clock.
                             if (step.seconds >= 2.5) {
                                 val words = when {

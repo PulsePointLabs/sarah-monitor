@@ -263,11 +263,12 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
 
     private fun isLoaded(id: Int) = synchronized(loaded) { id in loaded }
 
-    private fun playBeat(sound: BeatSound, preview: Boolean = false) {
+    private fun playBeat(sound: BeatSound, preview: Boolean = false, followHr: Boolean = true) {
         val id = beatIds[sound]?.takeIf(::isLoaded) ?: return
         val duck = if (_speaking.value && !preview) 0.25f else 1f
         val volume = AudioSettings.beepVolume.value * duck
-        val rate = BeatSynth.combinedRate(AudioSettings.beepPitch.value, if (sound.followsHr) BeatSynth.hrPitch(latestHr) else null)
+        val follow = followHr && sound.canFollowHr && AudioSettings.beepFollowsHr.value
+        val rate = BeatSynth.combinedRate(AudioSettings.beepPitch.value, if (follow) BeatSynth.hrPitch(latestHr) else null)
         val over = AudioSettings.beepOverOtherAudio.value && !preview
         if (over) requestBeepFocus()
         pool.play(id, volume, volume, 1, 0, rate)
@@ -275,7 +276,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
     }
 
     /** One beat of [sound] at the current settings, for the Settings page. */
-    fun previewBeat(sound: BeatSound) = handler.post { playBeat(sound, preview = true) }
+    fun previewBeat(sound: BeatSound, followHr: Boolean = true) = handler.post { playBeat(sound, preview = true, followHr = followHr) }
 
     fun previewTone(tone: AlertTone) = handler.post { playTone(tone, AudioSettings.alertVolume.value) }
 

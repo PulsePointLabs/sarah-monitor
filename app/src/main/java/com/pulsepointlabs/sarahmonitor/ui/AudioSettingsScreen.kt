@@ -9,6 +9,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.pulsepointlabs.sarahmonitor.audio.BeatCategory
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,12 +64,52 @@ fun ChoiceRow(content: @Composable () -> Unit) {
     EvenGrid(Modifier.fillMaxWidth()) { content() }
 }
 
+/** The heartbeat sound as one dropdown, grouped into beeps and other sounds. Picking one plays it once. */
+@Composable
+private fun BeatSoundPicker(current: BeatSound, onPick: (BeatSound) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                .border(1.dp, MonitorColors.hr.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                .clickable { open = true }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Sound", color = MonitorColors.label, fontSize = 13.sp)
+                Text(current.label, color = MonitorColors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+            Text("▾", color = MonitorColors.hr, fontSize = 18.sp)
+        }
+        DropdownMenu(open, { open = false }, containerColor = MonitorColors.panel) {
+            BeatCategory.entries.forEach { cat ->
+                Text(cat.label.uppercase(), color = MonitorColors.hr, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp))
+                BeatSound.entries.filter { it.category == cat }.forEach { s ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text((if (s == current) "✓ " else "") + s.label, color = if (s == current) MonitorColors.hr else MonitorColors.text,
+                                    fontSize = 15.sp, fontWeight = if (s == current) FontWeight.Bold else FontWeight.Normal)
+                                if (!s.canFollowHr) Text("Steady pitch", color = MonitorColors.label, fontSize = 13.sp)
+                            }
+                        },
+                        onClick = { open = false; onPick(s) }
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun HeartbeatSoundSection() {
     val enabled by AudioSettings.beepEnabled.collectAsState()
     val sound by AudioSettings.beepSound.collectAsState()
     val volume by AudioSettings.beepVolume.collectAsState()
     val pitch by AudioSettings.beepPitch.collectAsState()
+    val followHr by AudioSettings.beepFollowsHr.collectAsState()
     val everyN by AudioSettings.beepEveryN.collectAsState()
     val rhythm by AudioSettings.followRhythm.collectAsState()
     val onlyRec by AudioSettings.beepOnlyRecording.collectAsState()
@@ -70,12 +118,10 @@ fun HeartbeatSoundSection() {
     SettingsSection("Heartbeat sound", MonitorColors.hr, icon = androidx.compose.material.icons.Icons.Default.MonitorHeart) {
         SettingGroup {
             SettingRow("Beep with each heartbeat") { SettingSwitch(enabled) { AudioSettings.setBeepEnabled(it) } }
-            ChoiceRow {
-                BeatSound.entries.forEach { s ->
-                    ChoiceChip(s.label, s == sound, MonitorColors.hr) {
-                        AudioSettings.setBeepSound(s)
-                        MonitorHub.audio.previewBeat(s)
-                    }
+            BeatSoundPicker(sound) { AudioSettings.setBeepSound(it); MonitorHub.audio.previewBeat(it) }
+            if (sound.canFollowHr) {
+                SettingRow("Pitch follows heart rate", if (followHr) "Higher as your heart rate climbs, lower as it settles, like a bedside monitor" else "Same pitch at any heart rate") {
+                    SettingSwitch(followHr) { AudioSettings.setBeepFollowsHr(it) }
                 }
             }
         }

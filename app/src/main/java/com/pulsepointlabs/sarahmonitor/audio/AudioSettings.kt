@@ -51,6 +51,8 @@ object AudioSettings {
     val beepSound = MutableStateFlow(BeatSound.Classic)
     val beepVolume = MutableStateFlow(0.8f)
     val beepPitch = MutableStateFlow(0)
+    /** Pitch rises and falls with heart rate (sounds that allow it). */
+    val beepFollowsHr = MutableStateFlow(true)
     val beepEveryN = MutableStateFlow(1)
     val followRhythm = MutableStateFlow(true)
     val beepOnlyRecording = MutableStateFlow(true)
@@ -84,6 +86,7 @@ object AudioSettings {
         beepSound.value = enumOr(p.getString("sound", null), BeatSound.Classic)
         beepVolume.value = p.getFloat("volume", 0.8f)
         beepPitch.value = p.getInt("pitch", 0)
+        beepFollowsHr.value = p.getBoolean("follow_hr", true)
         beepEveryN.value = p.getInt("every", 1)
         followRhythm.value = p.getBoolean("rhythm", true)
         beepOnlyRecording.value = p.getBoolean("beep_rec", true)
@@ -112,6 +115,7 @@ object AudioSettings {
     fun setBeepSound(v: BeatSound) { beepSound.value = v; edit { putString("sound", v.name) } }
     fun setBeepVolume(v: Float) { beepVolume.value = v.coerceIn(0f, 1f); edit { putFloat("volume", beepVolume.value) } }
     fun setBeepPitch(v: Int) { beepPitch.value = v.coerceIn(-6, 6); edit { putInt("pitch", beepPitch.value) } }
+    fun setBeepFollowsHr(v: Boolean) { beepFollowsHr.value = v; edit { putBoolean("follow_hr", v) } }
     fun setBeepEveryN(v: Int) { beepEveryN.value = v; edit { putInt("every", v) } }
     fun setFollowRhythm(v: Boolean) { followRhythm.value = v; edit { putBoolean("rhythm", v) } }
     fun setBeepOnlyRecording(v: Boolean) { beepOnlyRecording.value = v; edit { putBoolean("beep_rec", v) } }

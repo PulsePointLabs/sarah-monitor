@@ -11,21 +11,33 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
+/** How the sound list is grouped in Settings. */
+enum class BeatCategory(val label: String) { Beeps("Beeps"), Other("Other sounds") }
+
 /**
- * Heartbeat sounds. The first five are SarahVS's own files (44.1 kHz). The "HD" ones are synthesized here at 48 kHz
- * with smooth attack and release envelopes, so there are no clicks at the start or end of a beat.
+ * Heartbeat sounds. Classic, Soft, Crisp, Monitor beep and Lub-dub are SarahVS's own files (44.1 kHz); the rest are
+ * synthesized here at 48 kHz with smooth attack and release envelopes, so there are no clicks at the start or end of a
+ * beat. [canFollowHr]: the pitch can rise and fall with heart rate, like a bedside monitor (not the two heartbeat
+ * sounds, where a pitch shift sounds wrong). Names are what's saved, so renaming one resets that choice.
  */
-enum class BeatSound(val label: String, val rawRes: Int?, val followsHr: Boolean = false) {
-    Classic("Classic (SarahVS)", R.raw.heartbeat_beep),
-    Soft("Soft (SarahVS)", R.raw.heartbeat_soft),
-    Crisp("Crisp (SarahVS)", R.raw.heartbeat_crisp),
-    Monitor("Monitor (SarahVS)", R.raw.heartbeat_monitor),
-    LubDub("Lub-dub (SarahVS)", R.raw.heartbeat_lub_dub),
-    SoftTick("Soft tick · HD", null),
-    Heartbeat("Heartbeat · HD", null),
-    Bedside("Bedside tone · HD (pitch follows HR)", null, followsHr = true),
-    WoodBlock("Wood block · HD", null),
-    Sonar("Sonar ping · HD", null);
+enum class BeatSound(val label: String, val rawRes: Int?, val category: BeatCategory, val canFollowHr: Boolean = true) {
+    Bedside("Bedside monitor", null, BeatCategory.Beeps),
+    Classic("Classic", R.raw.heartbeat_beep, BeatCategory.Beeps),
+    Monitor("Monitor beep", R.raw.heartbeat_monitor, BeatCategory.Beeps),
+    Crisp("Crisp", R.raw.heartbeat_crisp, BeatCategory.Beeps),
+    Soft("Soft", R.raw.heartbeat_soft, BeatCategory.Beeps),
+    PulseOx("Pulse ox", null, BeatCategory.Beeps),
+    LowTone("Low tone", null, BeatCategory.Beeps),
+    WarmTone("Warm tone", null, BeatCategory.Beeps),
+    HighTone("High tone", null, BeatCategory.Beeps),
+    Retro("Retro", null, BeatCategory.Beeps),
+    Blip("Blip", null, BeatCategory.Beeps),
+    SoftTick("Soft tick", null, BeatCategory.Beeps),
+    Heartbeat("Heartbeat", null, BeatCategory.Other, canFollowHr = false),
+    LubDub("Lub-dub", R.raw.heartbeat_lub_dub, BeatCategory.Other, canFollowHr = false),
+    WoodBlock("Wood block", null, BeatCategory.Other),
+    Mallet("Soft mallet", null, BeatCategory.Other),
+    Sonar("Sonar ping", null, BeatCategory.Other);
 
     /** Longest the sound rings, so audio focus is held long enough. */
     val durationMs: Long
@@ -33,6 +45,7 @@ enum class BeatSound(val label: String, val rawRes: Int?, val followsHr: Boolean
             LubDub -> 650L
             Heartbeat -> 420L
             Sonar -> 700L
+            Mallet -> 300L
             else -> 160L
         }
 }
@@ -54,6 +67,13 @@ object BeatSynth {
         BeatSound.Bedside -> bedside()
         BeatSound.WoodBlock -> woodBlock()
         BeatSound.Sonar -> sonar()
+        BeatSound.PulseOx -> tone(1_000.0, ms = 100, decayMs = 300.0, harmonics = listOf(3.0 to 0.05), attack = 3.0, release = 30.0, peak = 0.75)
+        BeatSound.LowTone -> tone(523.25, ms = 160, decayMs = 350.0, harmonics = listOf(2.0 to 0.2), attack = 5.0, release = 45.0, peak = 0.8)
+        BeatSound.WarmTone -> tone(659.25, ms = 150, decayMs = 300.0, harmonics = listOf(3.0 to 1 / 9.0, 5.0 to 1 / 25.0), attack = 6.0, release = 50.0, peak = 0.75)
+        BeatSound.HighTone -> tone(1_568.0, ms = 80, decayMs = 250.0, harmonics = emptyList(), attack = 3.0, release = 25.0, peak = 0.6)
+        BeatSound.Retro -> tone(740.0, ms = 90, decayMs = 1_000.0, harmonics = listOf(3.0 to 1 / 3.0, 5.0 to 1 / 5.0, 7.0 to 1 / 7.0), attack = 2.0, release = 15.0, peak = 0.55)
+        BeatSound.Blip -> blip()
+        BeatSound.Mallet -> mallet()
         else -> null
     }
 
@@ -134,6 +154,32 @@ object BeatSynth {
         return finish(b, 0.75)
     }
 
+    /** A plain beep: one tone plus a few quiet harmonics, smooth edges. */
+    private fun tone(freq: Double, ms: Int, decayMs: Double, harmonics: List<Pair<Double, Double>>, attack: Double, release: Double, peak: Double): ShortArray {
+        val b = buffer(ms)
+        addPartial(b, freq, 1.0, decayMs)
+        harmonics.forEach { (mult, amp) -> addPartial(b, freq * mult, amp, decayMs) }
+        edges(b, attack, release)
+        return finish(b, peak)
+    }
+
+    /** A short tone that drops slightly in pitch as it starts. */
+    private fun blip(): ShortArray {
+        val b = buffer(90)
+        addPartial(b, 1_500.0, 1.0, 60.0, glideTo = 1_000.0, glideMs = 20.0)
+        edges(b, 1.5, 30.0)
+        return finish(b, 0.65)
+    }
+
+    /** Soft mallet on a wooden bar: fundamental plus the bar's ~4x overtone, which fades fast. */
+    private fun mallet(): ShortArray {
+        val b = buffer(300)
+        addPartial(b, 587.3, 1.0, 120.0)
+        addPartial(b, 587.3 * 3.93, 0.3, 20.0)
+        edges(b, 1.0, 80.0)
+        return finish(b, 0.8)
+    }
+
     /** Modal wood block: three inharmonic partials with fast decay. */
     private fun woodBlock(): ShortArray {
         val b = buffer(140)
@@ -179,7 +225,7 @@ object BeatSynth {
         return out.toByteArray()
     }
 
-    /** SoundPool rate for the bedside tone: 0.85× at 50 bpm up to 1.45× at 170 bpm. */
+    /** SoundPool rate when the pitch follows heart rate: 0.85× at 50 bpm up to 1.45× at 170 bpm. */
     fun hrPitch(hr: Int?): Float {
         val bpm = (hr ?: 70).coerceIn(40, 200)
         return (0.85 + (bpm - 50).coerceAtLeast(0) / 120.0 * 0.6).coerceIn(0.8, 1.5).toFloat()

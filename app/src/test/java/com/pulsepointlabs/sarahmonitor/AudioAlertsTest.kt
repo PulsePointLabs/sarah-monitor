@@ -18,7 +18,7 @@ class AudioAlertsTest {
     @Test
     fun synthesizedSoundsStartAndEndSilentWithNoClipping() {
         val all = BeatSound.entries.mapNotNull { BeatSynth.render(it) } + listOfNotNull(BeatSynth.render(AlertTone.Chime))
-        assertEquals(6, all.size)
+        assertEquals(13, all.size)
         all.forEach { pcm ->
             assertTrue(abs(pcm.first().toInt()) < 200)
             assertTrue(abs(pcm.last().toInt()) < 200)
