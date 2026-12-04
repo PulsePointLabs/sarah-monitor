@@ -137,7 +137,7 @@ class HealthConnectImporter(private val context: Context) {
                     BloodPressureRecord.BODY_POSITION_SITTING_DOWN -> "sitting"
                     BloodPressureRecord.BODY_POSITION_STANDING_UP -> "standing"
                     BloodPressureRecord.BODY_POSITION_LYING_DOWN -> "supine"
-                    BloodPressureRecord.BODY_POSITION_RECLINING -> "reclined"
+                    BloodPressureRecord.BODY_POSITION_RECLINING -> "semi_fowler"
                     else -> null
                 }
             )

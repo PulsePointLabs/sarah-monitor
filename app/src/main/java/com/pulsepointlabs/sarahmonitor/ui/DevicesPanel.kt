@@ -208,6 +208,13 @@ private fun OmronSection() {
     val devices by client.devices.collectAsState()
     Section("Omron BP cuff", MonitorColors.bp, "To pair: tap Pair / scan, then on the cuff hold the Bluetooth (transfer) button until a flashing \"P\" appears, and pick it below. After that, each reading appears on the dashboard as soon as the cuff finishes.") {
         StateText(state, client.rememberedName())
+        val posture by com.pulsepointlabs.sarahmonitor.core.BpPosition.defaultPosture.collectAsState()
+        Text("Your position for new readings (kept until you change it; also on the BP card)", color = MonitorColors.label, fontSize = 13.sp)
+        ChoiceRow {
+            com.pulsepointlabs.sarahmonitor.core.BpPosition.postures.forEach { (id, label) ->
+                ChoiceChip(label, id == posture, MonitorColors.bp) { com.pulsepointlabs.sarahmonitor.core.BpPosition.setPosture(id) }
+            }
+        }
         Buttons {
             PanelButton("Pair / scan") { client.scanAndArm() }
             if (client.rememberedAddress() != null) PanelButton("Listen") { client.armRemembered() }

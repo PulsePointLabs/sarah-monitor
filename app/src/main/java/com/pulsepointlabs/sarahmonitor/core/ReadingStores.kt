@@ -23,7 +23,7 @@ data class BpEntry(
     val source: String,
     /** Cuff site: arm, wrist, thigh, calf (null = not recorded). */
     val site: String? = null,
-    /** Body position: sitting, standing, supine, reclined (null = not recorded). */
+    /** Body position: supine, semi_fowler, lithotomy, sitting, standing; older readings may say reclined (null = not recorded). */
     val posture: String? = null
 ) {
     val meanArterial: Double get() = diastolic + (systolic - diastolic) / 3.0
@@ -34,9 +34,28 @@ data class BpEntry(
 /** Cuff site and body position for BP readings, plus the defaults applied to new cuff readings. */
 object BpPosition {
     val sites = listOf("arm" to "Upper arm", "wrist" to "Wrist", "thigh" to "Thigh", "calf" to "Calf / ankle")
-    val postures = listOf("sitting" to "Sitting", "standing" to "Standing", "supine" to "Lying (supine)", "reclined" to "Reclined")
+    /** The positions offered, most used first (exam table: supine, semi-Fowler's, lithotomy). */
+    val postures = listOf("supine" to "Supine", "semi_fowler" to "Semi-Fowler's", "lithotomy" to "Lithotomy", "sitting" to "Sitting", "standing" to "Standing")
+    private val older = listOf("reclined" to "Reclined")
     fun siteLabel(id: String) = sites.firstOrNull { it.first == id }?.second ?: id
-    fun postureLabel(id: String) = postures.firstOrNull { it.first == id }?.second ?: id
+    fun postureLabel(id: String) = (postures + older).firstOrNull { it.first == id }?.second ?: id
+
+    /** Positions that fit a body exploration or sexual session (on the exam table). */
+    private val onTheTable = setOf("supine", "semi_fowler", "lithotomy")
+
+    /**
+     * A body exploration or sexual session starts on the exam table: if the position for new readings is still
+     * sitting or standing from before, it becomes semi-Fowler's. One picked during the session stays.
+     */
+    fun forSession(sexual: Boolean) {
+        if (sexual && defaultPosture.value !in onTheTable) setPosture("semi_fowler")
+    }
+
+    /** Position for new readings; kept until changed. */
+    fun setPosture(posture: String) {
+        defaultPosture.value = posture
+        prefs?.edit()?.putString("posture", posture)?.apply()
+    }
 
     val defaultSite = MutableStateFlow("arm")
     val defaultPosture = MutableStateFlow("sitting")

@@ -657,20 +657,46 @@ private fun GlucoseCard() {
 }
 
 
-/** "Upper arm · Sitting ✎" under the BP reading; tap to set the cuff site and posture. */
+/**
+ * "Position: Semi-Fowler's ▾" under the BP reading: the position new readings are saved with, kept until changed.
+ * Tap to change it; a reading from the last 10 minutes changes with it (it's the one just taken). "Cuff site & more…"
+ * opens the full dialog. On an overlay it's only shown, since a menu can't open there.
+ */
 @Composable
 private fun BpPositionLine(latest: com.pulsepointlabs.sarahmonitor.core.BpEntry?) {
     val s = LocalCardScale.current
-    val defSite by com.pulsepointlabs.sarahmonitor.core.BpPosition.defaultSite.collectAsState()
-    val defPosture by com.pulsepointlabs.sarahmonitor.core.BpPosition.defaultPosture.collectAsState()
-    var open by remember { mutableStateOf(false) }
-    val label = latest?.positionLabel ?: "Next: ${com.pulsepointlabs.sarahmonitor.core.BpPosition.siteLabel(defSite)} · ${com.pulsepointlabs.sarahmonitor.core.BpPosition.postureLabel(defPosture)}"
-    Text(
-        "$label  ✎",
-        color = MonitorColors.bp, fontSize = s.sp(12f), maxLines = 1,
-        modifier = Modifier.clickable { open = true }.padding(vertical = 2.dp)
-    )
-    if (open) BpPositionDialog(latest) { open = false }
+    val pos = com.pulsepointlabs.sarahmonitor.core.BpPosition
+    val posture by pos.defaultPosture.collectAsState()
+    val overlay = LocalOverlayMode.current
+    var menu by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf(false) }
+    androidx.compose.foundation.layout.Box {
+        Text(
+            "Position: ${pos.postureLabel(posture)}" + if (overlay) "" else "  ▾",
+            color = MonitorColors.bp, fontSize = s.sp(13f), fontWeight = FontWeight.Bold, maxLines = 1,
+            modifier = (if (overlay) Modifier else Modifier.clickable { menu = true }).padding(vertical = 2.dp)
+        )
+        if (!overlay) androidx.compose.material3.DropdownMenu(menu, { menu = false }, containerColor = MonitorColors.panel) {
+            pos.postures.forEach { (id, label) ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = {
+                        Text((if (id == posture) "✓ " else "") + label, color = if (id == posture) MonitorColors.bp else MonitorColors.text,
+                            fontSize = 15.sp, fontWeight = if (id == posture) FontWeight.Bold else FontWeight.Normal)
+                    },
+                    onClick = {
+                        menu = false
+                        pos.setPosture(id)
+                        if (latest != null && System.currentTimeMillis() - latest.timestampMs < 10 * 60_000L) MonitorHub.bp.setPosition(latest, latest.site, id)
+                    }
+                )
+            }
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Cuff site & more…", color = MonitorColors.label, fontSize = 14.sp) },
+                onClick = { menu = false; dialog = true }
+            )
+        }
+    }
+    if (dialog) BpPositionDialog(latest) { dialog = false }
 }
 
 @Composable

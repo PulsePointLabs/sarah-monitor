@@ -89,17 +89,34 @@ object OverlayDisplay {
      * The area floating overlays are actually placed in, in pixels: the display minus the status/navigation bars and
      * any camera cutout (overlay x = 0 is the edge of that area, not of the glass). Using the full display let a
      * window be placed partly under the cutout, and Android then pushed it back onto its neighbor.
+     * On DeX the taskbar isn't taken off: overlays can sit all the way down, and the taskbar covers them only while
+     * it's showing (see [underTaskbar]).
      */
     fun overlayArea(windowContext: Context, windowManager: WindowManager): Rect {
         if (Build.VERSION.SDK_INT >= 30) {
             runCatching {
                 val m = windowManager.maximumWindowMetrics
-                val i = m.windowInsets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+                val bars = if (isDex(windowContext)) android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.captionBar()
+                    else android.view.WindowInsets.Type.systemBars()
+                val i = m.windowInsets.getInsetsIgnoringVisibility(bars or android.view.WindowInsets.Type.displayCutout())
                 return Rect(0, 0, (m.bounds.width() - i.left - i.right).coerceAtLeast(1), (m.bounds.height() - i.top - i.bottom).coerceAtLeast(1))
             }
         }
         val metrics = windowContext.resources.displayMetrics
         return Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
+    }
+
+    /** The overlay's screen is DeX (an external display), not the phone. */
+    fun isDex(windowContext: Context): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= 30) windowContext.display?.displayId else null
+    }.getOrNull()?.let { it != Display.DEFAULT_DISPLAY } ?: (lastActivityDisplayId != Display.DEFAULT_DISPLAY)
+
+    /** On DeX, lets an overlay window go down over the taskbar's spot instead of stopping above it. */
+    fun underTaskbar(params: WindowManager.LayoutParams, displayId: Int) {
+        if (Build.VERSION.SDK_INT >= 30 && displayId != Display.DEFAULT_DISPLAY) {
+            params.fitInsetsTypes = params.fitInsetsTypes and
+                (android.view.WindowInsets.Type.navigationBars() or android.view.WindowInsets.Type.tappableElement() or android.view.WindowInsets.Type.mandatorySystemGestures()).inv()
+        }
     }
 
     /** Launches [intent] on the display the overlay is showing on. */

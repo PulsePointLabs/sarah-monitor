@@ -615,6 +615,7 @@ object MonitorHub {
     ) {
         if (recorder.active.value == null) _sessionDetails.value = details ?: com.pulsepointlabs.sarahmonitor.session.SessionDetails()
         if (category.pickable) com.pulsepointlabs.sarahmonitor.session.SessionCategory.remember(appContext, category)
+        if (recorder.active.value == null) BpPosition.forSession(category.sexual)
         // The Response board follows the session type.
         applyContext(category)
         scope.launch {

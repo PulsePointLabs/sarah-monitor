@@ -393,6 +393,7 @@ class OverlayManager(private val base: Context) {
             gravity = Gravity.TOP or Gravity.START
             this.x = x
             this.y = y
+            OverlayDisplay.underTaskbar(this, displayId)
         }
         val owner = OverlayOwner().also { it.start() }
         val view = ComposeView(context).apply {
@@ -545,6 +546,7 @@ class OverlayManager(private val base: Context) {
                 gravity = Gravity.TOP or Gravity.START
                 x = (b.width() - sizePx) / 2
                 y = (b.height() - sizePx - 110 * d).roundToInt().coerceAtLeast(0)
+                OverlayDisplay.underTaskbar(this, s.displayId)
             }
             val o = OverlayOwner().also { it.start() }
             val v = ComposeView(s.context).apply {
@@ -587,7 +589,7 @@ class OverlayManager(private val base: Context) {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
-        )
+        ).apply { OverlayDisplay.underTaskbar(this, plus.displayId) }
         val b = OverlayDisplay.overlayArea(context, wm)
         // Beside the ＋, on whichever side has room.
         val menuW = 230 * d
