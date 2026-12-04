@@ -158,6 +158,35 @@ object OverlaySettings {
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    private val _minimized = MutableStateFlow<Set<String>?>(null)
+    /** Overlays shrunk to a name-and-value pill, as "Kind_profile" (kept while they hide and come back, and across restarts). */
+    val minimized: StateFlow<Set<String>?> = _minimized
+    fun minKey(kind: OverlayKind, profile: OverlayProfile) = "${kind.name}_${profile.key}"
+
+    fun isMinimized(context: Context, kind: OverlayKind, profile: OverlayProfile): Boolean {
+        if (_minimized.value == null) _minimized.value = prefs(context).getStringSet("minimized", emptySet()).orEmpty().toSet()
+        return minKey(kind, profile) in _minimized.value.orEmpty()
+    }
+
+    fun setMinimized(context: Context, kind: OverlayKind, profile: OverlayProfile, on: Boolean) {
+        isMinimized(context, kind, profile)
+        val k = minKey(kind, profile)
+        val v = if (on) _minimized.value.orEmpty() + k else _minimized.value.orEmpty() - k
+        _minimized.value = v
+        prefs(context).edit().putStringSet("minimized", v).apply()
+    }
+
+    /** Where a minimized pill was left on this screen and orientation (null = the bottom-right corner). */
+    fun miniPos(context: Context, kind: OverlayKind, profile: OverlayProfile, orient: String): IntArray? {
+        val p = prefs(context); val k = "${kind.name}_${profile.key}_$orient"
+        return if (p.contains("mx_$k")) intArrayOf(p.getInt("mx_$k", 0), p.getInt("my_$k", 0)) else null
+    }
+
+    fun saveMiniPos(context: Context, kind: OverlayKind, profile: OverlayProfile, orient: String, x: Int, y: Int) {
+        val k = "${kind.name}_${profile.key}_$orient"
+        prefs(context).edit().putInt("mx_$k", x).putInt("my_$k", y).apply()
+    }
+
     @Synchronized
     fun load(context: Context) {
         if (loaded) return
@@ -300,7 +329,10 @@ class OverlayManager(private val base: Context) {
     private class Shown(
         val view: android.view.View, val owner: OverlayOwner, val params: WindowManager.LayoutParams,
         val wm: WindowManager, val displayId: Int, val context: Context, var orient: String
-    )
+    ) {
+        /** The pill's measured width while minimized. */
+        var miniW: Int? = null
+    }
 
     private val shown = mutableMapOf<OverlayKind, Shown>()
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -345,7 +377,7 @@ class OverlayManager(private val base: Context) {
 
     private fun commit(kind: OverlayKind, s: Shown) {
         val b = OverlayDisplay.overlayArea(s.context, s.wm)
-        val (minW, minH) = minSize(kind, density(s))
+        val (minW, minH) = if (isMin(kind, s)) (40 * density(s)).roundToInt() to (MINI_H_DP * density(s)).roundToInt() else minSize(kind, density(s))
         s.params.width = s.params.width.coerceIn(minW, b.width().coerceAtLeast(minW))
         s.params.height = s.params.height.coerceIn(minH, b.height().coerceAtLeast(minH))
         s.params.x = s.params.x.coerceIn(0, (b.width() - s.params.width).coerceAtLeast(0))
@@ -354,6 +386,7 @@ class OverlayManager(private val base: Context) {
     }
 
     private fun place(kind: OverlayKind, s: Shown, index: Int) {
+        if (isMin(kind, s)) return placeMini(kind, s)
         val b = OverlaySettings.bounds(base, kind, index.coerceAtLeast(0), density(s), OverlayProfile.forDisplay(s.displayId), s.orient)
         s.params.x = b[0]; s.params.y = b[1]
         if (kind.card != null) { s.params.width = b[2]; s.params.height = b[3] }
@@ -371,11 +404,61 @@ class OverlayManager(private val base: Context) {
     }
 
     private fun save(kind: OverlayKind, s: Shown) =
-        OverlaySettings.saveBounds(base, kind, s.params.x, s.params.y, s.params.width, s.params.height, OverlayProfile.forDisplay(s.displayId), s.orient)
+        if (isMin(kind, s)) OverlaySettings.saveMiniPos(base, kind, OverlayProfile.forDisplay(s.displayId), s.orient, s.params.x, s.params.y)
+        else OverlaySettings.saveBounds(base, kind, s.params.x, s.params.y, s.params.width, s.params.height, OverlayProfile.forDisplay(s.displayId), s.orient)
 
     private fun boxOf(s: Shown) = OverlaySnap.Box(s.params.x, s.params.y, s.params.width, s.params.height)
     private fun others(kind: OverlayKind, displayId: Int) = shown.filter { it.key != kind && it.value.displayId == displayId }.map { boxOf(it.value) }
     private fun feel(s: Shown) = OverlayDisplay.overlayArea(s.context, s.wm).let { OverlaySnap.feel(density(s), it.width(), it.height()) }
+
+    private fun isMin(kind: OverlayKind, s: Shown) =
+        kind.card != null && OverlaySettings.isMinimized(base, kind, OverlayProfile.forDisplay(s.displayId))
+
+    /** A minimized overlay as a pill: where it was left, else the bottom-right corner, above any other pill there. */
+    private fun placeMini(kind: OverlayKind, s: Shown) {
+        val d = density(s)
+        val area = OverlayDisplay.overlayArea(s.context, s.wm)
+        s.params.width = s.miniW ?: (150 * d).roundToInt()
+        s.params.height = (MINI_H_DP * d).roundToInt()
+        val saved = OverlaySettings.miniPos(base, kind, OverlayProfile.forDisplay(s.displayId), s.orient)
+        if (saved != null) { s.params.x = saved[0]; s.params.y = saved[1] }
+        else {
+            val m = (8 * d).roundToInt()
+            s.params.x = area.width() - s.params.width - m
+            s.params.y = area.height() - s.params.height - m
+            val pills = shown.filter { it.key != kind && it.value.displayId == s.displayId && isMin(it.key, it.value) }.map { boxOf(it.value) }
+            while (pills.any { boxOf(s).overlaps(it) } && s.params.y > s.params.height) s.params.y -= s.params.height + (6 * d).roundToInt()
+        }
+        commit(kind, s)
+    }
+
+    /** The pill measured its name and value: fit the window to it, keeping its right edge where it is. */
+    private fun fitMini(kind: OverlayKind, widthPx: Int) {
+        val s = shown[kind] ?: return
+        if (!isMin(kind, s) || widthPx <= 0 || widthPx == s.params.width) return
+        val right = s.params.x + s.params.width
+        s.miniW = widthPx; s.params.width = widthPx; s.params.x = right - widthPx
+        commit(kind, s)
+    }
+
+    /** Shrinks a card to its pill; its place and size are kept for coming back. */
+    private fun minimize(kind: OverlayKind, s: Shown) {
+        if (kind.card == null || isMin(kind, s)) return
+        save(kind, s)
+        OverlaySettings.setMinimized(base, kind, OverlayProfile.forDisplay(s.displayId), true)
+        s.view.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+        placeMini(kind, s)
+    }
+
+    /** Back to where it was, at the size it was. */
+    private fun restore(kind: OverlayKind, s: Shown) {
+        if (!isMin(kind, s)) return
+        OverlaySettings.setMinimized(base, kind, OverlayProfile.forDisplay(s.displayId), false)
+        // Exactly where and how big it was: not nudged off whatever pills sit there now.
+        val b = OverlaySettings.bounds(base, kind, 0, density(s), OverlayProfile.forDisplay(s.displayId), s.orient)
+        s.params.x = b[0]; s.params.y = b[1]; s.params.width = b[2]; s.params.height = b[3]
+        commit(kind, s)
+    }
 
     private fun show(kind: OverlayKind, index: Int, displayId: Int) {
         val context = OverlayDisplay.overlayContext(base, displayId)
@@ -403,6 +486,8 @@ class OverlayManager(private val base: Context) {
                 val alpha by OverlaySettings.opacity.collectAsState()
                 val fadeAll by OverlaySettings.fadeReadings.collectAsState()
                 val plusDp by OverlaySettings.plusSizeDp.collectAsState()
+                val mins by OverlaySettings.minimized.collectAsState()
+                val mini = kind.card != null && OverlaySettings.minKey(kind, profile) in mins.orEmpty()
                 if (kind.card == null) {
                     // The ＋ window is exactly the button: no invisible margin that swallows taps.
                     androidx.compose.runtime.LaunchedEffect(plusDp) {
@@ -424,17 +509,19 @@ class OverlayManager(private val base: Context) {
                     ) {
                         when {
                             kind.card == null -> PlusButton()
+                            mini -> MiniOverlay(kind, Modifier.fillMaxSize()) { fitMini(kind, it) }
                             // Small: one clear number, arrows and a little trend, like a vital-signs strip.
                             kind in TinyOverlaySize.ALWAYS || maxWidth < TinyOverlaySize.MAX_WIDTH.dp || maxHeight < TinyOverlaySize.MAX_HEIGHT.dp -> TinyOverlay(kind, Modifier.fillMaxSize())
                             else -> MonitorCard(kind.card, Modifier.fillMaxSize())
                         }
-                        if (kind.card != null) ResizeGrip(Modifier.align(Alignment.BottomEnd))
+                        if (kind.card != null && !mini) ResizeGrip(Modifier.align(Alignment.BottomEnd))
                     }
                 }
             }
         }
         // The card is display-only: this frame takes every touch first (move, resize, tap, long-press).
-        val frame = TouchFrame(context, Gesture(kind)).apply {
+        val gesture = Gesture(kind)
+        val frame = TouchFrame(context, gesture, gesture::middleClick).apply {
             // Compose finds its lifecycle from the window's root view, which is this frame.
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
@@ -447,8 +534,7 @@ class OverlayManager(private val base: Context) {
         }
         val s = Shown(frame, owner, params, wm, displayId, context, orient)
         shown[kind] = s
-        commit(kind, s)
-        unstack(kind, s)
+        if (isMin(kind, s)) placeMini(kind, s) else { commit(kind, s); unstack(kind, s) }
     }
 
     /** Move / resize / tap / long-press for one overlay, from raw screen coordinates. */
@@ -459,6 +545,31 @@ class OverlayManager(private val base: Context) {
         private var resizing = false
         private var dragging = false
         private var longPressed = false
+        /** A 3-finger tap or middle click: the rest of this touch does nothing else. */
+        private var ignore = false
+        private val taps = ArrayDeque<Long>()
+        private var tapX = 0f
+        private var tapY = 0f
+        private var lastToggle = 0L
+
+        /** Triple-click, 3-finger tap or middle click: minimize, or bring a minimized one back. */
+        private fun toggle(s: Shown) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (kind.card == null || now - lastToggle < 500L) return
+            lastToggle = now
+            taps.clear()
+            if (isMin(kind, s)) restore(kind, s) else minimize(kind, s)
+        }
+
+        fun middleClick() { shown[kind]?.let(::toggle) }
+
+        /** Third quick tap in about the same spot. */
+        private fun thirdTap(e: android.view.MotionEvent, d: Float): Boolean {
+            if (taps.isNotEmpty() && (e.eventTime - taps.last() > 400L || kotlin.math.hypot(e.rawX - tapX, e.rawY - tapY) > 30 * d)) taps.clear()
+            taps.addLast(e.eventTime); tapX = e.rawX; tapY = e.rawY
+            return taps.size >= 3
+        }
+
         private val longPress = Runnable {
             val s = shown[kind] ?: return@Runnable
             if (dragging) return@Runnable
@@ -472,14 +583,24 @@ class OverlayManager(private val base: Context) {
             val d = density(s)
             when (e.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
+                    ignore = false
+                    if ((e.buttonState and android.view.MotionEvent.BUTTON_TERTIARY) != 0) { ignore = true; toggle(s); return true }
                     downX = e.rawX; downY = e.rawY
                     start = boxOf(s)
                     val grip = 30 * d
-                    resizing = kind.card != null && e.x >= v.width - grip && e.y >= v.height - grip
+                    resizing = kind.card != null && !isMin(kind, s) && e.x >= v.width - grip && e.y >= v.height - grip
                     dragging = false; longPressed = false
                     if (kind.card == null) handler.postDelayed(longPress, 450L)
                 }
+                android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (e.pointerCount >= 3 && !dragging && !ignore) {
+                        ignore = true
+                        handler.removeCallbacks(longPress)
+                        toggle(s)
+                    }
+                }
                 android.view.MotionEvent.ACTION_MOVE -> {
+                    if (ignore) return true
                     val dx = e.rawX - downX
                     val dy = e.rawY - downY
                     if (!dragging && kotlin.math.hypot(dx, dy) > 8 * d && !longPressed) {
@@ -503,16 +624,23 @@ class OverlayManager(private val base: Context) {
                 }
                 android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
                     handler.removeCallbacks(longPress)
+                    if (ignore) { target.hide(); dragging = false; return true }
                     val dropped = dragging && !resizing && target.hot && e.actionMasked == android.view.MotionEvent.ACTION_UP
                     target.hide()
                     when {
-                        dropped -> { OverlaySettings.set(base, kind, false, OverlayProfile.forDisplay(s.displayId)); return true }
+                        dropped -> {
+                            OverlaySettings.setMinimized(base, kind, OverlayProfile.forDisplay(s.displayId), false)
+                            OverlaySettings.set(base, kind, false, OverlayProfile.forDisplay(s.displayId)); return true
+                        }
                         dragging -> {
                             if (!resizing) OverlaySnap.settle(boxOf(s), others(kind, s.displayId), feel(s)).let { s.params.x = it.x; s.params.y = it.y }
                             commit(kind, s)
                             save(kind, s)
                         }
                         e.actionMasked == android.view.MotionEvent.ACTION_UP && !longPressed && kind.card == null -> openMarkEvent(s.displayId)
+                        // A tap on a pill brings the card back; three quick taps on a card minimize it.
+                        e.actionMasked == android.view.MotionEvent.ACTION_UP && kind.card != null && isMin(kind, s) -> { taps.clear(); restore(kind, s) }
+                        e.actionMasked == android.view.MotionEvent.ACTION_UP && kind.card != null && thirdTap(e, d) -> toggle(s)
                     }
                     dragging = false
                 }
@@ -704,8 +832,18 @@ class OverlayManager(private val base: Context) {
 }
 
 /** Holds an overlay's content and gives all its touches to the window's gesture handler (Compose would swallow them). */
-private class TouchFrame(context: Context, private val gesture: android.view.View.OnTouchListener) : android.widget.FrameLayout(context) {
+/** Height of a minimized overlay's pill. */
+private const val MINI_H_DP = 40
+
+private class TouchFrame(
+    context: Context, private val gesture: android.view.View.OnTouchListener, private val onMiddleClick: () -> Unit = {}
+) : android.widget.FrameLayout(context) {
     override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean = true
+    // A mouse's middle button (and a touchpad's 3-finger tap, which Android sends as one).
+    override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_BUTTON_PRESS && ev.actionButton == android.view.MotionEvent.BUTTON_TERTIARY) { onMiddleClick(); return true }
+        return super.dispatchGenericMotionEvent(ev)
+    }
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: android.view.MotionEvent): Boolean = gesture.onTouch(this, event)
 }

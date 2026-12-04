@@ -5,6 +5,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -59,6 +65,38 @@ object TinyOverlaySize {
      * trend), so every overlay looks like one family. The others switch to their full card when made big.
      */
     val ALWAYS = setOf(OverlayKind.BloodPressure, OverlayKind.Phase, OverlayKind.NearClimax, OverlayKind.Respiration)
+}
+
+/**
+ * A minimized overlay: its name and current value on one line, in a pill. The pill measures itself (it can be wider
+ * than its window for a moment) and reports the width so the window fits it. Tap to bring the card back.
+ */
+@Composable
+fun MiniOverlay(kind: OverlayKind, modifier: Modifier = Modifier, onWidth: (Int) -> Unit) {
+    val strip = strip(kind)
+    val alpha = LocalPanelAlpha.current
+    val color = strip?.color ?: MonitorColors.text
+    val shape = RoundedCornerShape(20.dp)
+    Box(modifier) {
+        Row(
+            Modifier.align(Alignment.CenterEnd)
+                .wrapContentWidth(align = Alignment.End, unbounded = true)
+                .fillMaxHeight()
+                .onSizeChanged { onWidth(it.width) }
+                .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), shape)
+                .border(1.dp, color.copy(alpha = 0.6f * alpha), shape)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(strip?.label ?: kind.label, color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            if (strip != null) {
+                Text(strip.value, color = color, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+                    textAlign = TextAlign.End, modifier = Modifier.widthIn(min = (strip.maxChars * 10).dp))
+                if (strip.unit.isNotBlank()) Text(strip.unit, color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, softWrap = false)
+            }
+        }
+    }
 }
 
 /** One small reading beside the big number; [color] shifts with its value (null = plain). */
