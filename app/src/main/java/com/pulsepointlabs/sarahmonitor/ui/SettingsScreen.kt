@@ -58,7 +58,8 @@ enum class SettingsPage(val label: String, val short: String, val blurb: String,
     Overlays("Overlays", "Overlays", "Readings floating over other apps", MonitorColors.pelvic, androidx.compose.material.icons.Icons.Default.Layers),
     Sound("Sound & alerts", "Sound", "Heartbeat beep, alarms, which alerts", MonitorColors.warn, androidx.compose.material.icons.Icons.Default.NotificationsActive),
     Devices("Devices", "Devices", "H10, CIVET, Omron, EMG, Howl, glucose", MonitorColors.hr, androidx.compose.material.icons.Icons.Default.Bluetooth),
-    Recording("Recording & keys", "Recording", "Dictation, OBS, API keys", MonitorColors.sdnn, androidx.compose.material.icons.Icons.Default.Videocam)
+    Recording("Recording & keys", "Recording", "Dictation, OBS, API keys", MonitorColors.sdnn, androidx.compose.material.icons.Icons.Default.Videocam),
+    Home("Home base", "Home base", "Your PC: every session kept, Sarah's long memory", MonitorColors.good, androidx.compose.material.icons.Icons.Default.Computer)
 }
 
 /**
@@ -96,6 +97,7 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
                 SettingsTab("API keys") { ApiKeysSection(onMessage); Column { extra() } },
                 SettingsTab("Sample session") { SampleSessionSection(onMessage) }
             )
+            SettingsPage.Home -> listOf(SettingsTab("Home base") { HomeBaseSection(onMessage) })
         }
     }
     CompositionLocalProvider(LocalCollapsibleSections provides false) {
@@ -109,7 +111,7 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     Column(
                         Modifier.width(railW).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (shortWindow) 2.dp else 4.dp)
                     ) {
                         // A short window (phone landscape) gets the compact menu, so every page fits without scrolling.
                         val compactRail = shortWindow
@@ -134,15 +136,15 @@ private fun RailItem(p: SettingsPage, selected: Boolean, compact: Boolean = fals
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = if (compact) 48.dp else 60.dp)
+            .heightIn(min = if (compact) 40.dp else 60.dp)
             .background(if (selected) p.color.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(10.dp))
             .border(1.dp, if (selected) p.color.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(Modifier.size(34.dp).background(p.color.copy(alpha = 0.18f), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(if (compact) 28.dp else 34.dp).background(p.color.copy(alpha = 0.18f), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
             androidx.compose.material3.Icon(p.icon, contentDescription = null, tint = p.color, modifier = Modifier.size(20.dp))
         }
         Column(Modifier.weight(1f)) {
@@ -152,11 +154,15 @@ private fun RailItem(p: SettingsPage, selected: Boolean, compact: Boolean = fals
     }
 }
 
-/** Phone portrait: every page visible at once in two even rows (nothing hidden off the side). */
+/** Phone portrait: every page visible at once in even rows (nothing hidden off the side). */
 @Composable
 private fun TabGrid(page: SettingsPage, onPick: (SettingsPage) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SettingsPage.entries.chunked(3).forEach { row ->
+        // Rows of at most three, as even as they come (7 pages: 3, 2, 2), so no page sits alone on a row.
+        val all = SettingsPage.entries
+        val rowCount = (all.size + 2) / 3
+        val rows = (0 until rowCount).map { r -> val from = r * all.size / rowCount; all.subList(from, (r + 1) * all.size / rowCount) }
+        rows.forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEach { p ->
                     val on = p == page
@@ -377,7 +383,7 @@ private fun QuickRow(icon: androidx.compose.ui.graphics.vector.ImageVector, colo
         androidx.compose.material3.Icon(icon, contentDescription = null, tint = if (on) color else MonitorColors.dim, modifier = Modifier.size(22.dp))
         Column(Modifier.weight(1f)) {
             Text(label, color = MonitorColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            if (detail != null) Text(detail, color = MonitorColors.label, fontSize = 12.sp)
+            if (detail != null) Text(detail, color = MonitorColors.label, fontSize = 13.sp)
         }
         SettingSwitch(on, onChange)
     }
@@ -388,7 +394,7 @@ fun SettingRow(label: String, detail: String? = null, trailing: @Composable () -
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(label, color = MonitorColors.text, fontSize = 15.sp)
-            if (detail != null) Text(detail, color = MonitorColors.label, fontSize = 12.sp)
+            if (detail != null) Text(detail, color = MonitorColors.label, fontSize = 13.sp)
         }
         trailing()
     }

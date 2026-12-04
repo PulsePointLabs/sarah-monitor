@@ -197,6 +197,7 @@ enum class EventSource(val label: String, val retrospective: Boolean) {
 interface SessionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertSession(session: SessionEntity)
     @Query("SELECT * FROM sessions ORDER BY startTimeMs DESC") fun observeSessions(): Flow<List<SessionEntity>>
+    @Query("SELECT * FROM sessions ORDER BY startTimeMs") suspend fun allSessions(): List<SessionEntity>
     @Query("SELECT * FROM sessions WHERE id = :id") fun observeSession(id: String): Flow<SessionEntity?>
     @Query("SELECT * FROM sessions WHERE id = :id") suspend fun getSession(id: String): SessionEntity?
     // Targeted updates, so editing one thing never writes back a stale copy of the rest of the row.

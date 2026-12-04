@@ -1,0 +1,215 @@
+package com.pulsepointlabs.sarahhome
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * The store of record: plain folders anything can open (Python, Excel, Claude Code), never overwritten.
+ *
+ *   sessions/2026/12/2026-12-03_1743_3f2a9c1e/   manifest.json, session.json, markers.json, hr.csv.gz, ecg.bin.gz ...
+ *                                                 report.json + series.json (worked out here), rev-0001/ (older files)
+ *   memory/conversation.jsonl                     everything he and Sarah said, kept for good
+ *   records/                                      blood pressure, glucose, weigh-ins, SpO2 (as the phone keeps them)
+ *   logs/<device>/                                crash logs
+ *   trash/                                        sessions deleted on the phone (nothing is erased here)
+ *   config/                                       paired devices, Sarah's key
+ *
+ * The index (session id -> folder) is rebuilt from the folders at start, so the folders are the only truth.
+ */
+class Archive(val root: File) {
+    val sessionsDir = File(root, "sessions")
+    private val stagingDir = File(root, "staging")
+    val trashDir = File(root, "trash")
+    val recordsDir = File(root, "records")
+    val logsDir = File(root, "logs")
+    val configDir = File(root, "config")
+    private val index = ConcurrentHashMap<String, File>()
+    val memory = Memory(File(root, "memory/conversation.jsonl"))
+
+    init {
+        listOf(sessionsDir, stagingDir, trashDir, recordsDir, logsDir, configDir).forEach { it.mkdirs() }
+        scan()
+    }
+
+    /** Rebuilds the id -> folder index from the manifests on disk. */
+    fun scan() {
+        index.clear()
+        sessionsDir.walkTopDown().filter { it.name == "manifest.json" }.forEach { f ->
+            runCatching { index[JSONObject(f.readText()).getString("sessionId")] = f.parentFile }
+        }
+    }
+
+    fun ids(): Set<String> = index.keys.toSet()
+    fun folder(id: String): File? = index[id]
+
+    class Missing(val names: List<String>) : Exception("missing files: $names")
+
+    /** Of the files the phone means to send, those this side doesn't already have (current or staged) with that hash. */
+    fun need(id: String, manifest: JSONObject): List<String> {
+        requireId(id)
+        val current = index[id]
+        return files(manifest).filter { (name, sha) ->
+            val have = current?.let { File(it, name) }?.takeIf { it.exists() }?.let { sha256(it) }
+            val staged = File(File(stagingDir, id), name).takeIf { it.exists() }?.let { sha256(it) }
+            have != sha && staged != sha
+        }.map { it.first }
+    }
+
+    /** Takes one file into staging; false if what arrived doesn't match [sha] (the phone sends it again). */
+    fun stage(id: String, name: String, sha: String, body: InputStream): Boolean {
+        requireId(id); requireName(name)
+        val dir = File(stagingDir, id).apply { mkdirs() }
+        val part = File(dir, "$name.part")
+        val md = MessageDigest.getInstance("SHA-256")
+        part.outputStream().use { out ->
+            val buf = ByteArray(64 * 1024)
+            while (true) { val n = body.read(buf); if (n < 0) break; md.update(buf, 0, n); out.write(buf, 0, n) }
+        }
+        val got = md.digest().joinToString("") { "%02x".format(it) }
+        if (!got.equals(sha, ignoreCase = true)) { part.delete(); return false }
+        val dest = File(dir, name)
+        dest.delete()
+        if (!part.renameTo(dest)) { part.copyTo(dest, overwrite = true); part.delete() }
+        return true
+    }
+
+    data class Committed(val revision: Int, val folder: File, val changed: List<String>)
+
+    /**
+     * Puts a session's staged files in place. Every file in the manifest must be here (staged or already current with
+     * the same hash), or [Missing]. A file that changes keeps its old copy in rev-NNNN/, so nothing is ever lost.
+     */
+    @Synchronized
+    fun commit(id: String, manifest: JSONObject): Committed {
+        requireId(id)
+        val missing = need(id, manifest).filter { name -> !File(File(stagingDir, id), name).exists() }
+        if (missing.isNotEmpty()) throw Missing(missing)
+        val wanted = files(manifest)
+        val startMs = manifest.optLong("startMs", 0L).takeIf { it > 0 } ?: System.currentTimeMillis()
+        val folder = index[id] ?: File(sessionsDir, folderName(id, startMs))
+        folder.mkdirs()
+        val oldManifest = File(folder, "manifest.json").takeIf { it.exists() }?.let { runCatching { JSONObject(it.readText()) }.getOrNull() }
+        val oldRev = oldManifest?.optInt("revision", 0) ?: 0
+        val staged = File(stagingDir, id)
+        val changed = mutableListOf<String>()
+        for ((name, sha) in wanted) {
+            val incoming = File(staged, name)
+            if (!incoming.exists()) continue // already current with this hash
+            val target = File(folder, name)
+            if (target.exists()) {
+                if (sha256(target).equals(sha, ignoreCase = true)) { incoming.delete(); continue }
+                val keep = File(folder, "rev-%04d".format(oldRev)).apply { mkdirs() }
+                target.renameTo(File(keep, name))
+            }
+            if (!incoming.renameTo(target)) { incoming.copyTo(target, overwrite = true); incoming.delete() }
+            changed += name
+        }
+        staged.deleteRecursively()
+        val revision = if (oldManifest == null) 1 else if (changed.isEmpty()) oldRev else oldRev + 1
+        val out = JSONObject(manifest.toString())
+            .put("sessionId", id).put("revision", revision).put("committedAt", System.currentTimeMillis())
+        File(folder, "manifest.json").writeText(out.toString(2))
+        index[id] = folder
+        return Committed(revision, folder, changed)
+    }
+
+    /** Deleted on the phone: the folder moves to trash/ with the date. Nothing is erased here. */
+    @Synchronized
+    fun trash(id: String): Boolean {
+        requireId(id)
+        val folder = index.remove(id) ?: return false
+        val day = DateTimeFormatter.ofPattern("yyyy-MM-dd").format(Instant.now().atZone(ZoneId.systemDefault()))
+        val dest = File(trashDir, "${day}_${folder.name}")
+        if (!folder.renameTo(dest)) { folder.copyRecursively(dest, overwrite = true); folder.deleteRecursively() }
+        return true
+    }
+
+    /** A health record file from the phone (latest copy, the one before kept in records/old/). */
+    fun putRecord(name: String, body: ByteArray) {
+        require(name in RECORDS) { "not a record file: $name" }
+        runCatching { JSONArray(String(body)) }.getOrElse { throw IllegalArgumentException("not a JSON list") }
+        val f = File(recordsDir, name)
+        if (f.exists()) {
+            if (f.readBytes().contentEquals(body)) return
+            val old = File(recordsDir, "old").apply { mkdirs() }
+            f.copyTo(File(old, name.removeSuffix(".json") + "." + System.currentTimeMillis() + ".json"), overwrite = true)
+            // Keep the last 10 copies of each.
+            old.listFiles { x -> x.name.startsWith(name.removeSuffix(".json") + ".") }?.sortedByDescending { it.name }?.drop(10)?.forEach { it.delete() }
+        }
+        val tmp = File(recordsDir, "$name.tmp"); tmp.writeBytes(body)
+        f.delete(); tmp.renameTo(f)
+    }
+
+    fun record(name: String): JSONArray = File(recordsDir, name).takeIf { it.exists() }?.let { runCatching { JSONArray(it.readText()) }.getOrNull() } ?: JSONArray()
+
+    fun putLog(device: String, name: String, body: ByteArray) {
+        val safeDevice = device.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40).ifBlank { "phone" }
+        val safeName = name.replace(Regex("[^A-Za-z0-9_.-]"), "_").take(80)
+        File(logsDir, safeDevice).apply { mkdirs() }.let { File(it, safeName).writeBytes(body) }
+    }
+
+    fun readJson(id: String, name: String): JSONObject? = index[id]?.let { File(it, name) }?.takeIf { it.exists() }?.let { runCatching { JSONObject(it.readText()) }.getOrNull() }
+    fun readArray(id: String, name: String): JSONArray = index[id]?.let { File(it, name) }?.takeIf { it.exists() }?.let { runCatching { JSONArray(it.readText()) }.getOrNull() } ?: JSONArray()
+
+    companion object {
+        val RECORDS = setOf("bp_readings.json", "glucose_readings.json", "body_readings.json", "spo2_readings.json")
+        private val ID = Regex("^[A-Za-z0-9_-]{4,80}$")
+        private val NAME = Regex("^[a-z0-9_]{1,40}\\.(json|csv\\.gz|bin\\.gz)$")
+        fun requireId(id: String) = require(ID.matches(id)) { "bad session id" }
+        fun requireName(name: String) = require(NAME.matches(name) && name != "manifest.json") { "bad file name: $name" }
+
+        fun files(manifest: JSONObject): List<Pair<String, String>> {
+            val a = manifest.optJSONArray("files") ?: JSONArray()
+            return (0 until a.length()).map { a.getJSONObject(it) }.map { it.getString("name").also(::requireName) to it.getString("sha256").lowercase() }
+        }
+
+        fun folderName(id: String, startMs: Long): String {
+            val z = Instant.ofEpochMilli(startMs).atZone(ZoneId.systemDefault())
+            return DateTimeFormatter.ofPattern("yyyy/MM/yyyy-MM-dd_HHmm").format(z) + "_" + id.filter { it.isLetterOrDigit() }.take(8)
+        }
+
+        fun sha256(f: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            f.inputStream().use { inp -> val buf = ByteArray(64 * 1024); while (true) { val n = inp.read(buf); if (n < 0) break; md.update(buf, 0, n) } }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        fun sha256(b: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+    }
+}
+
+/** Everything he and Sarah said, appended and kept for good (the phone keeps 90 days). */
+class Memory(private val file: File) {
+    data class Line(val t: Long, val who: String, val text: String, val tag: String?)
+    private val lines = mutableListOf<Line>()
+    private val seen = HashSet<String>()
+
+    init {
+        file.parentFile.mkdirs()
+        if (file.exists()) file.forEachLine { l ->
+            runCatching { val o = JSONObject(l); add(Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null }), write = false) }
+        }
+    }
+
+    private fun key(l: Line) = "${l.t}|${l.who}|${l.text.hashCode()}"
+
+    @Synchronized
+    fun add(l: Line, write: Boolean = true): Boolean {
+        if (l.text.isBlank() || !seen.add(key(l))) return false
+        val i = lines.indexOfLast { it.t <= l.t }
+        lines.add(i + 1, l)
+        if (write) file.appendText(JSONObject().put("t", l.t).put("who", l.who).put("text", l.text).put("tag", l.tag ?: "").toString() + "\n")
+        return true
+    }
+
+    @Synchronized fun between(from: Long, to: Long): List<Line> = lines.filter { it.t in from..to }
+    @Synchronized fun size() = lines.size
+    @Synchronized fun last(): Line? = lines.lastOrNull()
+}

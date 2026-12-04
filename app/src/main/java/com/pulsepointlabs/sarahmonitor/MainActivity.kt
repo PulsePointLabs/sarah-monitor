@@ -218,6 +218,18 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (intent == null || (intent.action != android.content.Intent.ACTION_SEND && intent.action != android.content.Intent.ACTION_VIEW)) return
+        // The "Open in Sarah Monitor" link on the home base page.
+        intent.data?.takeIf { it.scheme == "sarahmonitor" && it.host == "pair" }?.let { link ->
+            setIntent(android.content.Intent(this, MainActivity::class.java))
+            val host = link.getQueryParameter("host").orEmpty()
+            val code = link.getQueryParameter("code").orEmpty()
+            toast("Pairing with the home base…")
+            lifecycleScope.launch {
+                val problem = com.pulsepointlabs.sarahmonitor.home.HomeBase.pair(host, code)
+                toast(problem ?: "Paired with the home base. Your sessions are on their way to the PC.")
+            }
+            return
+        }
         @Suppress("DEPRECATION")
         val uri: Uri? = when (intent.action) {
             android.content.Intent.ACTION_SEND -> intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM) ?: intent.clipData?.getItemAt(0)?.uri

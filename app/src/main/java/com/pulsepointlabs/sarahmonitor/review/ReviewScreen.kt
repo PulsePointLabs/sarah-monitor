@@ -599,7 +599,7 @@ fun ReviewScreen(
                     if (d.session.active) {
                         onMessage("Stop the recording first.")
                     } else {
-                        scope.launch { withContext(Dispatchers.IO) { dao.deleteEverything(sessionId) }; onBack() }
+                        scope.launch { withContext(Dispatchers.IO) { dao.deleteEverything(sessionId) }; com.pulsepointlabs.sarahmonitor.home.HomeBase.deleted(sessionId); onBack() }
                     }
                 }) { Text("Delete", color = MonitorColors.alarm) }
             },

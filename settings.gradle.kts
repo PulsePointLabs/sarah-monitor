@@ -18,3 +18,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "SarahMonitor"
 include(":app")
+// The shared analysis (same source files the app compiles) and the Windows home base server.
+include(":analysis", ":homebase")

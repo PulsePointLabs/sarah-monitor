@@ -104,6 +104,9 @@ private fun SessionCard(s: SessionEntity, onClick: () -> Unit) {
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (s.active) Tag("● REC", MonitorColors.alarm)
+            // Kept on the home base (the PC acknowledged this session).
+            val home by com.pulsepointlabs.sarahmonitor.home.HomeBase.acked.collectAsState()
+            if (!s.active && home.containsKey(s.id)) Tag("✓ PC", MonitorColors.good)
             category?.let { Tag(it.label, if (it.sexual && it != com.pulsepointlabs.sarahmonitor.session.SessionCategory.Hybrid) androidx.compose.ui.graphics.Color(0xFFFF7AB6) else MonitorColors.sdnn) }
             Text("${start.format(dayFmt)} · ${clockLabel(s.startTimeMs)}", color = MonitorColors.label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

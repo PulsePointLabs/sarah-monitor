@@ -1,0 +1,18 @@
+// The analysis the phone and the home base share: the very same source files the app compiles (no copies, so the
+// PC can't drift from the phone). Only files with no Android imports belong here.
+plugins { id("org.jetbrains.kotlin.jvm") }
+
+java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
+sourceSets {
+    main {
+        kotlin {
+            srcDir("../app/src/main/java")
+            include(
+                "com/pulsepointlabs/sarahmonitor/core/BodySignals.kt",
+                "com/pulsepointlabs/sarahmonitor/hrv/Hrv.kt"
+            )
+        }
+    }
+}

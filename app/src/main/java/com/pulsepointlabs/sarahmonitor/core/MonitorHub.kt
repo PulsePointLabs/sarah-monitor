@@ -205,6 +205,8 @@ object MonitorHub {
         recorder = SessionRecorder(app, scope)
         com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.load(app)
         com.pulsepointlabs.sarahmonitor.response.SarahMemory.load(app)
+        // The home base (his PC over Tailscale): finished sessions, memory and records go there; never on the live path.
+        com.pulsepointlabs.sarahmonitor.home.HomeBase.load(app, scope)
         com.pulsepointlabs.sarahmonitor.response.SarahPersonality.load(app)
         com.pulsepointlabs.sarahmonitor.gear.GearCatalog.load(app)
         handsFree = com.pulsepointlabs.sarahmonitor.session.HandsFree(
@@ -662,6 +664,7 @@ object MonitorHub {
                 if (!captured && s.durationMs >= 10 * 60_000L && arousal.current().restSource == "session") com.pulsepointlabs.sarahmonitor.response.ResponseSettings.addRest(rest)
             }
             synchronized(marks) { marks.clear() }
+            if (s != null) com.pulsepointlabs.sarahmonitor.home.HomeBase.kick("session ended")
             // Sexual / exploration sessions (not Kegel sets) get a wrap-up check-in.
             val cat = com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(s?.category)
             if (askWrapUp && s != null && cat != null && cat.sexual) wrapUp.value = s.id

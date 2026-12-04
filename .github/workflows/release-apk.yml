@@ -36,7 +36,7 @@ jobs:
       - name: Unit tests and APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace
+          ./gradlew :app:testDebugUnitTest :homebase:test :homebase:distZip :app:assembleRelease --stacktrace
 
       - name: Verify APK signature
         run: |
@@ -53,7 +53,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-reports
-          path: app/build/reports/tests/
+          path: |
+            app/build/reports/tests/
+            homebase/build/reports/tests/
 
       - name: Publish release
         env:
@@ -65,6 +67,9 @@ jobs:
           TAG="v${VERSION}-${BRANCH}-${GITHUB_RUN_NUMBER}"
           APK="sarah-monitor-${VERSION}-${SHORT_SHA}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$APK"
+          # The Windows home base server (unzip anywhere; or run homebase/install-homebase.ps1 from the repo).
+          HOME_ZIP="sarah-home-${VERSION}.zip"
+          cp homebase/build/distributions/sarah-home.zip "$HOME_ZIP"
           # The release notes are the full commit message (what changed and why), so the release page reads as a
           # changelog. main and rc/* builds are real releases ("Latest"); other branches are marked test builds.
           CHANGES=$(git log -1 --format=%B | grep -v '^Co-Authored-By:')
@@ -72,7 +77,7 @@ jobs:
           case "$GITHUB_REF_NAME" in main|rc/*) ;; *) FLAGS="--prerelease" ;; esac
           printf '%s\n\n---\n**Download:** https://github.com/%s/releases/download/%s/%s\n\nBuilt from branch %s at %s. Unit tests passed; APK signed with the Sarah Monitor key.\n' \
             "$CHANGES" "$GITHUB_REPOSITORY" "$TAG" "$APK" "$GITHUB_REF_NAME" "$GITHUB_SHA" > notes.md
-          gh release create "$TAG" "$APK" \
+          gh release create "$TAG" "$APK" "$HOME_ZIP" \
             --target "$GITHUB_SHA" $FLAGS \
             --title "Sarah Monitor ${VERSION}" \
             --notes-file notes.md

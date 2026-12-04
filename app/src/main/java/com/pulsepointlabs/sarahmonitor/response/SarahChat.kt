@@ -97,7 +97,10 @@ object SarahChat {
         // After a while apart: what happened since they last talked, so "what did I miss" has an answer right away.
         sinceLastTalked(now)?.let { ctx.put("since_you_last_talked", it) }
         var lookedBack = false
-        val out = ClaudeText.askWithTools(
+        // On the home base when it's there (her whole memory and every session on record); the phone's own call when not.
+        val home = com.pulsepointlabs.sarahmonitor.home.HomeBase.sarahChat(system(), ctx.toString(), ResponseSettings.model.value.id, 900L)
+        if (home?.first != null) lookedBack = home.second
+        val out = home?.first ?: ClaudeText.askWithTools(
             system(), ctx.toString(), listOf(LOOK_BACK),
             run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else "Unknown tool." },
             maxTokens = 900, model = ResponseSettings.model.value.id

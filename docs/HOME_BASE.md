@@ -1,8 +1,37 @@
-# Home base: design (Phase 6, for Ben's review before any code)
+# Home base
 
-Status: **draft for review.** Nothing here is built. The open questions at the bottom need your answers first.
+Status: **built in 0.44.0** and running on Ben's desktop (data in `F:\SarahHome`, page at
+`https://<pc>.<tailnet>.ts.net:8459/`). The design below is kept as written; "As built" says where it differs.
+
+## As built (0.44.0)
+
+- **Server:** `homebase/` (Kotlin/JVM, the JDK's own HTTP server, no framework), listening on 127.0.0.1:8459 only.
+  Tailscale serve puts it on the tailnet with a real HTTPS certificate, so there's no firewall rule, no certificate to
+  renew and nothing on the home Wi-Fi or the internet. Installed and updated by `homebase/install-homebase.ps1`: a
+  Task Scheduler task starts it hidden at sign-in (restarts it if it stops) with its own Java runtime copied to
+  `<data>untime`. Every release also carries `sarah-home-<version>.zip`.
+- **Shared analysis:** `analysis/` compiles the app's own `core/BodySignals.kt` and `hrv/Hrv.kt` (same files, no
+  copies). On arrival the PC works out whole-session HRV and re-reads breathing from the raw ECG with today's method;
+  at start it re-works any session done by an older version. More files join `analysis/` as the PC needs them.
+- **Index:** no SQLite. The folders are the record and the id-to-folder index is rebuilt from the manifests at start.
+- **Sync:** as designed (manifest with SHA-256s, `need`, upload only what's missing, commit, acknowledge, revisions
+  kept in `rev-NNNN/`, deletes go to `trash/`), without 4 MB parts (sessions are a few MB). Triggered when a session
+  ends, on app start and every 30 minutes while the app runs; no WorkManager. Also sends the conversation (kept for
+  good on the PC; the phone keeps 90 days), blood pressure, glucose, weigh-ins, SpO2 and any crash log.
+- **Pairing:** the page's Home base tab gives a one-time code (10 minutes) and an "Open in Sarah Monitor" link
+  (`sarahmonitor://pair?...`). The phone gets its own token (the PC keeps only a hash) and, if it has one, sends the
+  Anthropic key. Settings, Home base on the phone shows status, Send now, Send everything again, Unpair.
+- **Who can look:** the phone's calls need its token; the web pages open only from the PC itself or a device Tailscale
+  names as a user's own (tagged or shared-in nodes are refused).
+- **Sarah's brain:** her chat replies go to the PC (`/v1/sarah/chat`) with the instructions and the moment the phone
+  built; the PC answers with its key and a `look_back` over the whole archive. If the PC can't be reached or can't
+  answer, the phone asks Claude itself as before. Live coaching and stress check-ins stay on the phone (latency).
+- **Web pages (read-only):** sessions, a session's charts (recorded and re-read breathing), notes and conversation,
+  trends across everything, Sarah's conversation history, and the Home base status and pairing.
 
 ## Why
+
+*(The original design, for the record.)*
 
 Sarah Monitor started as a phone-only replacement for Vital Signs, so every session lives only on the phone.
 Nobody can look at real data without an export, Claude Code can't debug from it, and one lost phone loses everything.
