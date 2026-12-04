@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -184,7 +185,11 @@ fun UnitTag(unit: String, color: Color) {
 }
 
 @Composable
-fun StatChip(label: String, value: String, accent: Color = MonitorColors.text, tint: Color? = null, trend: Double? = null) {
+fun StatChip(
+    label: String, value: String, accent: Color = MonitorColors.text, tint: Color? = null, trend: Double? = null,
+    /** The widest value this chip can show: its slot is always this wide, so the chip never changes size. */
+    reserve: String = "000"
+) {
     val s = LocalCardScale.current
     // tint: the chip's background takes the value's color (green low → red high).
     val bg by androidx.compose.animation.animateColorAsState(tint?.copy(alpha = 0.26f) ?: Color(0x1FFFFFFF), androidx.compose.animation.core.tween(500), label = "chip-bg")
@@ -194,16 +199,32 @@ fun StatChip(label: String, value: String, accent: Color = MonitorColors.text, t
     val labelColor = if (tint != null) MonitorColors.text.copy(alpha = 0.75f) else MonitorColors.label
     val valueColor = if (tint != null) MonitorColors.text else accent
     // Never shrink text to fit: narrow chips put the label above the value instead (see ChipGrid).
+    // The value and its arrows sit in a slot sized for [reserve] (monospace, so that's the widest it gets) and the
+    // arrow slot is always there when the chip has a trend: "--", a short number or a long one never resizes it.
+    // The arrows are as tall as the value's digits and sit right after them, centered on the same line.
+    val valueSize = s.sp(13f)
+    val valueStyle = TextStyle(fontSize = valueSize, lineHeight = valueSize, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+    val arrowH = with(LocalDensity.current) { (valueSize * 0.78f).toDp() }
+    val arrowMod = Modifier.padding(start = 2.dp).size(arrowH * 0.6f, arrowH)
+    val slot: @Composable () -> Unit = {
+        Box(contentAlignment = Alignment.Center) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (reserve.length >= value.length) reserve else value, color = Color.Transparent, maxLines = 1, softWrap = false, style = valueStyle)
+                if (trend != null) Spacer(arrowMod)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(value, color = valueColor, maxLines = 1, softWrap = false, style = valueStyle)
+                if (trend != null) TrendArrows(trend, arrowMod)
+            }
+        }
+    }
     if (LocalChipStacked.current) {
         androidx.compose.foundation.layout.Column(
             chrome.padding(horizontal = 4.dp, vertical = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(label, color = labelColor, fontSize = s.sp(11f), maxLines = 1, softWrap = false, lineHeight = s.sp(12f))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(value, color = valueColor, fontSize = s.sp(13f), fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false, lineHeight = s.sp(15f))
-                if (trend != null) TrendArrows(trend, Modifier.padding(start = 2.dp).size(s.dp(8f), s.dp(14f)))
-            }
+            slot()
         }
     } else {
         Row(
@@ -212,8 +233,7 @@ fun StatChip(label: String, value: String, accent: Color = MonitorColors.text, t
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
         ) {
             Text(label, color = labelColor, fontSize = s.sp(11f), maxLines = 1, softWrap = false)
-            Text(value, color = valueColor, fontSize = s.sp(13f), fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
-            if (trend != null) TrendArrows(trend, Modifier.size(s.dp(8f), s.dp(14f)))
+            slot()
         }
     }
 }
@@ -261,8 +281,9 @@ fun BigReading(
     // One rule on every card and overlay: a live number with a trend takes the trend's color (blue falling, green
     // steady, yellow then red rising), the way the heart-rate overlay does. Placeholders ("--") stay dim.
     val color = if (trendStrength != null && value.any { it.isDigit() }) com.pulsepointlabs.sarahmonitor.ui.trendColor(trendStrength) else color
-    // The axes chart needs a little history; until then the plain big number reads better than an empty grid.
-    if (LocalOverlayMode.current && trend != null && trend.size >= 3) {
+    // Overlays always use the chart layout (an empty grid until there's history) so nothing re-lays out when the
+    // trend fills in or drops out.
+    if (LocalOverlayMode.current && trend != null) {
         OverlayReading(value, color, modifier, maxChars, trend, trendColor, trendStrength, leading, maxSizeDp, band)
         return
     }
@@ -355,12 +376,16 @@ fun TrendArrows(strength: Double, modifier: Modifier) {
         val step = h / 3.6f
         val stroke = (w * 0.16f).coerceAtLeast(2f)
         val thresholds = floatArrayOf(0.12f, 0.4f, 0.7f)
+        val alphas = FloatArray(3) { i -> ((mag - thresholds[i]) / 0.15f).coerceIn(0f, 1f) }
+        // The visible group (one, two or three chevrons, fading in) is centered on the number's middle line.
+        val shown = alphas.sum()
+        val span = (shown - 1f).coerceAtLeast(0f) * step
         // Steady: nothing. (A flat dash beside a number reads as a minus sign: "119-".)
         for (i in 0 until 3) {
-            val a = ((mag - thresholds[i]) / 0.15f).coerceIn(0f, 1f)
+            val a = alphas[i]
             if (a <= 0f) continue
-            // Rising chevrons stack upward from the middle, falling ones downward.
-            val cy = if (up) h * 0.62f - i * step else h * 0.38f + i * step
+            // Rising chevrons stack upward, falling ones downward.
+            val cy = if (up) h / 2f + span / 2f - i * step else h / 2f - span / 2f + i * step
             val dy = step * 0.42f * (if (up) -1f else 1f)
             val path = androidx.compose.ui.graphics.Path().apply {
                 moveTo(w * 0.1f, cy - dy / 2)
@@ -625,8 +650,8 @@ fun TrendAxesChart(values: List<Double>, color: Color, modifier: Modifier, band:
         val lo = lo0 - pad
         val hi = hi0 + pad
         val decimals = if (hi - lo < 6) 1 else 0
-        val loText = "%.${decimals}f".format(lo0)
-        val hiText = "%.${decimals}f".format(hi0)
+        val loText = if (values.size < 3) "--" else "%.${decimals}f".format(lo0)
+        val hiText = if (values.size < 3) "--" else "%.${decimals}f".format(hi0)
         val left = if (showLabels) max(measurer.measure(loText, labelStyle).size.width, measurer.measure(hiText, labelStyle).size.width) + 6.dp.toPx() else 0f
         val bottom = if (showLabels) measurer.measure("now", labelStyle).size.height + 3.dp.toPx() else 0f
         val pw = size.width - left

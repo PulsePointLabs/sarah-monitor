@@ -193,15 +193,15 @@ fun PhaseCard() {
         }
         fixed(drop = 1) { com.pulsepointlabs.sarahmonitor.ui.ChipGrid(Modifier.fillMaxWidth()) {
             if (exploring) {
-                StatChip("HR change", st.hrDelta?.let { "%+d".format(it) } ?: "--", MonitorColors.hr)
+                StatChip("HR change", st.hrDelta?.let { "%+d".format(it) } ?: "--", MonitorColors.hr, reserve = "+00")
                 StatChip("Peak", st.peakHr?.roundToInt()?.toString() ?: "--", MonitorColors.hr)
                 StatChip("Load", st.load?.toString() ?: "--", MonitorColors.load)
             } else {
                 // Near-climax episodes so far, and the one climax (when, not a count).
                 StatChip("Near-climax", "${st.nearClimaxBuilds}", MonitorColors.pnn50)
-                StatChip("Climax", com.pulsepointlabs.sarahmonitor.overlay.climaxText(st), ClimaxPink)
-                StatChip("Build", if (st.buildSeconds > 0) mmss(st.buildSeconds * 1000L) else "--", MonitorColors.good)
-                StatChip("Plateau", if (st.plateauSeconds > 0) mmss(st.plateauSeconds * 1000L) else "--", MonitorColors.rmssd)
+                StatChip("Climax", com.pulsepointlabs.sarahmonitor.overlay.climaxText(st), ClimaxPink, reserve = "just now")
+                StatChip("Build", if (st.buildSeconds > 0) mmss(st.buildSeconds * 1000L) else "--", MonitorColors.good, reserve = "00:00")
+                StatChip("Plateau", if (st.plateauSeconds > 0) mmss(st.plateauSeconds * 1000L) else "--", MonitorColors.rmssd, reserve = "00:00")
             }
         } }
     }
@@ -303,8 +303,8 @@ fun NearClimaxCard() {
         if (!exploring) com.pulsepointlabs.sarahmonitor.ui.ChipGrid(Modifier.fillMaxWidth()) {
             fun band(p: Int) = com.pulsepointlabs.sarahmonitor.ui.percentBandColor(p) ?: MonitorColors.label
             StatChip("Plateau", "${st.plateau}", band(st.plateau))
-            StatChip("HR", st.hrDelta?.let { "%+d".format(it) } ?: "--", st.hrDelta?.let { band(it * 100 / 35) } ?: MonitorColors.label)
-            StatChip("HRV", st.rmssdPctOfRest?.let { "$it%" } ?: "--", st.rmssdPctOfRest?.let { band(100 - it) } ?: MonitorColors.label)
+            StatChip("HR", st.hrDelta?.let { "%+d".format(it) } ?: "--", st.hrDelta?.let { band(it * 100 / 35) } ?: MonitorColors.label, reserve = "+00")
+            StatChip("HRV", st.rmssdPctOfRest?.let { "$it%" } ?: "--", st.rmssdPctOfRest?.let { band(100 - it) } ?: MonitorColors.label, reserve = "000%")
             StatChip("Breath", st.breathsPerMin?.let { "%.0f".format(it) } ?: "--", st.breathsPerMin?.let { band(((it - 12) * 10).toInt()) } ?: MonitorColors.label)
         }
     }

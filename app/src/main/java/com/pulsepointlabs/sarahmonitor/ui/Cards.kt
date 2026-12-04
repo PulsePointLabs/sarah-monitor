@@ -209,8 +209,8 @@ private fun HeartRateCard() {
             StatChip("avg", fmt(heart.averageHr), tint = hrBandColor(heart.averageHr))
             StatChip("min", heart.minHr?.toString() ?: "--", tint = hrBandColor(heart.minHr?.toDouble()))
             StatChip("max", heart.maxHr?.toString() ?: "--", tint = hrBandColor(heart.maxHr?.toDouble()))
-            // Load has its own card; repeated here only when there's a value to show.
-            heart.load.score?.let { StatChip("load", "$it", loadColor(it), tint = percentBandColor(it)) }
+            // Always there ("--" until there's a score) so the chips never reshuffle.
+            StatChip("load", heart.load.score?.toString() ?: "--", heart.load.score?.let { loadColor(it) } ?: MonitorColors.text, tint = heart.load.score?.let { percentBandColor(it) })
         } }
     }
 }
@@ -278,9 +278,9 @@ private fun LoadCard() {
             maxChars = 3, trend = recent.values(Metric.Load), trendStrength = recent.trend(Metric.Load), band = metricBand(Metric.Load)
         ) }
         fixed(drop = 1) { Chips {
-            StatChip("HR load", load.hrLoadPercent?.let { "$it%" } ?: "--", tint = percentBandColor(load.hrLoadPercent), trend = rememberTrend("load-hr", load.hrLoadPercent?.toDouble(), 12.0))
-            StatChip("HRV supp.", load.hrvSuppressionPercent?.let { "$it%" } ?: "--", tint = percentBandColor(load.hrvSuppressionPercent), trend = rememberTrend("load-hrv", load.hrvSuppressionPercent?.toDouble(), 12.0))
-            StatChip("conf.", load.confidencePercent?.let { "$it%" } ?: "--")
+            StatChip("HR load", load.hrLoadPercent?.let { "$it%" } ?: "--", tint = percentBandColor(load.hrLoadPercent), trend = rememberTrend("load-hr", load.hrLoadPercent?.toDouble(), 12.0) ?: 0.0, reserve = "000%")
+            StatChip("HRV supp.", load.hrvSuppressionPercent?.let { "$it%" } ?: "--", tint = percentBandColor(load.hrvSuppressionPercent), trend = rememberTrend("load-hrv", load.hrvSuppressionPercent?.toDouble(), 12.0) ?: 0.0, reserve = "000%")
+            StatChip("conf.", load.confidencePercent?.let { "$it%" } ?: "--", reserve = "000%")
         } }
         fixed(drop = 2) { StatusLine(loadDetail(load), if (load.score == null) MonitorColors.warn else MonitorColors.label) }
     }
@@ -462,13 +462,13 @@ private fun PelvicCard() {
         // In a fault the stats are meaningless and the warning matters: chips give way first.
         val faulted = p.quality.fault
         fixed(drop = if (faulted) 3 else 1) { Chips {
-            if (p.referenceKpa != null) StatChip("of ref", p.percentOfReference?.takeIf { fresh }?.let { "${"%.0f".format(it)}%" } ?: "--", MonitorColors.pelvic)
-            StatChip("30s avg", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.average30s))
-            StatChip("30s max", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.max30s))
-            StatChip("max", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.sessionMax))
-            StatChip(if (p.holding) "hold" else "last", holdText.substringAfter(' '), if (p.holding) MonitorColors.pelvic else MonitorColors.text)
-            StatChip("pulses", "${p.pulsesLastMinute}/min")
-            if (s.roomy) StatChip("longest", p.longestHoldS?.let { "${fmt(it, 1)}s" } ?: "--")
+            if (p.referenceKpa != null) StatChip("of ref", p.percentOfReference?.takeIf { fresh }?.let { "${"%.0f".format(it)}%" } ?: "--", MonitorColors.pelvic, reserve = "000%")
+            StatChip("30s avg", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.average30s), reserve = "00.0")
+            StatChip("30s max", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.max30s), reserve = "00.0")
+            StatChip("max", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.sessionMax), reserve = "00.0")
+            StatChip(if (p.holding) "hold" else "last", holdText.substringAfter(' '), if (p.holding) MonitorColors.pelvic else MonitorColors.text, reserve = "00.0s")
+            StatChip("pulses", "${p.pulsesLastMinute}/min", reserve = "00/min")
+            if (s.roomy) StatChip("longest", p.longestHoldS?.let { "${fmt(it, 1)}s" } ?: "--", reserve = "00.0s")
         } }
         if (!s.compact) flex(weight = 1.1f, minDp = 50f, drop = 3) {
             PelvicWaveform(
@@ -593,12 +593,11 @@ private fun BloodPressureCard() {
         fixed(drop = 1) { Chips {
             StatChip("pulse", latest?.pulse?.toString() ?: "--")
             StatChip("MAP", latest?.let { fmt(it.meanArterial) } ?: "--")
-            if (latest?.irregular == true) StatChip("IHB", "yes", MonitorColors.warn)
+            // Always shown ("--" until there's a reading to compare) so the row never reshuffles.
+            StatChip("IHB", when (latest?.irregular) { null -> "--"; true -> "yes"; false -> "no" }, if (latest?.irregular == true) MonitorColors.warn else MonitorColors.text)
             val previous = readings.dropLast(1).lastOrNull()
-            if (latest != null && previous != null) {
-                val d = latest.systolic - previous.systolic
-                StatChip("Δ sys", "${if (d > 0) "+" else ""}$d")
-            }
+            val d = if (latest != null && previous != null) latest.systolic - previous.systolic else null
+            StatChip("Δ sys", d?.let { "${if (it > 0) "+" else ""}$it" } ?: "--", reserve = "+00")
         } }
         fixed(drop = 3) { BpPositionLine(latest) }
         if (!s.compact && readings.size >= 2) flex(weight = 0.9f, minDp = 50f, drop = 5) {
@@ -631,7 +630,7 @@ private fun GlucoseCard() {
         flex { BigReading(latest?.let { fmt(it.mgDl) } ?: "--", glucoseColor(latest?.mgDl), Modifier.fillMaxSize(), maxChars = 3) }
         fixed(drop = 1) { Chips {
             val previous = readings.dropLast(1).lastOrNull()
-            if (latest != null && previous != null) StatChip("Δ", "${if (latest.mgDl >= previous.mgDl) "+" else ""}${fmt(latest.mgDl - previous.mgDl)}")
+            StatChip("Δ", if (latest != null && previous != null) "${if (latest.mgDl >= previous.mgDl) "+" else ""}${fmt(latest.mgDl - previous.mgDl)}" else "--", reserve = "+00")
             StatChip("24h avg", day.takeIf { it.isNotEmpty() }?.let { fmt(it.map { r -> r.mgDl }.average()) } ?: "--")
             StatChip("24h n", day.size.toString())
         } }
@@ -795,7 +794,9 @@ fun StressCard() {
                     c.key == "breath" -> st.breathsPerMin?.let { "%.0f/min".format(it) } ?: "${c.score}"
                     else -> "${c.score}"
                 }
-                StatChip(c.label, value, tint = c.score?.let { percentBandColor(it) } ?: MonitorColors.dim, trend = rememberTrend("stress-${c.key}", c.score?.toDouble(), 12.0) ?: 0.0)
+                StatChip(c.label, value, tint = c.score?.let { percentBandColor(it) } ?: MonitorColors.dim, trend = rememberTrend("stress-${c.key}", c.score?.toDouble(), 12.0) ?: 0.0,
+                    // Breathing reads "14/min" when there's a rate and a score or "--" when not: same slot either way.
+                    reserve = if (c.key == "breath") "00/min" else "000")
             }
         } }
     }

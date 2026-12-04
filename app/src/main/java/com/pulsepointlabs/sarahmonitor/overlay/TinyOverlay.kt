@@ -130,7 +130,9 @@ fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
         val h = maxHeight.value
         // 1 at the strip's usual size, up to about 2.4 on a big overlay: text and spacing grow with it.
         val k = min(w / 170f, h / 112f).coerceIn(1f, 2.4f)
-        val chart = strip.trend.size >= 2 && h >= 58f
+        // The trend's slot depends only on the overlay's size (it draws once there are two points), so the
+        // number doesn't jump when history fills in or drops out.
+        val chart = h >= 58f
         val chartH = if (chart) (h * 0.3f).coerceIn(14f, 30f * k * 1.4f) else 0f
         val headH = 15f * k
         val topH = h - chartH - 4f
@@ -150,6 +152,7 @@ fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
         if (chart) {
             Canvas(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(chartH.dp).padding(horizontal = 6.dp, vertical = 3.dp)) {
                 val v = strip.trend
+                if (v.size < 2) return@Canvas
                 val lo = v.min(); val hi = v.max()
                 val span = if (hi - lo < 1e-6) 1.0 else hi - lo
                 fun yOf(x: Double) = size.height - ((x - lo) / span).toFloat() * size.height
@@ -234,7 +237,7 @@ private fun strip(kind: OverlayKind): Strip? {
             Strip(
                 "HR", "bpm", if (fresh) heart.heartRate?.toString() ?: "--" else "--", 3, trendColor(recent.trend(Metric.Hr)),
                 recent.values(Metric.Hr), recent.trend(Metric.Hr), metricBand(Metric.Hr),
-                listOfNotNull("RMSSD" to fmt(heart.rmssdMs), heart.load.score?.let { "load" to "$it" }, "avg" to fmt(heart.averageHr)).plain()
+                listOf("RMSSD" to fmt(heart.rmssdMs), "load" to (heart.load.score?.toString() ?: "--"), "avg" to fmt(heart.averageHr)).plain()
             )
         }
         OverlayKind.Hrv -> {
@@ -251,7 +254,7 @@ private fun strip(kind: OverlayKind): Strip? {
             Strip(
                 "Load", "0–100", l.score?.toString() ?: "--", 3, loadColor(l.score),
                 recent.values(Metric.Load), recent.trend(Metric.Load), metricBand(Metric.Load),
-                listOfNotNull(l.hrLoadPercent?.let { "HR" to "$it%" }, l.hrvSuppressionPercent?.let { "HRV" to "$it%" }).plain()
+                listOf("HR" to (l.hrLoadPercent?.let { "$it%" } ?: "--"), "HRV" to (l.hrvSuppressionPercent?.let { "$it%" } ?: "--")).plain()
             )
         }
         OverlayKind.Stress -> {
@@ -287,11 +290,11 @@ private fun strip(kind: OverlayKind): Strip? {
                 "BP", "mmHg", last?.let { "${it.systolic}/${it.diastolic}" } ?: "--/--", 7,
                 last?.let { bpColor(it.systolic, it.diastolic) } ?: MonitorColors.dim,
                 history.map { it.systolic.toDouble() }, null, { v -> bpColor(v.roundToInt(), 70) },
-                listOfNotNull(
-                    last?.pulse?.let { Extra("pulse", "$it", com.pulsepointlabs.sarahmonitor.ui.hrBandColor(it.toDouble())) },
-                    last?.let { Extra("MAP", fmt(it.meanArterial)) },
+                listOf(
+                    Extra("pulse", last?.pulse?.toString() ?: "--", last?.pulse?.let { com.pulsepointlabs.sarahmonitor.ui.hrBandColor(it.toDouble()) }),
+                    Extra("MAP", last?.let { fmt(it.meanArterial) } ?: "--"),
                     Extra("readings", "${inSession.size}"),
-                    history.firstOrNull()?.takeIf { history.size >= 2 && last != null }?.let { f -> Extra("vs first", "%+d".format(last!!.systolic - f.systolic)) }
+                    Extra("vs first", history.firstOrNull()?.takeIf { history.size >= 2 && last != null }?.let { f -> "%+d".format(last!!.systolic - f.systolic) } ?: "--")
                 ),
                 status = ago?.let { if (it < 1) "just now" else if (it < 120) "$it min ago" else "${it / 60} h ago" }
             )
@@ -306,7 +309,7 @@ private fun strip(kind: OverlayKind): Strip? {
                 { v -> pct(v.roundToInt()) },
                 listOfNotNull(
                     Extra("arousal", "${r.arousal}", pct(r.arousal)),
-                    r.hrDelta?.let { Extra("HR", "%+d".format(it), pct(it * 100 / 35)) },
+                    Extra("HR", r.hrDelta?.let { "%+d".format(it) } ?: "--", r.hrDelta?.let { pct(it * 100 / 35) }),
                     if (r.climaxLogic) Extra("near-climax", "${r.nearClimaxBuilds}", if (r.nearClimaxBuilds > 0) MonitorColors.pnn50 else null) else null,
                     if (r.climaxLogic) Extra("climax", climaxText(r), if (r.climaxes > 0) com.pulsepointlabs.sarahmonitor.response.ClimaxPink else null) else null
                 ),
@@ -322,12 +325,12 @@ private fun strip(kind: OverlayKind): Strip? {
                 { v -> pct(v.roundToInt()) },
                 listOfNotNull(
                     Extra("plateau", "${r.plateau}", pct(r.plateau)),
-                    r.hrDelta?.let { Extra("HR", "%+d".format(it), pct(it * 100 / 35)) },
+                    Extra("HR", r.hrDelta?.let { "%+d".format(it) } ?: "--", r.hrDelta?.let { pct(it * 100 / 35) }),
                     // Low HRV against rest is the strained end, so it reddens as it drops.
-                    r.rmssdPctOfRest?.let { Extra("HRV", "$it%", pct(100 - it)) },
-                    breaths?.let { Extra("breath", "$it", pct((it - 12) * 10)) },
+                    Extra("HRV", r.rmssdPctOfRest?.let { "$it%" } ?: "--", r.rmssdPctOfRest?.let { pct(100 - it) }),
+                    Extra("breath", breaths?.toString() ?: "--", breaths?.let { pct((it - 12) * 10) }),
                     Extra("near-climax", "${r.nearClimaxBuilds}", if (r.nearClimaxBuilds > 0) MonitorColors.pnn50 else null),
-                    r.strokesPerMin?.takeIf { r.stroking == true }?.let { Extra("strokes", "${it.roundToInt()}") }
+                    Extra("strokes", r.strokesPerMin?.takeIf { r.stroking == true }?.let { "${it.roundToInt()}" } ?: "--")
                 ),
                 status = r.phase.label.takeIf { r.climaxLogic }
             )
@@ -342,7 +345,7 @@ private fun strip(kind: OverlayKind): Strip? {
                 listOfNotNull(
                     Extra("motion", r.motionMg?.let { "%.0f mg".format(it) } ?: "--", r.motionMg?.let { pct(((it - 15) / 1.65).roundToInt()) }),
                     Extra("breath", if (r.breathHold) "held" else "free", if (r.breathHold) MonitorColors.load else null),
-                    r.strokesPerMin?.let { Extra("strokes", if (r.stroking == true) "${it.roundToInt()}/m" else "pause") }
+                    Extra("strokes", r.strokesPerMin?.let { if (r.stroking == true) "${it.roundToInt()}/m" else "pause" } ?: "--")
                 )
             )
         }

@@ -757,7 +757,8 @@ internal fun TopBar(
                     else Text(java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalTime().format(clockFormat), color = MonitorColors.label, fontSize = 14.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
                     Spacer(Modifier.weight(1f))
                     RecordButton(recording, now, compact = false, onClick = onRecord)
-                    MarkButton(enabled = recording != null, compact = false, onClick = onMark)
+                    MarkButton(enabled = recording != null, compact = true, onClick = onMark)
+                    com.pulsepointlabs.sarahmonitor.response.SarahPhotoButton(labeled = false, height = BAR_BUTTON_H)
                     ListenButton(labeled = false)
                     PopupsToggle()
                     OverlayToggle()
@@ -785,6 +786,7 @@ internal fun TopBar(
             }
             RecordButton(recording, now, compact = false, onClick = onRecord)
             MarkButton(enabled = recording != null, compact = !full, onClick = onMark)
+            com.pulsepointlabs.sarahmonitor.response.SarahPhotoButton(labeled = full, height = BAR_BUTTON_H)
             ListenButton(labeled = true)
             if (screen == Screen.Response) com.pulsepointlabs.sarahmonitor.response.SarahLiveButton(labeled = full, height = BAR_BUTTON_H)
             PopupsToggle()

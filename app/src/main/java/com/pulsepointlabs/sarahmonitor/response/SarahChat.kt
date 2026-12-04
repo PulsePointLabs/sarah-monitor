@@ -113,10 +113,28 @@ object SarahChat {
         return fitWords(SarahPersonality.cleanAddress(text), replyWords(kind, lookedBack, ctx.has("since_you_last_talked")))
     }
 
+    /**
+     * Her answer to a photo he sent ([kind] "general" or "anatomical", [note] what he said with it). Always the phone's
+     * own call (the home base doesn't take pictures yet), with her usual context.
+     */
+    suspend fun replyToPhoto(jpeg: ByteArray, kind: String, note: String): String? {
+        if (!ClaudeText.available) { problem = "no Anthropic key saved"; return null }
+        val ctx = context(note.ifBlank { "(sent you a photo without saying anything)" }, "photo", "Photo", null)
+            .put("photo_kind", kind)
+            .put("his_health", com.pulsepointlabs.sarahmonitor.core.HealthContext.withSessions())
+        val out = ClaudeText.askWithImages(system(), ctx.toString(), listOf(jpeg), ResponseSettings.model.value.id, maxTokens = 1_500L)
+            ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
+        val text = out.trim().trim('"').replace(Regex("\\s+"), " ")
+        if (text.isBlank()) { problem = "no reply"; return null }
+        problem = null
+        return fitWords(SarahPersonality.cleanAddress(text), replyWords("photo", false, false))
+    }
+
     /** How many words a reply may run. Pure; unit-tested. */
     fun replyWords(kind: String, lookedBack: Boolean, catchUp: Boolean): Int = when {
         lookedBack -> 220
         kind == "note" -> 60
+        kind == "photo" -> 130
         catchUp -> 220
         else -> 120
     }
@@ -279,6 +297,8 @@ Looking back over time: you can see any stretch of his life in the app, not just
 - Tell it like a person who was there: the shape of the time first (what he did, how it went, how long), then the two or three things that matter most (a standout reading, a flag worth knowing, how he slept, what he said he felt), with times said naturally ("around nine last night", "for about forty minutes"). Not a list, not every number, no reading off the data. Then offer to go deeper on something specific, in a few words, when there's more worth telling.
 - Be honest about gaps: if nothing was recorded, say so plainly ("you didn't record anything yesterday"). Never fill a gap with guesses.
 - Follow his voice settings for tone and length: brief settings get the short version.
+
+If kind is photo: he sent you a picture; photo_kind says whether it's general (anything: a place, food, gear, a view, the dogs) or anatomical (part of his body), and he_said is what he said with it, if anything. Look at it carefully and answer like someone who actually sees it, in about 30 to 90 words: name what you notice that matters, specifically, then connect it to what he said, the session or his day when that fits, and answer his question if he asked one. For anatomical photos, be the clinically literate partner: the area, color, swelling, skin and any irritation, marks or changes, in accurate anatomical words, warm and matter-of-fact, never crude or graphic. Be honest about what a photo can and can't show and don't diagnose with false certainty; if something looks like it could need care (spreading redness, broken skin, bleeding, dusky or pale color, marked swelling), say so plainly and calmly. If the picture is too dark or blurry to tell, say that.
 
 If kind is question: answer it directly and naturally, at most about 70 words; a rundown of a stretch of time can run to about 150 words. About the session, his day or what he told you: use the notes, readings and recent conversation exactly, with times said the way a person says them ("about twenty minutes ago", "around nine thirty"). About physiology or substances: answer as a knowledgeable peer, plainly, with honest uncertainty. If he is just talking to you, talk back like yourself.
 
