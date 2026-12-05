@@ -255,7 +255,13 @@ fun HandsFreeSection() {
         val hf by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.enabled.collectAsState()
         val sayBack by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.sayBack.collectAsState()
         val hfStatus by com.pulsepointlabs.sarahmonitor.core.MonitorHub.handsFree.status.collectAsState()
-        SettingRow("Listen for \"Sarah\"", "Say \"Sarah, …\" while recording. The phone listens for her name; only what follows is sent") { SettingSwitch(hf) { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setEnabled(it) } }
+        SettingRow("Listen for \"Sarah\"", "Say \"Sarah, …\" to log a note while recording, change a setting, or ask her something. The phone listens for her name; only what follows is sent") { SettingSwitch(hf) { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setEnabled(it) } }
+        val anytime by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.anytime.collectAsState()
+        SettingRow(
+            "Also when not recording",
+            if (anytime) "She listens for her name all the time, like a smart speaker. The mic stays on (Android shows the mic dot); calls and voice chats still pause her"
+            else "She only listens while a session is recording"
+        ) { SettingSwitch(anytime) { on -> com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setAnytime(on); if (on) com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setEnabled(true) } }
         val always by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.alwaysListen.collectAsState()
         SettingRow(
             "Always listening (no \"Sarah\" needed)",
@@ -271,6 +277,15 @@ fun HandsFreeSection() {
             }
             Text((if (hfStatus.listening) "● " else "○ ") + hfStatus.message, color = if (hfStatus.listening) MonitorColors.good else MonitorColors.label, fontSize = 13.sp)
             hfStatus.lastLogged?.let { Text("Last: $it", color = MonitorColors.text, fontSize = 13.sp) }
+            SettingGroup {
+                Text("Settings by voice", color = MonitorColors.text, fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                Text(
+                    "\"Sarah, hide the overlays\" · \"show the heart rate overlay\" · \"overlays at 50 percent\" · \"louder\" · \"set your volume to 150\" · " +
+                        "\"mute the alerts\" · \"turn the beep off\" · \"set the high heart rate alert to tone\" · \"feedback style minimal\" · \"turn off always listening\". " +
+                        "\"Sarah, undo\" puts the last change back. Plain ones work on the phone alone; anything else needs your Anthropic key.",
+                    color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp
+                )
+            }
         }
     }
 }

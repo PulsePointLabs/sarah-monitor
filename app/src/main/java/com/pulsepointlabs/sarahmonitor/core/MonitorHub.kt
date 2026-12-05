@@ -269,6 +269,18 @@ object MonitorHub {
                     r.phase !in setOf(com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Approaching, com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Climax)
             },
             activities = { com.pulsepointlabs.sarahmonitor.session.Activity.of(currentCategory(), _sessionDetails.value).map { it.name }.toSet() },
+            settingsChanged = { what ->
+                // What she changed, with a way to put it back (on screen if the app's in front, else a toast).
+                if (com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings.appInFront.value)
+                    _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice(
+                        "Sarah changed a setting", "", what, actionLabel = if (what.startsWith("Put back")) null else "Undo",
+                        action = if (what.startsWith("Put back")) null else ({ scope.launch { com.pulsepointlabs.sarahmonitor.core.SarahControls.undoRecent(appContext) } }),
+                        voice = true
+                    )
+                else android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(appContext, "Sarah: $what", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            },
             endSession = {
                 if (recorder.active.value != null) {
                     markEvent(System.currentTimeMillis(), setOf("event"), "Ended the session by voice.")
@@ -278,7 +290,7 @@ object MonitorHub {
         )
         scope.launch {
             // Also re-checked when a call or voice chat starts or ends: her mic steps aside for it.
-            kotlinx.coroutines.flow.combine(com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.enabled, recorder.active, com.pulsepointlabs.sarahmonitor.audio.OtherAudio.busy) { _, a, _ -> a != null }
+            kotlinx.coroutines.flow.combine(com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.enabled, com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.anytime, recorder.active, com.pulsepointlabs.sarahmonitor.audio.OtherAudio.busy) { _, _, a, _ -> a != null }
                 .collect { handsFree.sync(it) }
         }
         ObsSettings.load(app)

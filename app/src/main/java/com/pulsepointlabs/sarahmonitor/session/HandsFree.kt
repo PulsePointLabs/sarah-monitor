@@ -32,6 +32,11 @@ object HandsFreeSettings {
      * first (real words, close-mic loudness, she isn't talking); moans, breathing and room sound never reach her.
      */
     val alwaysListen = MutableStateFlow(false)
+    /**
+     * Listens for "Sarah" when nothing is recording too (0.46.0), like a smart speaker: settings by voice, questions,
+     * talk. Only her name wakes her then; always-listening notes stay a recording-only thing.
+     */
+    val anytime = MutableStateFlow(true)
 
     @Synchronized
     fun load(c: Context) {
@@ -44,7 +49,9 @@ object HandsFreeSettings {
         talk.value = p.getBoolean("talk", true)
         popups.value = p.getBoolean("popups", true)
         alwaysListen.value = p.getBoolean("always", false)
+        anytime.value = p.getBoolean("anytime", true)
     }
+    fun setAnytime(v: Boolean) { anytime.value = v; prefs?.edit()?.putBoolean("anytime", v)?.apply() }
     fun setAlwaysListen(v: Boolean) { alwaysListen.value = v; prefs?.edit()?.putBoolean("always", v)?.apply() }
     fun setPopups(v: Boolean) { popups.value = v; prefs?.edit()?.putBoolean("popups", v)?.apply() }
     fun setTalk(v: Boolean) { talk.value = v; prefs?.edit()?.putBoolean("talk", v)?.apply() }
@@ -387,7 +394,9 @@ class HandsFree(
     /** The running procedure tally (JSON), so "another 250" can be told from "750 in". */
     private val tally: () -> String = { "{}" },
     /** Her own reply to a note he just logged (talk mode): (his words, how it was filed, numbers he gave). */
-    private val chat: suspend (String, String, String?) -> String? = { _, _, _ -> null }
+    private val chat: suspend (String, String, String?) -> String? = { _, _, _ -> null },
+    /** She changed a setting he asked for (what changed), or put it back (undo). */
+    private val settingsChanged: (String) -> Unit = {}
 ) {
     private val _status = MutableStateFlow(HandsFreeStatus())
     val status: StateFlow<HandsFreeStatus> = _status
@@ -420,11 +429,15 @@ class HandsFree(
             restart = scope.launch { delay(3_000L); sync(wanted) }
         },
         nameOnlyAllowed = { !handling && runCatching { !com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.speaking.value }.getOrDefault(true) },
-        ambient = { HandsFreeSettings.alwaysListen.value }
+        // Notes without her name only while recording; between sessions only "Sarah, …" wakes her.
+        ambient = { HandsFreeSettings.alwaysListen.value && recordingNow }
     )
 
+    /** A recording is running (she may also be listening between recordings, for her name only). */
+    @Volatile private var recordingNow = false
+
     /** What the status line says between notes. */
-    private fun idleMessage() = if (HandsFreeSettings.alwaysListen.value) "Listening (always on)" else "Listening for \"Sarah…\""
+    private fun idleMessage() = if (HandsFreeSettings.alwaysListen.value && recordingNow) "Listening (always on)" else "Listening for \"Sarah…\""
 
     /** A note he made without her name: no listening tones around it (it would chime at every sentence). */
     @Volatile private var quietCue = false
@@ -463,7 +476,12 @@ class HandsFree(
     /** Start/stop to match: enabled, recording, not paused for dictation, mic allowed, model ready. */
     @Synchronized
     fun sync(recording: Boolean) {
-        wanted = HandsFreeSettings.enabled.value && recording
+        val started = recording && !recordingNow
+        recordingNow = recording
+        wanted = HandsFreeSettings.enabled.value && (recording || HandsFreeSettings.anytime.value)
+        // Already listening between recordings when this one starts: the breath and moan tallies start fresh with it.
+        if (started && ears.active) com.pulsepointlabs.sarahmonitor.session.BodySounds.begin(com.pulsepointlabs.sarahmonitor.core.MonitorHub.session.value?.startTimeMs)
+        if (ears.active) _status.value = _status.value.copy(message = if (handling) _status.value.message else idleMessage())
         val mic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         when {
             com.pulsepointlabs.sarahmonitor.audio.OtherAudio.busy.value?.let { wanted && !paused } == true ->
@@ -578,6 +596,7 @@ class HandsFree(
     private suspend fun handle(command: String, at: Long, raw: String, heardBy: String) {
         if (VoiceCommand.endsSession(command)) {
             endCue()
+            if (!recordingNow) { speak("Nothing's recording right now."); _status.value = _status.value.copy(message = idleMessage()); return }
             speak("Okay. Ending the session.")
             _status.value = _status.value.copy(message = "Session ended by voice", lastLogged = VoiceCommand.verbatim(command))
             endSession()
@@ -585,6 +604,13 @@ class HandsFree(
         }
         if (VoiceCommand.undoes(command)) {
             endCue()
+            // Right after a settings change, "undo" puts the settings back.
+            com.pulsepointlabs.sarahmonitor.core.SarahControls.undoRecent(context)?.let { back ->
+                speak("Put it back. $back.")
+                settingsChanged("Put back: $back")
+                _status.value = _status.value.copy(message = idleMessage(), lastLogged = "Put back: $back")
+                return
+            }
             val what = undo()
             speak(if (what != null) "Removed." else "Nothing to undo.")
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = if (what != null) "Undone: $what" else _status.value.lastLogged)
@@ -593,6 +619,29 @@ class HandsFree(
         if (VoiceCommand.dismisses(command)) {
             endCue()
             _status.value = _status.value.copy(message = idleMessage())
+            return
+        }
+        // "Hide the overlays", "louder", "mute the alerts": a settings change, not a note.
+        com.pulsepointlabs.sarahmonitor.core.SarahControls.handle(context, command)?.let { o ->
+            endCue()
+            _status.value = _status.value.copy(message = idleMessage(), lastLogged = if (o.changed) "Set: ${o.summary}" else o.summary)
+            if (o.changed) settingsChanged(o.summary)
+            speak(o.say)
+            if (o.restartMic) scope.launch { delay(400L); restart() }
+            return
+        }
+        // Anything else logged from here on is what "undo" means.
+        com.pulsepointlabs.sarahmonitor.core.SarahControls.forgetUndo()
+        // Between recordings there's no session to file a note in: she just talks with him (and remembers it).
+        if (!recordingNow) {
+            endCue()
+            _status.value = _status.value.copy(message = "Thinking…")
+            val said = VoiceCommand.tidy(command)
+            com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", said, "Said", at)
+            val reply = if (ProcedureLog.isQuestion(command)) answer(command) else chat(command, "", null)
+            speak(reply ?: "Sorry, I couldn't work that out just now.")
+            reply?.let { com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", it) }
+            _status.value = _status.value.copy(message = idleMessage(), lastLogged = said)
             return
         }
         val allowed = allowedTypes()
