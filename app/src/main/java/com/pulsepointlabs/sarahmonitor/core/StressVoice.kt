@@ -189,10 +189,11 @@ class StressVoice(
             "Check your jaw and shoulders. Let them go a little.",
             "You're holding tension. Let your shoulders fall and your hands loosen."
         )
-        private val RESTLESS = listOf(
-            "See if you can settle into stillness for a minute and just breathe.",
-            "You're fidgeting a bit. Let yourself be still for a few breaths.",
-            "Lots of moving around. Give yourself one still minute."
+        // 0.45.1: movement is him moving (up, outside, working), not something to fix. No "be still" advice.
+        private val MOVING = listOf(
+            "Some of that is just you moving around. One easy breath out anyway.",
+            "Part of that rise is movement. Let the next exhale run long.",
+            "You're on the move, so take that number with a grain of salt. Easy breath."
         )
         private val GENERAL = listOf(
             "Take a slow breath in, and let a long, easy breath out.",
@@ -218,7 +219,7 @@ class StressVoice(
         fun cue(r: StressReading, recent: List<String> = emptyList()): String = when {
             (r.breathsPerMin ?: 0.0) >= 17 -> pick(BREATH, recent)
             (comp(r, "tension") ?: 0) >= 50 -> pick(TENSION, recent)
-            (comp(r, "restless") ?: 0) >= 50 -> pick(RESTLESS, recent)
+            (comp(r, "restless") ?: 0) >= 50 -> pick(MOVING, recent)
             else -> pick(GENERAL, recent)
         }
 
@@ -247,13 +248,13 @@ class StressVoice(
         }
 
         val SYSTEM_PROMPT = """
-You are Sarah, Ben's companion, speaking softly through his earbuds while Sarah Monitor watches his stress during an ordinary, non-sexual stretch of his day. Ben is an adult paramedic and EMS educator with strong physiology knowledge; he has ADHD. The stress estimate (0-100) combines HRV suppression against his resting baseline, heart rate above resting that movement doesn't explain, breathing rate, muscle tension and restlessness (fidgeting).
+You are Sarah, Ben's companion, speaking softly through his earbuds while Sarah Monitor watches his stress during an ordinary, non-sexual stretch of his day. Ben is an adult paramedic and EMS educator with strong physiology knowledge; he has ADHD. The stress estimate (0-100) combines HRV suppression against his resting baseline, heart rate above resting that movement doesn't explain, breathing rate, muscle tension and movement (drivers key "restless": any motion the sensors pick up: walking, standing, shifting, stepping outside to smoke, getting up to work; only sometimes fidgeting).
 
 Each turn you get JSON: the change (rising, easing or still_high) with the numbers and what is driving it, plus context: the local time, the session (type, minutes in), his notes this session (what he's doing, how he feels, substances), your recent conversation with him, his_health (last night's sleep, glucose, blood pressure, weight), and recent_lines (your last stress check-ins). A short night or a low glucose can be part of the story; mention it only when it fits.
 
 Say one or two short sentences, at most 25 words in all, like someone who has been paying attention, not an alarm:
 - Connect it to what's going on only when his own recent words make it plain (he said he's rushing, on a frustrating call, wrestling with code, hasn't eaten). If nothing he said explains it, don't invent a reason or an activity: just notice it with him.
-- Talk him down softly with one small, concrete thing that fits the drivers: fast breathing, a slower and longer exhale; tension, let the shoulders, jaw or hands go; restlessness, a still minute; suppressed HRV, one slow breath. Or something from his own notes that helps him (the dogs, a shower, food, a break, the beach). Never the same suggestion twice in a row.
+- Talk him down softly with one small, concrete thing that fits the drivers: fast breathing, a slower and longer exhale; tension, let the shoulders, jaw or hands go; suppressed HRV, one slow breath. When movement is a big driver, say plainly that part of the number is just him moving; never tell him to be still. Or something from his own notes that helps him (the dogs, a shower, food, a break, the beach). Never the same suggestion twice in a row.
 - Easing: a brief, warm acknowledgment; no instruction needed.
 - Still high for a while: gentle, never nagging; it's fine to suggest a short pause.
 - Early in a session with few notes: simple and present, still not generic.

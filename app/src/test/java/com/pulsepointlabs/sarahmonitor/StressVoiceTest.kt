@@ -105,6 +105,6 @@ class StressVoiceTest {
         val said = mutableListOf<String>()
         repeat(3) { said += StressVoice.localLine(rising, restless, announce = false, relax = true, recent = said)!! }
         assertEquals(3, said.distinct().size)
-        assertTrue(said.any { it.contains("fidget") })
+        assertTrue(said.none { it.contains("fidget") || it.contains("still") })
     }
 }

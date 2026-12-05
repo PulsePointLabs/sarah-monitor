@@ -8,7 +8,7 @@ enum class StressLevel(val label: String) { Calm("Calm"), Mild("Mild"), Elevated
 data class StressComponent(val key: String, val label: String, val score: Int?, val detail: String) {
     companion object {
         /** Every driver, in its fixed display order. */
-        val ORDER = listOf("hrv" to "HRV", "hr" to "Heart", "breath" to "Breathing", "tension" to "Pelvic floor", "restless" to "Restless")
+        val ORDER = listOf("hrv" to "HRV", "hr" to "Heart", "breath" to "Breathing", "tension" to "Pelvic floor", "restless" to "Moving")
 
         /**
          * All drivers in a fixed order, each in its own slot whether or not it has a reading right now, so the
@@ -104,7 +104,7 @@ object StressEstimator {
             StressComponent("hr", "Heart", hr?.roundToInt(), hrExcess?.let { "%+.0f bpm unexplained".format(it) } ?: ""),
             StressComponent("breath", "Breathing", breath?.roundToInt(), i.breathsPerMin?.let { "%.0f /min".format(it) } ?: ""),
             StressComponent("tension", "Pelvic floor", tension?.roundToInt(), if (i.tensionCounts) "" else "shown, not counted in this session"),
-            StressComponent("restless", "Restless", restless?.roundToInt(), motion?.let { "%.0f mg".format(it) } ?: "")
+            StressComponent("restless", "Moving", restless?.roundToInt(), motion?.let { "%.0f mg".format(it) } ?: "")
         )
         return StressReading(
             score = score?.roundToInt(), level = score?.let { level(it.roundToInt()) }, moving = moving,

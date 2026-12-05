@@ -121,7 +121,8 @@ class WhisperTranscriber(private val context: Context) {
         private const val ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"
 
         /** Vocabulary hint so Whisper spells the app's terms right. */
-        const val PROMPT = "Event note for a physiology monitoring session. Terms: HR, HRV, RMSSD, SDNN, pNN50, " +
+        // Sarah is "she" (Ben often talks about her); the speaker is Ben. Keeps "she keeps…" from coming out "he keeps…".
+        const val PROMPT = "Ben's event note for a physiology monitoring session; he talks to and about Sarah, the app's assistant (she, her). Terms: HR, HRV, RMSSD, SDNN, pNN50, " +
             "CIVET, H10, Omron, BP, glucose, arousal, near-climax, plateau, orgasm, ejaculation, pelvic floor, kegel, " +
             "Foley, French, catheter, balloon, glans, meatus, sphincter, urethra, instillation, enema, nozzle, castile, Howl, e-stim."
 
@@ -129,7 +130,8 @@ class WhisperTranscriber(private val context: Context) {
             val boundary = "----SarahMonitor" + UUID.randomUUID().toString().replace("-", "")
             val body = multipartBody(
                 boundary,
-                fields = listOf("model" to model, "response_format" to "text", "prompt" to PROMPT),
+                // Temperature 0: write what was said, don't guess.
+                fields = listOf("model" to model, "response_format" to "text", "prompt" to PROMPT, "temperature" to "0"),
                 fileField = "file", fileName = fileName, fileType = fileType, fileBytes = audio
             )
             val connection = URL(ENDPOINT).openConnection() as HttpURLConnection
