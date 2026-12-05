@@ -606,6 +606,9 @@ class HandsFree(
             endCue()
             // Right after a settings change, "undo" puts the settings back.
             com.pulsepointlabs.sarahmonitor.core.SarahControls.undoRecent(context)?.let { back ->
+                // In the chat as well, like everything said to her.
+                com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", VoiceCommand.tidy(command), "Setting", at, via = "voice")
+                com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", "Put it back. $back.")
                 speak("Put it back. $back.")
                 settingsChanged("Put back: $back")
                 _status.value = _status.value.copy(message = idleMessage(), lastLogged = "Put back: $back")
@@ -626,6 +629,8 @@ class HandsFree(
             endCue()
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = if (o.changed) "Set: ${o.summary}" else o.summary)
             if (o.changed) settingsChanged(o.summary)
+            com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", VoiceCommand.tidy(command), "Setting", at, via = "voice")
+            com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", o.say)
             speak(o.say)
             if (o.restartMic) scope.launch { delay(400L); restart() }
             return
@@ -637,7 +642,7 @@ class HandsFree(
             endCue()
             _status.value = _status.value.copy(message = "Thinking…")
             val said = VoiceCommand.tidy(command)
-            com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", said, "Said", at)
+            com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", said, "Said", at, via = "voice")
             val reply = if (ProcedureLog.isQuestion(command)) answer(command) else chat(command, "", null)
             speak(reply ?: "Sorry, I couldn't work that out just now.")
             reply?.let { com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", it) }

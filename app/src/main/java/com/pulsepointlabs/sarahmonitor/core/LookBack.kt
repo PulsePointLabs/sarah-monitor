@@ -142,7 +142,7 @@ object LookBack {
             }))
             if (spo2.isNotEmpty()) o.put("spo2", JSONObject().put("readings", spo2.size).put("avg", spo2.map { it.spo2 }.average().roundToInt()).put("low", spo2.minOf { it.spo2 }))
             if (talk.isNotEmpty()) o.put("you_and_him", JSONArray(talk.takeLast(TALK_LINES).map { l ->
-                JSONObject().put("at", at(l.t, clock)).put(if (l.who == "sarah") "you" else "him", l.text.take(240)).apply { l.tag?.let { put("filed_as", it) } }
+                JSONObject().put("at", at(l.t, clock)).put(if (l.who == "sarah") "you" else "him", l.forSarah().take(240)).apply { l.tag?.let { put("filed_as", it) } }
             }).also { if (talk.size > TALK_LINES) o.put("earlier_lines_not_shown", talk.size - TALK_LINES) })
         } else {
             // Day by day: what each day held, with a few of his own words so it still sounds like his day.

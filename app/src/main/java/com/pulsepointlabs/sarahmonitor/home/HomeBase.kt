@@ -192,7 +192,7 @@ object HomeBase {
         while (true) {
             val lines = SarahMemory.between(since + 1, Long.MAX_VALUE).take(400)
             if (lines.isEmpty()) return
-            val a = JSONArray(lines.map { JSONObject().put("t", it.t).put("who", it.who).put("text", it.text).put("tag", it.tag ?: "") })
+            val a = JSONArray(lines.map { JSONObject().put("t", it.t).put("who", it.who).put("text", it.forSarah()).put("tag", it.tag ?: "") })
             post("/v1/memory", JSONObject().put("lines", a))
             since = lines.last().t
             p.edit().putLong("memory_t", since).apply()

@@ -14,6 +14,6 @@ class SarahPhotoTest {
 
     @Test fun sheKnowsHowToAnswerAPhoto() {
         assertTrue(SarahChat.SYSTEM.contains("If kind is photo"))
-        assertEquals(130, SarahChat.replyWords("photo", lookedBack = false, catchUp = false))
+        assertEquals(160, SarahChat.replyWords("photo", lookedBack = false, catchUp = false))
     }
 }

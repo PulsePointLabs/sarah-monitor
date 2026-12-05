@@ -1,0 +1,706 @@
+package com.pulsepointlabs.sarahmonitor.response
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.pulsepointlabs.sarahmonitor.core.MonitorHub
+import com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings
+import com.pulsepointlabs.sarahmonitor.ui.MonitorColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/*
+ * Chat with Sarah (0.47.0): one message thread, like texting, holding everything they've said to each other: what he
+ * typed here, photos he sent, and what he said hands-free (notes, questions, settings), with her replies. Sarah v1's
+ * chat was studied for how it works (bubbles, several pictures per message, dictation, autosaved history); none of
+ * its code is used.
+ */
+
+private val HisBubble = ClimaxPink
+private val HerBubble = Color(0xFF16222F)
+private val timeFmt = DateTimeFormatter.ofPattern("h:mm a")
+
+/** Top-bar button: opens the chat; a count of her messages he hasn't seen. */
+@Composable
+fun SarahChatButton(labeled: Boolean, height: Dp) {
+    val version by SarahMemory.version.collectAsState()
+    val seen by SarahThread.lastSeen.collectAsState()
+    val unread = remember(version, seen) { SarahMemory.all().count { it.who == "sarah" && it.t > seen } }
+    val c = ClimaxPink
+    Box {
+        Row(
+            Modifier.height(height)
+                .border(1.dp, c.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                .clickable { SarahThread.show() }
+                .padding(horizontal = if (labeled) 10.dp else 7.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(Icons.Default.Forum, contentDescription = "Chat with Sarah" + if (unread > 0) ", $unread new" else "", tint = c, modifier = Modifier.size(18.dp))
+            if (labeled) Text("Chat", color = c, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+        if (unread > 0) Box(
+            Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-5).dp).size(17.dp).background(MonitorColors.alarm, CircleShape),
+            contentAlignment = Alignment.Center
+        ) { Text(if (unread > 9) "9+" else "$unread", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, lineHeight = 10.sp) }
+    }
+}
+
+/** Her picture in the chat: a soft pink circle with her initial. */
+@Composable
+fun SarahAvatar(size: Dp) {
+    Box(
+        Modifier.size(size).background(Brush.linearGradient(listOf(Color(0xFFFF9CC8), Color(0xFFB45BFF))), CircleShape),
+        contentAlignment = Alignment.Center
+    ) { Text("S", color = Color.White, fontSize = (size.value * 0.46f).sp, fontWeight = FontWeight.Bold) }
+}
+
+/** The full-screen chat, drawn over the app. */
+@Composable
+fun SarahChatScreen(onClose: () -> Unit) {
+    BackHandler(onBack = onClose)
+    val version by SarahMemory.version.collectAsState()
+    val busy by SarahThread.busy.collectAsState()
+    val failed by SarahThread.failed.collectAsState()
+    val hf by MonitorHub.handsFree.status.collectAsState()
+    // Seen as soon as it's on screen, and anything new while it stays open.
+    LaunchedEffect(version) { SarahThread.markSeen() }
+    val lines = remember(version) { SarahMemory.all() }
+    val thinking = busy || hf.message.startsWith("Thinking")
+    Box(Modifier.fillMaxSize().background(MonitorColors.background).safeDrawingPadding()) {
+        Column(Modifier.fillMaxSize()) {
+            ChatHeader(onClose, thinking, hf.listening)
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                val w = this.maxWidth.coerceAtMost(860.dp)
+                // On DeX the thread stays a readable width in the middle.
+                Box(Modifier.widthIn(max = 860.dp).fillMaxSize()) {
+                    ChatThread(lines, thinking, failed, w)
+                }
+            }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(Modifier.widthIn(max = 860.dp).fillMaxWidth()) { ChatComposer() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatHeader(onClose: () -> Unit, thinking: Boolean, listening: Boolean) {
+    val readAloud by SarahThread.readAloud.collectAsState()
+    Row(
+        Modifier.fillMaxWidth().background(MonitorColors.panel).padding(horizontal = 6.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MonitorColors.text, modifier = Modifier.size(24.dp))
+        }
+        SarahAvatar(40.dp)
+        Column(Modifier.weight(1f)) {
+            Text("Sarah", color = MonitorColors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(
+                when { thinking -> "typing…"; listening -> "Listening for her name"; else -> "Here with you" },
+                color = if (thinking) ClimaxPink else MonitorColors.label, fontSize = 13.sp, maxLines = 1
+            )
+        }
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).clickable { SarahThread.setReadAloud(!readAloud); if (readAloud) MonitorHub.audio.hush() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (readAloud) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                contentDescription = if (readAloud) "Her replies are read aloud: tap to stop" else "Her replies are silent: tap to have them read aloud",
+                tint = if (readAloud) ClimaxPink else MonitorColors.label, modifier = Modifier.size(24.dp)
+            )
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(MonitorColors.panelBorder))
+}
+
+/** One row of the thread. */
+private sealed interface Row_ {
+    val key: String
+    data class Day(val label: String, override val key: String) : Row_
+    data class Msg(val line: SarahMemory.Line, val first: Boolean, val last: Boolean, override val key: String) : Row_
+}
+
+private fun rows(lines: List<SarahMemory.Line>): List<Row_> {
+    val out = ArrayList<Row_>(lines.size + 16)
+    lines.forEachIndexed { i, l ->
+        val prev = lines.getOrNull(i - 1)
+        val next = lines.getOrNull(i + 1)
+        if (SarahThread.newDay(prev?.t, l.t)) out += Row_.Day(SarahThread.dayLabel(l.t), "d${l.t}")
+        val first = !SarahThread.sameGroup(prev, l) || SarahThread.newDay(prev?.t, l.t)
+        val last = !SarahThread.sameGroup(l, next) || SarahThread.newDay(l.t, next?.t ?: l.t)
+        out += Row_.Msg(l, first, last, "m${l.t}${l.who}$i")
+    }
+    return out
+}
+
+@Composable
+private fun ChatThread(lines: List<SarahMemory.Line>, thinking: Boolean, failed: SarahThread.Failed?, width: Dp) {
+    val rows = remember(lines) { rows(lines) }
+    val state = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var viewing by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
+    // Newest at the bottom (the list runs bottom-up), and it follows new messages while he's at the bottom.
+    val atBottom by remember { derivedStateOf { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset < 400 } }
+    LaunchedEffect(rows.size, thinking) {
+        // New items push what was at the bottom up a row or two, so "near the bottom" is judged loosely; his own
+        // message always brings the thread down to it.
+        val newest = lines.lastOrNull()
+        val his = newest?.who == "ben" && System.currentTimeMillis() - newest.t < 15_000L
+        if (his || state.firstVisibleItemIndex <= 2) state.animateScrollToItem(0)
+    }
+    if (lines.isEmpty() && !thinking) {
+        Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            SarahAvatar(84.dp)
+            Spacer(Modifier.height(14.dp))
+            Text("Chat with Sarah", color = MonitorColors.text, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Type to her, send photos, or just talk hands-free. Everything you say to each other shows up here.",
+                color = MonitorColors.label, fontSize = 15.sp, textAlign = TextAlign.Center, lineHeight = 21.sp
+            )
+        }
+        return
+    }
+    val bubbleMax = (width * 0.8f).coerceAtMost(560.dp)
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = state, reverseLayout = true, modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 10.dp)
+        ) {
+            if (thinking) item(key = "typing") { TypingBubble() }
+            val reversed = rows.asReversed()
+            items(reversed.size, key = { reversed[it].key }) { i ->
+                when (val r = reversed[i]) {
+                    is Row_.Day -> DayChip(r.label)
+                    is Row_.Msg -> Bubble(
+                        r.line, r.first, r.last, bubbleMax,
+                        failed = failed?.takeIf { it.t == r.line.t && r.line.who == "ben" },
+                        onPhoto = { idx -> viewing = r.line.photos to idx }
+                    )
+                }
+            }
+        }
+        AnimatedVisibility(!atBottom, Modifier.align(Alignment.BottomEnd).padding(14.dp), enter = fadeIn(), exit = fadeOut()) {
+            Box(
+                Modifier.size(44.dp).background(MonitorColors.panel, CircleShape).border(1.dp, MonitorColors.panelBorder, CircleShape)
+                    .clickable { scope.launch { state.animateScrollToItem(0) } },
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Newest messages", tint = MonitorColors.text, modifier = Modifier.size(26.dp)) }
+        }
+    }
+    viewing?.let { (names, start) -> PhotoViewer(names, start) { viewing = null } }
+}
+
+@Composable
+private fun DayChip(label: String) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+        Text(
+            label, color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.background(MonitorColors.panel, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 4.dp)
+        )
+    }
+}
+
+/** How his line came in, in a few words (said out loud, a note and how it was filed, a setting). */
+private fun howSaid(l: SarahMemory.Line): String? {
+    val tag = l.tag
+    return when {
+        tag == "Setting" -> if (l.via == "voice") "Said out loud · Setting" else "Setting"
+        tag == "Said" -> "Said out loud"
+        tag == "Chat" || tag == "Photo" || tag == "Anatomical photo" -> if (tag == "Anatomical photo") "Anatomical" else null
+        tag.isNullOrBlank() -> if (l.via == "voice") "Said out loud" else null
+        else -> (if (l.via == "voice") "Said out loud · " else "Note · ") + tag
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Bubble(l: SarahMemory.Line, first: Boolean, last: Boolean, maxWidth: Dp, failed: SarahThread.Failed?, onPhoto: (Int) -> Unit) {
+    val mine = l.who == "ben"
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
+    val big = 18.dp; val small = 5.dp
+    // Corners pinch together on the side of a run of messages from the same person.
+    val shape = if (mine) RoundedCornerShape(big, if (first) big else small, if (last) big else small, big)
+    else RoundedCornerShape(if (first) big else small, big, big, if (last) big else small)
+    Column(
+        Modifier.fillMaxWidth().padding(top = if (first) 8.dp else 2.dp),
+        horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+    ) {
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!mine) { if (last) SarahAvatar(30.dp) else Spacer(Modifier.width(30.dp)) }
+            Box {
+                Column(
+                    Modifier.widthIn(max = maxWidth).clip(shape)
+                        // Photos on their own sit without a bubble behind them.
+                        .background(if (l.text.isBlank() && l.photos.isNotEmpty()) Color.Transparent else if (mine) HisBubble else HerBubble)
+                        .combinedClickable(onClick = {}, onLongClick = { menu = true }),
+                ) {
+                    if (l.photos.isNotEmpty()) PhotoGrid(l.photos, maxWidth, onPhoto)
+                    if (l.text.isNotBlank()) Text(
+                        l.text, color = if (mine) MonitorColors.background else MonitorColors.text, fontSize = 16.sp, lineHeight = 22.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                    )
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MonitorColors.panel) {
+                    if (l.text.isNotBlank()) DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; clipboard.setText(AnnotatedString(l.text)) })
+                    if (!mine) DropdownMenuItem(text = { Text("Read it aloud") }, onClick = { menu = false; scope.launch { MonitorHub.audio.say(l.text, urgent = true) } })
+                    if (l.photos.isNotEmpty()) DropdownMenuItem(text = { Text("View photos") }, onClick = { menu = false; onPhoto(0) })
+                }
+            }
+        }
+        if (last || failed != null) {
+            val how = if (mine) howSaid(l) else null
+            Text(
+                listOfNotNull(Instant.ofEpochMilli(l.t).atZone(ZoneId.systemDefault()).format(timeFmt), how).joinToString(" · "),
+                color = MonitorColors.dim, fontSize = 13.sp, maxLines = 1,
+                modifier = Modifier.padding(top = 3.dp, start = if (mine) 0.dp else 40.dp, end = 4.dp)
+            )
+        }
+        if (failed != null) Row(
+            Modifier.padding(top = 4.dp).clip(RoundedCornerShape(10.dp)).clickable { scope.launch { SarahThread.retry(context) } }
+                .background(MonitorColors.alarm.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("She didn't answer (${failed.why}). ", color = MonitorColors.alarm, fontSize = 13.sp)
+            Text("Retry", color = MonitorColors.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+/** One photo large; several in a grid of two (the fourth shows "+n" when there are more). */
+@Composable
+private fun PhotoGrid(names: List<String>, maxWidth: Dp, onPhoto: (Int) -> Unit) {
+    val w = maxWidth.coerceAtMost(320.dp)
+    if (names.size == 1) {
+        val img = rememberPhoto(names[0], 900)
+        Box(Modifier.width(w).heightIn(min = 120.dp, max = 360.dp).background(Color.Black.copy(alpha = 0.25f)).clickable { onPhoto(0) }) {
+            img?.let { Image(it, contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio((it.width.toFloat() / it.height).coerceIn(0.6f, 1.8f))) }
+        }
+        return
+    }
+    // Three: one wide, two below. Four or more: two by two, the last showing how many more there are.
+    val shown = names.take(4)
+    val wide = shown.size == 3
+    Column(Modifier.width(w), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (wide) {
+            val img = rememberPhoto(shown[0], 700)
+            Box(Modifier.fillMaxWidth().aspectRatio(1.6f).background(Color.Black.copy(alpha = 0.25f)).clickable { onPhoto(0) }) {
+                img?.let { Image(it, contentDescription = "Photo 1", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+            }
+        }
+        val rest = if (wide) shown.drop(1) else shown
+        val offset = if (wide) 1 else 0
+        rest.chunked(2).forEachIndexed { r, pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                pair.forEachIndexed { c, n ->
+                    val idx = offset + r * 2 + c
+                    val img = rememberPhoto(n, 420)
+                    Box(Modifier.weight(1f).aspectRatio(1f).background(Color.Black.copy(alpha = 0.25f)).clickable { onPhoto(idx) }, contentAlignment = Alignment.Center) {
+                        img?.let { Image(it, contentDescription = "Photo ${idx + 1}", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+                        if (idx == 3 && names.size > 4) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                            Text("+${names.size - 4}", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val photoCache = android.util.LruCache<String, ImageBitmap>(48)
+
+/** A kept photo, decoded off the main thread and cached. */
+@Composable
+private fun rememberPhoto(name: String, px: Int): ImageBitmap? {
+    val context = LocalContext.current
+    val key = "$name@$px"
+    val img by produceState(photoCache.get(key), key) {
+        if (value == null) value = withContext(Dispatchers.IO) {
+            SarahPhotos.thumbnail(SarahPhotos.file(context, name), px)?.asImageBitmap()?.also { photoCache.put(key, it) }
+        }
+    }
+    return img
+}
+
+/** Full screen, swipe between a message's photos, pinch to zoom. */
+@Composable
+private fun PhotoViewer(names: List<String>, start: Int, onClose: () -> Unit) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val pager = rememberPagerState(initialPage = start) { names.size }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
+                var scale by remember { mutableFloatStateOf(1f) }
+                var dx by remember { mutableFloatStateOf(0f) }
+                var dy by remember { mutableFloatStateOf(0f) }
+                val img = rememberPhoto(names[page], 2000)
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    img?.let {
+                        Image(
+                            it, contentDescription = "Photo ${page + 1} of ${names.size}", contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                                // Two fingers zoom; one finger pans only once zoomed (otherwise it swipes to the next photo).
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            if (event.changes.size > 1 || scale > 1f) {
+                                                scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
+                                                val pan = event.calculatePan()
+                                                if (scale > 1f) { dx += pan.x; dy += pan.y } else { dx = 0f; dy = 0f }
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
+                                        } while (event.changes.any { it.pressed })
+                                    }
+                                }
+                                .pointerInput(Unit) { detectTapGestures(onDoubleTap = { if (scale > 1f) { scale = 1f; dx = 0f; dy = 0f } else scale = 2.5f }) }
+                                .graphicsLayer(scaleX = scale, scaleY = scale, translationX = dx, translationY = dy)
+                        )
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().safeDrawingPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.5f)).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(26.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                if (names.size > 1) Text("${pager.currentPage + 1} of ${names.size}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 5.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TypingBubble() {
+    val t = rememberInfiniteTransition(label = "typing")
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SarahAvatar(30.dp)
+        Row(
+            Modifier.background(HerBubble, RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            repeat(3) { i ->
+                val a by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(520, delayMillis = i * 170), RepeatMode.Reverse), label = "dot$i")
+                Box(Modifier.size(8.dp).graphicsLayer(alpha = a).background(MonitorColors.label, CircleShape))
+            }
+        }
+    }
+}
+
+/** Photos waiting to go with the next message. Shared by the chat and the quick photo button. */
+class PhotoDraft {
+    val files = mutableStateListOf<File>()
+    var kind by mutableStateOf(SarahPhotos.Kind.General)
+    val full get() = files.size >= SarahThread.MAX_PHOTOS
+    fun discard() { files.forEach { it.delete() }; files.clear() }
+}
+
+/**
+ * Camera and gallery for a [PhotoDraft]: returns (open camera, open gallery). Overlays step aside while either is
+ * open (they'd cover the shutter).
+ */
+@Composable
+fun rememberPhotoPickers(draft: PhotoDraft, onProblem: (String) -> Unit): Pair<() -> Unit, () -> Unit> {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun add(uris: List<Uri>) {
+        OverlaySettings.setLent(false)
+        if (uris.isEmpty()) return
+        scope.launch {
+            var bad = 0
+            uris.take(SarahThread.MAX_PHOTOS - draft.files.size).forEach { u -> SarahPhotos.import(context, u)?.let { draft.files.add(it) } ?: bad++ }
+            if (uris.size > SarahThread.MAX_PHOTOS - draft.files.size + bad) onProblem("Up to ${SarahThread.MAX_PHOTOS} photos a message")
+            if (bad > 0) onProblem(if (bad == 1) "Couldn't open one photo" else "Couldn't open $bad photos")
+        }
+    }
+    var captureUri by remember { mutableStateOf<Uri?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> add(if (ok) listOfNotNull(captureUri) else emptyList()) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(SarahThread.MAX_PHOTOS)) { add(it) }
+    val openCamera: () -> Unit = {
+        if (draft.full) onProblem("Up to ${SarahThread.MAX_PHOTOS} photos a message")
+        else {
+            val f = File(File(context.cacheDir, "shared").apply { mkdirs() }, "sarah-capture-${System.currentTimeMillis()}.jpg")
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+            captureUri = uri
+            OverlaySettings.setLent(true)
+            runCatching { camera.launch(uri) }.onFailure { OverlaySettings.setLent(false); onProblem("No camera app available") }
+            Unit
+        }
+    }
+    val openGallery: () -> Unit = {
+        if (draft.full) onProblem("Up to ${SarahThread.MAX_PHOTOS} photos a message")
+        else {
+            OverlaySettings.setLent(true)
+            runCatching { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }.onFailure { OverlaySettings.setLent(false); onProblem("No photo picker available") }
+            Unit
+        }
+    }
+    return openCamera to openGallery
+}
+
+/** The photos waiting to be sent: thumbnails with an ✕ each, and General / Anatomical. */
+@Composable
+fun PhotoTray(draft: PhotoDraft, onAddMore: (() -> Unit)?) {
+    if (draft.files.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(draft.files, key = { it.name }) { f ->
+                val img by produceState<ImageBitmap?>(null, f) { value = withContext(Dispatchers.IO) { SarahPhotos.thumbnail(f, 300)?.asImageBitmap() } }
+                Box(Modifier.size(76.dp)) {
+                    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).background(MonitorColors.panel)) {
+                        img?.let { Image(it, contentDescription = "Photo to send", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+                    }
+                    Box(
+                        Modifier.align(Alignment.TopEnd).padding(3.dp).size(24.dp).background(Color.Black.copy(alpha = 0.7f), CircleShape)
+                            .clickable { draft.files.remove(f); f.delete() },
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Default.Close, contentDescription = "Remove this photo", tint = Color.White, modifier = Modifier.size(16.dp)) }
+                }
+            }
+            if (onAddMore != null && !draft.full) item {
+                Box(
+                    Modifier.size(76.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, ClimaxPink.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).clickable(onClick = onAddMore),
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Default.Add, contentDescription = "Add more photos", tint = ClimaxPink, modifier = Modifier.size(28.dp)) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SarahPhotos.Kind.entries.forEach { k ->
+                val on = draft.kind == k
+                Text(
+                    k.label, color = if (on) MonitorColors.background else ClimaxPink, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) ClimaxPink else ClimaxPink.copy(alpha = 0.08f))
+                        .border(1.dp, ClimaxPink.copy(alpha = if (on) 1f else 0.5f), RoundedCornerShape(16.dp))
+                        .clickable { draft.kind = k }.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Text("${draft.files.size} of ${SarahThread.MAX_PHOTOS}", color = MonitorColors.dim, fontSize = 13.sp)
+        }
+    }
+}
+
+/**
+ * Where he writes: ＋ for camera or gallery, the message box, then the mic (to dictate) or Send once there's
+ * something to send. Used by the chat and by the quick photo window.
+ */
+@Composable
+fun ChatComposer(draft: PhotoDraft = remember { PhotoDraft() }, placeholder: String = "Message Sarah", background: Color = MonitorColors.background, onSent: () -> Unit = {}) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf<String?>(null) }
+    var plus by remember { mutableStateOf(false) }
+    var dictating by remember { mutableStateOf(false) }
+    val recognizer = remember { com.pulsepointlabs.sarahmonitor.session.VoiceNoteRecognizer(context) }
+    val (openCamera, openGallery) = rememberPhotoPickers(draft) { note = it }
+    LaunchedEffect(note) { if (note != null) { kotlinx.coroutines.delay(4_000L); note = null } }
+    fun stopDictating() {
+        if (!dictating) return
+        recognizer.stop(); dictating = false
+        MonitorHub.audio.listenCue(false)
+        MonitorHub.handsFree.pause(false, MonitorHub.session.value != null)
+    }
+    DisposableEffect(Unit) { onDispose { stopDictating() } }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!it) note = "Microphone permission needed to dictate" }
+    fun dictate() {
+        if (dictating) { stopDictating(); return }
+        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            micPermission.launch(android.Manifest.permission.RECORD_AUDIO); return
+        }
+        // The mic serves one listener at a time: hands-free steps aside while he dictates.
+        MonitorHub.handsFree.pause(true, MonitorHub.session.value != null)
+        MonitorHub.audio.hush()
+        dictating = true
+        MonitorHub.audio.listenCue(true)
+        recognizer.start(
+            text, onText = { text = it }, onStatus = {}, onError = { note = it; dictating = false; MonitorHub.handsFree.pause(false, MonitorHub.session.value != null) },
+            onFinished = { if (dictating) { dictating = false; MonitorHub.audio.listenCue(false); MonitorHub.handsFree.pause(false, MonitorHub.session.value != null) } }
+        )
+    }
+    val canSend = text.isNotBlank() || draft.files.isNotEmpty()
+    fun send() {
+        if (!canSend) return
+        stopDictating()
+        val said = text; val photos = draft.files.toList(); val kind = draft.kind
+        text = ""; draft.files.clear(); draft.kind = SarahPhotos.Kind.General
+        onSent()
+        scope.launch { SarahThread.send(context, said, photos, kind) }
+    }
+    Column(Modifier.fillMaxWidth().background(background)) {
+        note?.let { Text(it, color = MonitorColors.warn, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) }
+        PhotoTray(draft, onAddMore = { plus = true })
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box {
+                RoundIcon(Icons.Default.Add, "Add photos", ClimaxPink, filled = false) { plus = true }
+                DropdownMenu(expanded = plus, onDismissRequest = { plus = false }, containerColor = MonitorColors.panel) {
+                    DropdownMenuItem(text = { Text("Take a photo") }, leadingIcon = { Icon(Icons.Default.PhotoCamera, null, tint = ClimaxPink) }, onClick = { plus = false; openCamera() })
+                    DropdownMenuItem(text = { Text("Choose photos") }, leadingIcon = { Icon(Icons.Default.PhotoLibrary, null, tint = ClimaxPink) }, onClick = { plus = false; openGallery() })
+                }
+            }
+            Box(
+                Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(23.dp)).background(MonitorColors.panel)
+                    .border(1.dp, if (dictating) ClimaxPink else MonitorColors.panelBorder, RoundedCornerShape(23.dp))
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (text.isEmpty()) Text(if (dictating) "Listening…" else placeholder, color = MonitorColors.dim, fontSize = 16.sp)
+                BasicTextField(
+                    text, { text = it }, Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
+                    textStyle = TextStyle(color = MonitorColors.text, fontSize = 16.sp, lineHeight = 22.sp), cursorBrush = SolidColor(ClimaxPink), maxLines = 6
+                )
+            }
+            if (canSend && !dictating) RoundIcon(Icons.AutoMirrored.Filled.Send, "Send", ClimaxPink, filled = true, onClick = ::send)
+            else RoundIcon(if (dictating) Icons.Default.Stop else Icons.Default.Mic, if (dictating) "Stop dictating" else "Dictate", if (dictating) MonitorColors.alarm else ClimaxPink, filled = dictating, onClick = ::dictate)
+        }
+    }
+}
+
+@Composable
+private fun RoundIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, color: Color, filled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(46.dp).clip(CircleShape).background(if (filled) color else color.copy(alpha = 0.1f)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) { Icon(icon, contentDescription = label, tint = if (filled) MonitorColors.background else color, modifier = Modifier.size(22.dp)) }
+}
+
+/**
+ * The thread from [sinceT] on, small: the quick photo window shows what he sent and her answers, so he can reply
+ * right there.
+ */
+@Composable
+fun MiniThread(sinceT: Long, modifier: Modifier = Modifier) {
+    val version by SarahMemory.version.collectAsState()
+    val busy by SarahThread.busy.collectAsState()
+    val failed by SarahThread.failed.collectAsState()
+    val lines = remember(version) { SarahMemory.all().filter { it.t >= sinceT } }
+    val rows = remember(lines) { rows(lines).filterIsInstance<Row_.Msg>() }
+    val state = rememberLazyListState()
+    var viewing by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
+    LaunchedEffect(rows.size, busy) { state.animateScrollToItem(0) }
+    BoxWithConstraints(modifier) {
+        val w = maxWidth
+        LazyColumn(state = state, reverseLayout = true, modifier = Modifier.fillMaxWidth()) {
+            if (busy) item(key = "typing") { TypingBubble() }
+            val r = rows.asReversed()
+            items(r.size, key = { r[it].key }) { i ->
+                val m = r[i]
+                Bubble(m.line, m.first, m.last, (w * 0.82f), failed?.takeIf { it.t == m.line.t && m.line.who == "ben" }) { idx -> viewing = m.line.photos to idx }
+            }
+        }
+    }
+    viewing?.let { (names, start) -> PhotoViewer(names, start) { viewing = null } }
+}

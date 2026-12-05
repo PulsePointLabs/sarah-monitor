@@ -449,7 +449,9 @@ private fun MonitorScreen(
         runCatching { focus.requestFocus() }
     }
     // Shortcuts only where there are no text boxes to type into (typing "r" in a note must not start a recording).
-    val shortcuts = reviewId == null && screen in setOf(Screen.Monitor, Screen.Response, Screen.Kegel)
+    // ...and never while the chat is open over everything.
+    val chatOpen by com.pulsepointlabs.sarahmonitor.response.SarahThread.open.collectAsState()
+    val shortcuts = !chatOpen && reviewId == null && screen in setOf(Screen.Monitor, Screen.Response, Screen.Kegel)
     var pipSettings by remember { mutableStateOf(false) }
     fun startPip() { (context as? android.app.Activity)?.let { com.pulsepointlabs.sarahmonitor.ui.PipSettings.enter(it) } }
     val actions = remember {
@@ -547,6 +549,8 @@ private fun MonitorScreen(
         // Howl: its controls over everything, and in focus mode its button stays on screen while it's connected.
         val howlOpen by com.pulsepointlabs.sarahmonitor.howl.HowlSheetState.open.collectAsState()
         if (howlOpen) com.pulsepointlabs.sarahmonitor.howl.HowlSheet { com.pulsepointlabs.sarahmonitor.howl.HowlSheetState.open.value = false }
+        // Chat with Sarah: full screen over everything, Back closes it.
+        if (chatOpen) com.pulsepointlabs.sarahmonitor.response.SarahChatScreen { com.pulsepointlabs.sarahmonitor.response.SarahThread.open.value = false }
         if (focusMode) Box(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp), contentAlignment = Alignment.BottomStart) {
             com.pulsepointlabs.sarahmonitor.howl.HowlButton({ com.pulsepointlabs.sarahmonitor.howl.HowlSheetState.open.value = true })
         }
@@ -741,6 +745,11 @@ internal fun TopBar(
                     DropdownMenuItem(text = { Text("Cards") }, onClick = { menu = false; if (!board) onScreen(Screen.Monitor); onCards() })
                     if (!fit) DropdownMenuItem(text = { Text(if (arranging) "Done arranging" else "Arrange cards") }, onClick = { menu = false; if (!board) onScreen(Screen.Monitor); onArrange() })
                     DropdownMenuItem(text = { Text("Start fresh") }, onClick = { menu = false; onReset() })
+                    if (narrow) {
+                        // No room for the pop-ups switch in the phone's bar: it lives here.
+                        val popups by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.popups.collectAsState()
+                        DropdownMenuItem(text = { Text("Sarah's pop-ups: ${if (popups) "on" else "off"}") }, onClick = { menu = false; com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setPopups(!popups) })
+                    }
                 }
             }
         }
@@ -759,8 +768,8 @@ internal fun TopBar(
                     RecordButton(recording, now, compact = false, onClick = onRecord)
                     MarkButton(enabled = recording != null, compact = true, onClick = onMark)
                     com.pulsepointlabs.sarahmonitor.response.SarahPhotoButton(labeled = false, height = BAR_BUTTON_H)
+                    com.pulsepointlabs.sarahmonitor.response.SarahChatButton(labeled = false, height = BAR_BUTTON_H)
                     ListenButton(labeled = false)
-                    PopupsToggle()
                     OverlayToggle()
                     moreMenu()
                 }
@@ -787,6 +796,7 @@ internal fun TopBar(
             RecordButton(recording, now, compact = false, onClick = onRecord)
             MarkButton(enabled = recording != null, compact = !full, onClick = onMark)
             com.pulsepointlabs.sarahmonitor.response.SarahPhotoButton(labeled = full, height = BAR_BUTTON_H)
+            com.pulsepointlabs.sarahmonitor.response.SarahChatButton(labeled = full, height = BAR_BUTTON_H)
             ListenButton(labeled = true)
             if (screen == Screen.Response) com.pulsepointlabs.sarahmonitor.response.SarahLiveButton(labeled = full, height = BAR_BUTTON_H)
             PopupsToggle()

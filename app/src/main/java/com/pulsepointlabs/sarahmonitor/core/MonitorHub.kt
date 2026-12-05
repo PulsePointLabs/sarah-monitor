@@ -205,6 +205,7 @@ object MonitorHub {
         recorder = SessionRecorder(app, scope)
         com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.load(app)
         com.pulsepointlabs.sarahmonitor.response.SarahMemory.load(app)
+        com.pulsepointlabs.sarahmonitor.response.SarahThread.load(app)
         // The home base (his PC over Tailscale): finished sessions, memory and records go there; never on the live path.
         com.pulsepointlabs.sarahmonitor.home.HomeBase.load(app, scope)
         com.pulsepointlabs.sarahmonitor.response.SarahPersonality.load(app)
@@ -218,7 +219,7 @@ object MonitorHub {
                 val plainClimax = com.pulsepointlabs.sarahmonitor.session.VoiceCommand.explicitClimax(raw) || com.pulsepointlabs.sarahmonitor.session.VoiceCommand.explicitClimax(e.note)
                 markEvent(at, e.types, e.note, com.pulsepointlabs.sarahmonitor.session.CheckIn(gearId = e.gearId), extra = "voice" to voice, climaxConfirmed = plainClimax, banner = false)
                 // Her memory of the conversation: what he said (and how it was filed), then what she said back.
-                com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", e.note, com.pulsepointlabs.sarahmonitor.session.MarkerTypes.label(e.types), at)
+                com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", e.note, com.pulsepointlabs.sarahmonitor.session.MarkerTypes.label(e.types), at, via = "voice")
                 e.answer?.let { com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", it) }
                 // Show what she understood and how she filed it.
                 val typeLabel = com.pulsepointlabs.sarahmonitor.session.MarkerTypes.label(e.types)
@@ -747,7 +748,8 @@ object MonitorHub {
                     )
                 MarkerPreferences.remember(appContext, types, note)
                 // Typed / tapped notes are part of what he told Sarah too (spoken ones are added with her reply).
-                if (extra?.first != "voice" && note.isNotBlank()) com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", note, com.pulsepointlabs.sarahmonitor.session.MarkerTypes.label(types), timestampMs)
+                // (Photos are added by the chat itself, with the pictures.)
+                if (extra?.first != "voice" && extra?.first != "photo" && note.isNotBlank()) com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", note, com.pulsepointlabs.sarahmonitor.session.MarkerTypes.label(types), timestampMs)
                 synchronized(recentEvents) {
                     recentEvents.addLast(RecentEvent(timestampMs, types, note, checkIn.label))
                     while (recentEvents.size > 5) recentEvents.removeFirst()

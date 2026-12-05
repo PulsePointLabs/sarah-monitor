@@ -12,14 +12,17 @@ import java.io.File
 import java.util.UUID
 
 /**
- * Photos Ben sends Sarah (0.44.5): general ones or anatomical ones, from the camera or the gallery, in any session or
- * none. Each is kept on the phone only (app storage, not backed up, not sent to the home base yet) and noted in their
- * conversation; when a session is recording it's marked there too.
+ * Photos Ben sends Sarah (0.44.5; several at a time since 0.47.0): general ones or anatomical ones, from the camera or
+ * the gallery, in any session or none. Each is kept on the phone only (app storage, not backed up, not sent to the
+ * home base yet) and shown in their chat; when a session is recording it's marked there too. [SarahThread] sends them.
  */
 object SarahPhotos {
     enum class Kind(val label: String, val key: String) { General("General", "general"), Anatomical("Anatomical", "anatomical") }
 
     private fun dir(c: Context) = File(c.applicationContext.filesDir, "sarah_photos").apply { mkdirs() }
+
+    /** A kept photo by its file name (as saved in the conversation). */
+    fun file(c: Context, name: String) = File(dir(c), name)
 
     /** Copies a picked or captured photo into app storage (longest side 1600 px, JPEG, upright). */
     suspend fun import(c: Context, uri: Uri): File? = withContext(Dispatchers.IO) {
@@ -37,26 +40,6 @@ object SarahPhotos {
         var sample = 1
         while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= maxPx) sample *= 2
         return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
-    }
-
-    /**
-     * Sends [f] to Sarah with his [note] and returns her reply (also saved to their conversation and spoken), or null
-     * with [SarahChat.problem] set.
-     */
-    suspend fun send(f: File, kind: Kind, note: String): String? {
-        val now = System.currentTimeMillis()
-        val said = note.trim()
-        val line = "Sent you a photo (${kind.label.lowercase()})" + if (said.isNotEmpty()) ": $said" else ""
-        if (MonitorHub.session.value != null) {
-            // In the session record as well; markEvent adds it to their conversation.
-            MonitorHub.markEvent(now, setOf("event"), line, extra = "photo" to org.json.JSONObject().put("file", f.name).put("kind", kind.key), banner = false)
-        } else SarahMemory.add("ben", line, "Photo")
-        val jpeg = withContext(Dispatchers.IO) {
-            thumbnail(f, 1568)?.let { b -> ByteArrayOutputStream().use { out -> b.compress(Bitmap.CompressFormat.JPEG, 85, out); out.toByteArray() } }
-        } ?: return null
-        val reply = SarahChat.replyToPhoto(jpeg, kind.key, said) ?: return null
-        SarahMemory.add("sarah", reply)
-        return reply
     }
 
     private fun decode(c: Context, uri: Uri, maxPx: Int): Bitmap? = runCatching {

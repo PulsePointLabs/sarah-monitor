@@ -1,0 +1,191 @@
+package com.pulsepointlabs.sarahmonitor.response
+
+import android.content.Context
+import android.graphics.Bitmap
+import com.pulsepointlabs.sarahmonitor.core.MonitorHub
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+
+/**
+ * The one conversation between Ben and Sarah (0.47.0), whichever way it happens: typed in the chat, a photo from the
+ * top bar, or said out loud hands-free. Everything lands in [SarahMemory], so the chat shows all of it in order.
+ *
+ * Typed messages go through the same steps as spoken ones: a settings change ("hide the overlays") is done right
+ * away, anything else gets her reply. Photos (up to [MAX_PHOTOS] a message) go to her with what he wrote; for a few
+ * minutes afterwards she sees them again with each message, so a follow-up about them works.
+ */
+object SarahThread {
+    const val MAX_PHOTOS = 6
+    /** How long after sending photos she still sees them with his messages. */
+    private const val REVISIT_MS = 30 * 60_000L
+    /** ...and for how many lines of conversation after them. */
+    private const val REVISIT_LINES = 8
+    private const val REVISIT_MAX = 4
+
+    /** The chat is showing (full screen over the app). */
+    val open = MutableStateFlow(false)
+
+    private val _busy = MutableStateFlow(false)
+    /** She's working on a reply to something typed or sent here. */
+    val busy: StateFlow<Boolean> = _busy
+
+    private val _failed = MutableStateFlow<Failed?>(null)
+    /** His last message didn't get an answer: which one and why (shown under it with Retry). */
+    val failed: StateFlow<Failed?> = _failed
+
+    data class Failed(val t: Long, val why: String)
+
+    private val _readAloud = MutableStateFlow(true)
+    /** Her replies in the chat are also said out loud (never over a call or voice chat). */
+    val readAloud: StateFlow<Boolean> = _readAloud
+
+    private val _lastSeen = MutableStateFlow(Long.MAX_VALUE)
+    /** When he last had the chat open: her lines after this are new to him. */
+    val lastSeen: StateFlow<Long> = _lastSeen
+
+    private var prefs: android.content.SharedPreferences? = null
+
+    fun load(c: Context) {
+        if (prefs != null) return
+        val p = c.applicationContext.getSharedPreferences("sarahmonitor_sarah_chat", Context.MODE_PRIVATE)
+        prefs = p
+        _readAloud.value = p.getBoolean("read_aloud", true)
+        // First run: nothing before now counts as new.
+        _lastSeen.value = p.getLong("last_seen", 0L).takeIf { it > 0 } ?: System.currentTimeMillis().also { p.edit().putLong("last_seen", it).apply() }
+    }
+
+    fun setReadAloud(on: Boolean) { _readAloud.value = on; prefs?.edit()?.putBoolean("read_aloud", on)?.apply() }
+
+    fun markSeen() {
+        val now = System.currentTimeMillis()
+        _lastSeen.value = now
+        prefs?.edit()?.putLong("last_seen", now)?.apply()
+    }
+
+    fun show() { open.value = true }
+
+    /**
+     * Sends what he typed and/or [photos] (already in app storage). His message shows in the chat straight away;
+     * her reply follows. False if there was nothing to send.
+     */
+    suspend fun send(c: Context, text: String, photos: List<File> = emptyList(), kind: SarahPhotos.Kind = SarahPhotos.Kind.General): Boolean {
+        val said = text.trim()
+        if (said.isEmpty() && photos.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        if (photos.isEmpty()) {
+            // Typed settings commands work just like spoken ones.
+            if (com.pulsepointlabs.sarahmonitor.session.VoiceCommand.undoes(said)) {
+                com.pulsepointlabs.sarahmonitor.core.SarahControls.undoRecent(c)?.let { back ->
+                    SarahMemory.add("ben", said, "Setting", now, via = "chat")
+                    finish("Put it back. $back.", spoken = true)
+                    return true
+                }
+            }
+            com.pulsepointlabs.sarahmonitor.core.SarahControls.handle(c, said)?.let { o ->
+                SarahMemory.add("ben", said, "Setting", now, via = "chat")
+                finish(o.say, spoken = true)
+                if (o.restartMic) MonitorHub.handsFree.restart()
+                return true
+            }
+            com.pulsepointlabs.sarahmonitor.core.SarahControls.forgetUndo()
+        }
+        val names = photos.map { it.name }
+        val tag = if (photos.isEmpty()) "Chat" else if (kind == SarahPhotos.Kind.Anatomical) "Anatomical photo" else "Photo"
+        SarahMemory.add("ben", said, tag, now, photos = names, via = "chat")
+        // Photos sent during a recording are part of that session's record too.
+        if (photos.isNotEmpty() && MonitorHub.session.value != null) {
+            val line = "Sent Sarah ${if (photos.size == 1) "a photo" else "${photos.size} photos"} (${kind.label.lowercase()})" + if (said.isNotEmpty()) ": $said" else ""
+            MonitorHub.markEvent(now, setOf("event"), line,
+                extra = "photo" to org.json.JSONObject().put("files", org.json.JSONArray(names)).put("file", names.first()).put("kind", kind.key), banner = false)
+        }
+        answer(c, now)
+        return true
+    }
+
+    /** Asks her again for his last unanswered message. */
+    suspend fun retry(c: Context) {
+        val f = _failed.value ?: return
+        _failed.value = null
+        answer(c, f.t)
+    }
+
+    /** Her reply to his line at [t] (already in memory). */
+    private suspend fun answer(c: Context, t: Long) {
+        val line = SarahMemory.all().lastOrNull { it.who == "ben" && it.t == t } ?: return
+        _busy.value = true
+        try {
+            val kind = if (line.tag?.contains("Anatomical") == true) "anatomical" else "general"
+            val reply = if (line.photos.isNotEmpty()) {
+                val jpegs = jpegs(c, line.photos, 1568)
+                if (jpegs.isEmpty()) { _failed.value = Failed(t, "the photos couldn't be opened"); return }
+                SarahChat.replyWithPhotos(jpegs, kind, line.text)
+            } else {
+                val earlier = photosToRevisit(SarahMemory.all().filter { it.t <= t }, t)
+                if (earlier != null) {
+                    val jpegs = jpegs(c, earlier.photos.takeLast(REVISIT_MAX), 1024)
+                    if (jpegs.isNotEmpty()) SarahChat.replyWithPhotos(jpegs, if (earlier.tag?.contains("Anatomical") == true) "anatomical" else "general", line.text, earlierAt = earlier.t)
+                    else SarahChat.reply(line.text, "chat", null, null)
+                } else SarahChat.reply(line.text, "chat", null, null)
+            }
+            if (reply == null) { _failed.value = Failed(t, SarahChat.problem ?: "no reply"); return }
+            // An earlier unanswered message stays marked until she answers something.
+            _failed.value = null
+            finish(reply, spoken = false)
+        } finally { _busy.value = false }
+    }
+
+    private suspend fun finish(reply: String, spoken: Boolean) {
+        SarahMemory.add("sarah", reply)
+        // Short settings answers are always said; chat replies when he wants them read aloud.
+        if (spoken || _readAloud.value) MonitorHub.audio.say(reply, urgent = true)
+    }
+
+    /**
+     * The photo message he's most likely still talking about: his latest one with photos, sent within the last half
+     * hour and no more than a few lines back. Null when there isn't one. Pure; unit-tested.
+     */
+    fun photosToRevisit(lines: List<SarahMemory.Line>, now: Long): SarahMemory.Line? {
+        val recent = lines.takeLast(REVISIT_LINES + 1)
+        val hit = recent.dropLast(1).lastOrNull { it.who == "ben" && it.photos.isNotEmpty() } ?: return null
+        return hit.takeIf { now - it.t <= REVISIT_MS }
+    }
+
+    private suspend fun jpegs(c: Context, names: List<String>, maxPx: Int): List<ByteArray> = withContext(Dispatchers.IO) {
+        names.mapNotNull { n ->
+            SarahPhotos.thumbnail(SarahPhotos.file(c, n), maxPx)?.let { b -> ByteArrayOutputStream().use { out -> b.compress(Bitmap.CompressFormat.JPEG, 85, out); out.toByteArray() } }
+        }
+    }
+
+    // ---- How the thread is laid out (pure; unit-tested) ----
+
+    /** "Today", "Yesterday", "Thursday", or "Sat, Nov 29" (with the year when it isn't this year). */
+    fun dayLabel(t: Long, today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): String {
+        val d = Instant.ofEpochMilli(t).atZone(zone).toLocalDate()
+        val days = ChronoUnit.DAYS.between(d, today)
+        return when {
+            days == 0L -> "Today"
+            days == 1L -> "Yesterday"
+            days in 2..6 -> d.format(DateTimeFormatter.ofPattern("EEEE", Locale.US))
+            d.year == today.year -> d.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US))
+            else -> d.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US))
+        }
+    }
+
+    /** A new day starts between these two lines. */
+    fun newDay(prev: Long?, t: Long, zone: ZoneId = ZoneId.systemDefault()): Boolean =
+        prev == null || Instant.ofEpochMilli(prev).atZone(zone).toLocalDate() != Instant.ofEpochMilli(t).atZone(zone).toLocalDate()
+
+    /** Lines from the same person within two minutes read as one group (tighter spacing, one time stamp). */
+    fun sameGroup(a: SarahMemory.Line?, b: SarahMemory.Line?): Boolean =
+        a != null && b != null && a.who == b.who && kotlin.math.abs(b.t - a.t) <= 2 * 60_000L
+}

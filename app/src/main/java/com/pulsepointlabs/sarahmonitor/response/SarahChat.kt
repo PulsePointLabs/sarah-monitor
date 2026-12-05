@@ -17,7 +17,22 @@ import kotlin.math.roundToInt
  * answers. [recent] is the last two days for every reply; [between] reaches further back for look-backs.
  */
 object SarahMemory {
-    data class Line(val t: Long, val who: String, val text: String, val tag: String? = null)
+    /**
+     * One thing said. [photos]: file names in app storage (sarah_photos) sent with it. [via]: how he said it
+     * ("voice" hands-free, "chat" typed in the chat), null for notes and older lines.
+     */
+    data class Line(val t: Long, val who: String, val text: String, val tag: String? = null, val photos: List<String> = emptyList(), val via: String? = null) {
+        /** What Sarah (and the home base) read: a photo message says it carried photos. */
+        fun forSarah(): String = if (photos.isEmpty()) text else {
+            val what = if (photos.size == 1) "a photo" else "${photos.size} photos"
+            val kind = if (tag?.contains("Anatomical", ignoreCase = true) == true) "anatomical" else "general"
+            "[Sent you $what, $kind]" + if (text.isNotBlank()) " $text" else ""
+        }
+    }
+
+    /** Goes up by one with every line added, so screens showing the conversation refresh. */
+    private val _version = kotlinx.coroutines.flow.MutableStateFlow(0)
+    val version: kotlinx.coroutines.flow.StateFlow<Int> = _version
 
     private const val KEEP_MS = 90 * 86_400_000L
     private const val RECENT_MS = 48 * 3_600_000L
@@ -37,28 +52,44 @@ object SarahMemory {
             val a = JSONArray(raw ?: "[]")
             (0 until a.length()).forEach { i ->
                 val o = a.getJSONObject(i)
-                lines.addLast(Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null }))
+                val ph = o.optJSONArray("photos")?.let { p -> (0 until p.length()).map { p.getString(it) } } ?: emptyList()
+                lines.addLast(Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null }, ph, o.optString("via").ifBlank { null }))
             }
         }
         if (!f.exists() && lines.isNotEmpty()) save()
+        _version.value++
     }
 
-    /** [who] = "ben" or "sarah"; [tag] = how his note was filed ("Activity + How I feel"). */
+    /** [who] = "ben" or "sarah"; [tag] = how his note was filed ("Activity + How I feel"). Returns the line kept. */
     @Synchronized
-    fun add(who: String, text: String, tag: String? = null, t: Long = System.currentTimeMillis()) {
-        if (text.isBlank()) return
-        lines.addLast(Line(t, who, text.take(500), tag))
+    fun add(who: String, text: String, tag: String? = null, t: Long = System.currentTimeMillis(), photos: List<String> = emptyList(), via: String? = null): Line? {
+        if (text.isBlank() && photos.isEmpty()) return null
+        val line = Line(t, who, text.take(4_000), tag, photos, via)
+        // Kept in time order (a note can be filed a moment after a later line was added).
+        if (lines.isEmpty() || lines.last().t <= t) lines.addLast(line)
+        else lines.add(lines.indexOfLast { it.t <= t } + 1, line)
         val cutoff = System.currentTimeMillis() - KEEP_MS
         while (lines.isNotEmpty() && (lines.size > MAX || lines.first().t < cutoff)) lines.removeFirst()
         save()
+        _version.value++
+        return line
     }
+
+    /** Everything kept (90 days), oldest first: what the chat shows. */
+    @Synchronized
+    fun all(): List<Line> = lines.toList()
 
     private fun save() {
         val f = file ?: return
         runCatching {
             val tmp = java.io.File(f.parentFile, f.name + ".tmp")
             tmp.writeText(JSONArray().apply {
-                lines.forEach { put(JSONObject().put("t", it.t).put("who", it.who).put("text", it.text).put("tag", it.tag ?: "")) }
+                lines.forEach { l ->
+                    put(JSONObject().put("t", l.t).put("who", l.who).put("text", l.text).put("tag", l.tag ?: "").apply {
+                        if (l.photos.isNotEmpty()) put("photos", JSONArray(l.photos))
+                        l.via?.let { put("via", it) }
+                    })
+                }
             }.toString())
             if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
         }
@@ -114,27 +145,34 @@ object SarahChat {
     }
 
     /**
-     * Her answer to a photo he sent ([kind] "general" or "anatomical", [note] what he said with it). Always the phone's
-     * own call (the home base doesn't take pictures yet), with her usual context.
+     * Her answer with pictures in front of her: photos he just sent ([earlierAt] null), or the ones he sent a few
+     * minutes ago when he's following up on them ([earlierAt] when they were sent). [kind] "general" or "anatomical",
+     * [note] what he said. Always the phone's own call (the home base doesn't take pictures yet), with her usual context.
      */
-    suspend fun replyToPhoto(jpeg: ByteArray, kind: String, note: String): String? {
+    suspend fun replyWithPhotos(jpegs: List<ByteArray>, kind: String, note: String, earlierAt: Long? = null): String? {
         if (!ClaudeText.available) { problem = "no Anthropic key saved"; return null }
-        val ctx = context(note.ifBlank { "(sent you a photo without saying anything)" }, "photo", "Photo", null)
+        val n = jpegs.size
+        val ctx = (if (earlierAt == null) context(note.ifBlank { "(sent you ${if (n == 1) "a photo" else "$n photos"} without saying anything)" }, "photo", "Photo", null)
+            else context(note, "chat", null, null).put("photos_from_earlier", "The ${if (n == 1) "picture" else "$n pictures"} attached are the ones he sent you " +
+                "${((System.currentTimeMillis() - earlierAt) / 60_000L).coerceAtLeast(1)} min ago, shown again so you can see them while you talk about them. " +
+                "He may be following up on them, or he may have moved on: answer what he just said."))
             .put("photo_kind", kind)
+            .put("photo_count", n)
             .put("his_health", com.pulsepointlabs.sarahmonitor.core.HealthContext.withSessions())
-        val out = ClaudeText.askWithImages(system(), ctx.toString(), listOf(jpeg), ResponseSettings.model.value.id, maxTokens = 1_500L)
+        val out = ClaudeText.askWithImages(system(), ctx.toString(), jpegs, ResponseSettings.model.value.id, maxTokens = 1_500L)
             ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
         val text = out.trim().trim('"').replace(Regex("\\s+"), " ")
         if (text.isBlank()) { problem = "no reply"; return null }
         problem = null
-        return fitWords(SarahPersonality.cleanAddress(text), replyWords("photo", false, false))
+        return fitWords(SarahPersonality.cleanAddress(text), replyWords(if (earlierAt == null) "photo" else "chat", false, false))
     }
 
     /** How many words a reply may run. Pure; unit-tested. */
     fun replyWords(kind: String, lookedBack: Boolean, catchUp: Boolean): Int = when {
         lookedBack -> 220
         kind == "note" -> 60
-        kind == "photo" -> 130
+        kind == "photo" -> 160
+        kind == "chat" -> 160
         catchUp -> 220
         else -> 120
     }
@@ -271,7 +309,7 @@ object SarahChat {
                 SarahMemory.recent(30).forEach { l ->
                     put(JSONObject().put("minutes_ago", ago(l.t))
                         .put("when", Instant.ofEpochMilli(l.t).atZone(zone).format(clock))
-                        .put(if (l.who == "sarah") "sarah" else "ben", l.text)
+                        .put(if (l.who == "sarah") "sarah" else "ben", l.forSarah())
                         .apply { l.tag?.let { put("filed_as", it) } })
                 }
             })
@@ -301,7 +339,9 @@ Looking back over time: you can see any stretch of his life in the app, not just
 - Follow his voice settings for tone and length: brief settings get the short version.
 
 You can change the app's settings when he asks out loud (overlays shown or hidden and their opacity, your voice volume, alerts, the heartbeat beep, feedback, listening, the mic); the app does that itself before anything reaches you, so what you get isn't such a request. If he asks how, tell him to just say it ("Sarah, hide the overlays", "louder", "mute the alerts"); never tell him you can't change settings.
-If kind is photo: he sent you a picture; photo_kind says whether it's general (anything: a place, food, gear, a view, the dogs) or anatomical (part of his body), and he_said is what he said with it, if anything. Look at it carefully and answer like someone who actually sees it, in about 30 to 90 words: name what you notice that matters, specifically, then connect it to what he said, the session or his day when that fits, and answer his question if he asked one. For anatomical photos, be the clinically literate partner: the area, color, swelling, skin and any irritation, marks or changes, in accurate anatomical words, warm and matter-of-fact, never crude or graphic. Be honest about what a photo can and can't show and don't diagnose with false certainty; if something looks like it could need care (spreading redness, broken skin, bleeding, dusky or pale color, marked swelling), say so plainly and calmly. If the picture is too dark or blurry to tell, say that.
+If kind is photo: he sent you one or more pictures (photo_count; when there are several, take them together and say which one you mean when it matters); photo_kind says whether it's general (anything: a place, food, gear, a view, the dogs) or anatomical (part of his body), and he_said is what he said with it, if anything. Look at it carefully and answer like someone who actually sees it, in about 30 to 90 words (up to about 130 for several pictures): name what you notice that matters, specifically, then connect it to what he said, the session or his day when that fits, and answer his question if he asked one. For anatomical photos, be the clinically literate partner: the area, color, swelling, skin and any irritation, marks or changes, in accurate anatomical words, warm and matter-of-fact, never crude or graphic. Be honest about what a photo can and can't show and don't diagnose with false certainty; if something looks like it could need care (spreading redness, broken skin, bleeding, dusky or pale color, marked swelling), say so plainly and calmly. If the picture is too dark or blurry to tell, say that.
+
+If kind is chat: he typed this to you in your text conversation in the app (a message thread like texting; your answer shows there and is read aloud). Answer the newest message like texting someone you know well: direct and natural, usually 15 to 80 words, more only when he asks for detail or a rundown. Pick up the thread from recent_conversation (if you asked him something, this is likely his answer). A follow-up question is fine when you genuinely want to know, never every time. photos_from_earlier, when present, means the attached pictures are ones he sent a few minutes ago.
 
 If kind is question: answer it directly and naturally, at most about 70 words; a rundown of a stretch of time can run to about 150 words. About the session, his day or what he told you: use the notes, readings and recent conversation exactly, with times said the way a person says them ("about twenty minutes ago", "around nine thirty"). About physiology or substances: answer as a knowledgeable peer, plainly, with honest uncertainty. If he is just talking to you, talk back like yourself.
 
