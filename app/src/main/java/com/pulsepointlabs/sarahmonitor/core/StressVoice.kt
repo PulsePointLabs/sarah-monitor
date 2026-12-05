@@ -156,7 +156,7 @@ class StressVoice(
                     recent.addLast(line); while (recent.size > 6) recent.removeFirst()
                     // Part of her conversation with him: her chat replies know she said it.
                     val why = speak(line)
-                    if (why == null) com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", line)
+                    if (why == null) com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", line, "Stress")
                     // Shown on the Stress voice page, so a silent check-in is never a mystery.
                     _status.value = if (why == null) "Listening · last said at ${java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US))}" else "Didn't say the last one: $why"
                 }

@@ -19,7 +19,7 @@ import java.util.UUID
 object SarahPhotos {
     enum class Kind(val label: String, val key: String) { General("General", "general"), Anatomical("Anatomical", "anatomical") }
 
-    private fun dir(c: Context) = File(c.applicationContext.filesDir, "sarah_photos").apply { mkdirs() }
+    fun dir(c: Context) = File(c.applicationContext.filesDir, "sarah_photos").apply { mkdirs() }
 
     /** A kept photo by its file name (as saved in the conversation). */
     fun file(c: Context, name: String) = File(dir(c), name)

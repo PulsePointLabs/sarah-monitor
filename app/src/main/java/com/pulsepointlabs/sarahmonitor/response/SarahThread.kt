@@ -53,12 +53,18 @@ object SarahThread {
     /** When he last had the chat open: her lines after this are new to him. */
     val lastSeen: StateFlow<Long> = _lastSeen
 
+    /** The earlier message he picked to reply to (shown above the message box until he sends or cancels). */
+    val replyingTo = MutableStateFlow<SarahMemory.Line?>(null)
+
     private var prefs: android.content.SharedPreferences? = null
 
     fun load(c: Context) {
         if (prefs != null) return
         val p = c.applicationContext.getSharedPreferences("sarahmonitor_sarah_chat", Context.MODE_PRIVATE)
         prefs = p
+        // Photos sent before 0.47.0 were saved without being tied to their message: put them back in the thread.
+        val kept = SarahPhotos.dir(c).list()?.toList().orEmpty()
+        SarahMemory.rewrite { retro(it, kept) }
         _readAloud.value = p.getBoolean("read_aloud", true)
         // First run: nothing before now counts as new.
         _lastSeen.value = p.getLong("last_seen", 0L).takeIf { it > 0 } ?: System.currentTimeMillis().also { p.edit().putLong("last_seen", it).apply() }
@@ -78,7 +84,7 @@ object SarahThread {
      * Sends what he typed and/or [photos] (already in app storage). His message shows in the chat straight away;
      * her reply follows. False if there was nothing to send.
      */
-    suspend fun send(c: Context, text: String, photos: List<File> = emptyList(), kind: SarahPhotos.Kind = SarahPhotos.Kind.General): Boolean {
+    suspend fun send(c: Context, text: String, photos: List<File> = emptyList(), kind: SarahPhotos.Kind = SarahPhotos.Kind.General, replyTo: Long? = null): Boolean {
         val said = text.trim()
         if (said.isEmpty() && photos.isEmpty()) return false
         val now = System.currentTimeMillis()
@@ -101,7 +107,7 @@ object SarahThread {
         }
         val names = photos.map { it.name }
         val tag = if (photos.isEmpty()) "Chat" else if (kind == SarahPhotos.Kind.Anatomical) "Anatomical photo" else "Photo"
-        SarahMemory.add("ben", said, tag, now, photos = names, via = "chat")
+        SarahMemory.add("ben", said, tag, now, photos = names, via = "chat", replyTo = replyTo)
         // Photos sent during a recording are part of that session's record too.
         if (photos.isNotEmpty() && MonitorHub.session.value != null) {
             val line = "Sent Sarah ${if (photos.size == 1) "a photo" else "${photos.size} photos"} (${kind.label.lowercase()})" + if (said.isNotEmpty()) ": $said" else ""
@@ -125,17 +131,20 @@ object SarahThread {
         _busy.value = true
         try {
             val kind = if (line.tag?.contains("Anatomical") == true) "anatomical" else "general"
+            val all = SarahMemory.all()
+            // The message he's replying to, and the photos that go with it (if any) so she can see them again.
+            val quoted = line.replyTo?.let { r -> all.lastOrNull { it.t == r } }
             val reply = if (line.photos.isNotEmpty()) {
                 val jpegs = jpegs(c, line.photos, 1568)
                 if (jpegs.isEmpty()) { _failed.value = Failed(t, "the photos couldn't be opened"); return }
-                SarahChat.replyWithPhotos(jpegs, kind, line.text)
+                SarahChat.replyWithPhotos(jpegs, kind, line.text, replyingTo = quoted)
             } else {
-                val earlier = photosToRevisit(SarahMemory.all().filter { it.t <= t }, t)
+                val earlier = (if (quoted != null) photosOf(quoted, all) else null) ?: photosToRevisit(all.filter { it.t <= t }, t)
                 if (earlier != null) {
                     val jpegs = jpegs(c, earlier.photos.takeLast(REVISIT_MAX), 1024)
-                    if (jpegs.isNotEmpty()) SarahChat.replyWithPhotos(jpegs, if (earlier.tag?.contains("Anatomical") == true) "anatomical" else "general", line.text, earlierAt = earlier.t)
-                    else SarahChat.reply(line.text, "chat", null, null)
-                } else SarahChat.reply(line.text, "chat", null, null)
+                    if (jpegs.isNotEmpty()) SarahChat.replyWithPhotos(jpegs, if (earlier.tag?.contains("Anatomical") == true) "anatomical" else "general", line.text, earlierAt = earlier.t, replyingTo = quoted)
+                    else SarahChat.reply(line.text, "chat", null, null, quoted)
+                } else SarahChat.reply(line.text, "chat", null, null, quoted)
             }
             if (reply == null) { _failed.value = Failed(t, SarahChat.problem ?: "no reply"); return }
             // An earlier unanswered message stays marked until she answers something.
@@ -158,6 +167,45 @@ object SarahThread {
         val recent = lines.takeLast(REVISIT_LINES + 1)
         val hit = recent.dropLast(1).lastOrNull { it.who == "ben" && it.photos.isNotEmpty() } ?: return null
         return hit.takeIf { now - it.t <= REVISIT_MS }
+    }
+
+    /**
+     * The photo message that goes with [quoted]: itself if it carried photos, or, for one of her replies, the photos
+     * he'd sent just before that she was answering. Pure; unit-tested.
+     */
+    fun photosOf(quoted: SarahMemory.Line, lines: List<SarahMemory.Line>): SarahMemory.Line? {
+        if (quoted.photos.isNotEmpty()) return quoted
+        if (quoted.who != "sarah") return null
+        val before = lines.filter { it.t < quoted.t }.takeLast(3)
+        return before.lastOrNull { it.who == "ben" && it.photos.isNotEmpty() }?.takeIf { quoted.t - it.t <= 15 * 60_000L }
+    }
+
+    /** Lines the chat shows: everything but her automatic stress check-ins. */
+    fun inChat(l: SarahMemory.Line): Boolean = l.tag != "Stress"
+
+    private val OLD_PHOTO = Regex("""^Sent you a photo \((general|anatomical)\)(?::\s*(.*))?$""", RegexOption.DOT_MATCHES_ALL)
+    private val OLD_STRESS = Regex("""^Stress is (rising|easing|still)\b""")
+
+    /**
+     * Fills in what versions before 0.47.0 didn't keep: his "Sent you a photo (anatomical): …" lines get their photo
+     * back (the kept file saved closest before it, within half an hour, named "<millis>-<id>.jpg") and read as the
+     * photo message with his words; her automatic "Stress is easing…" lines are marked so the chat leaves them out.
+     * Lines with nothing to fix come back unchanged. Pure; unit-tested.
+     */
+    fun retro(lines: List<SarahMemory.Line>, files: List<String>): List<SarahMemory.Line> {
+        val stamped = files.mapNotNull { n -> n.substringBefore('-').toLongOrNull()?.let { it to n } }.sortedBy { it.first }
+        val used = HashSet<String>()
+        lines.forEach { used += it.photos }
+        var after = Long.MIN_VALUE
+        return lines.map { l ->
+            if (l.who == "sarah" && l.tag == null && OLD_STRESS.containsMatchIn(l.text)) return@map l.copy(tag = "Stress")
+            if (l.who != "ben") return@map l
+            if (l.photos.isNotEmpty()) { after = maxOf(after, l.t); return@map l }
+            val m = OLD_PHOTO.find(l.text.trim()) ?: return@map l
+            val file = stamped.lastOrNull { (ms, n) -> ms <= l.t && ms > after && l.t - ms <= REVISIT_MS && n !in used }?.second ?: return@map l
+            used += file; after = l.t
+            l.copy(text = m.groupValues[2].trim(), tag = if (m.groupValues[1] == "anatomical") "Anatomical photo" else "Photo", photos = listOf(file))
+        }
     }
 
     private suspend fun jpegs(c: Context, names: List<String>, maxPx: Int): List<ByteArray> = withContext(Dispatchers.IO) {

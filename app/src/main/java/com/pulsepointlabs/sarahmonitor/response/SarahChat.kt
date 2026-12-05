@@ -19,9 +19,10 @@ import kotlin.math.roundToInt
 object SarahMemory {
     /**
      * One thing said. [photos]: file names in app storage (sarah_photos) sent with it. [via]: how he said it
-     * ("voice" hands-free, "chat" typed in the chat), null for notes and older lines.
+     * ("voice" hands-free, "chat" typed in the chat), null for notes and older lines. [replyTo]: the time of the
+     * earlier line he picked to reply to in the chat.
      */
-    data class Line(val t: Long, val who: String, val text: String, val tag: String? = null, val photos: List<String> = emptyList(), val via: String? = null) {
+    data class Line(val t: Long, val who: String, val text: String, val tag: String? = null, val photos: List<String> = emptyList(), val via: String? = null, val replyTo: Long? = null) {
         /** What Sarah (and the home base) read: a photo message says it carried photos. */
         fun forSarah(): String = if (photos.isEmpty()) text else {
             val what = if (photos.size == 1) "a photo" else "${photos.size} photos"
@@ -53,7 +54,8 @@ object SarahMemory {
             (0 until a.length()).forEach { i ->
                 val o = a.getJSONObject(i)
                 val ph = o.optJSONArray("photos")?.let { p -> (0 until p.length()).map { p.getString(it) } } ?: emptyList()
-                lines.addLast(Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null }, ph, o.optString("via").ifBlank { null }))
+                lines.addLast(Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null }, ph, o.optString("via").ifBlank { null },
+                    o.optLong("re", 0L).takeIf { it > 0 }))
             }
         }
         if (!f.exists() && lines.isNotEmpty()) save()
@@ -62,9 +64,9 @@ object SarahMemory {
 
     /** [who] = "ben" or "sarah"; [tag] = how his note was filed ("Activity + How I feel"). Returns the line kept. */
     @Synchronized
-    fun add(who: String, text: String, tag: String? = null, t: Long = System.currentTimeMillis(), photos: List<String> = emptyList(), via: String? = null): Line? {
+    fun add(who: String, text: String, tag: String? = null, t: Long = System.currentTimeMillis(), photos: List<String> = emptyList(), via: String? = null, replyTo: Long? = null): Line? {
         if (text.isBlank() && photos.isEmpty()) return null
-        val line = Line(t, who, text.take(4_000), tag, photos, via)
+        val line = Line(t, who, text.take(4_000), tag, photos, via, replyTo)
         // Kept in time order (a note can be filed a moment after a later line was added).
         if (lines.isEmpty() || lines.last().t <= t) lines.addLast(line)
         else lines.add(lines.indexOfLast { it.t <= t } + 1, line)
@@ -73,6 +75,16 @@ object SarahMemory {
         save()
         _version.value++
         return line
+    }
+
+    /** Replaces lines in place (same times, same order), e.g. to fill in what older versions didn't keep. */
+    @Synchronized
+    fun rewrite(fix: (List<Line>) -> List<Line>) {
+        val next = fix(lines.toList())
+        if (next == lines.toList()) return
+        lines.clear(); lines.addAll(next)
+        save()
+        _version.value++
     }
 
     /** Everything kept (90 days), oldest first: what the chat shows. */
@@ -88,6 +100,7 @@ object SarahMemory {
                     put(JSONObject().put("t", l.t).put("who", l.who).put("text", l.text).put("tag", l.tag ?: "").apply {
                         if (l.photos.isNotEmpty()) put("photos", JSONArray(l.photos))
                         l.via?.let { put("via", it) }
+                        l.replyTo?.let { put("re", it) }
                     })
                 }
             }.toString())
@@ -119,10 +132,10 @@ object SarahMemory {
  */
 object SarahChat {
     /** "note": he told her something (already saved). "question": he asked her something or is just talking to her. */
-    suspend fun reply(said: String, kind: String, filedAs: String?, numbers: String?): String? {
+    suspend fun reply(said: String, kind: String, filedAs: String?, numbers: String?, replyingTo: SarahMemory.Line? = null): String? {
         if (!ClaudeText.available) { problem = "no Anthropic key saved"; return null }
         val now = System.currentTimeMillis()
-        val ctx = context(said, kind, filedAs, numbers)
+        val ctx = context(said, kind, filedAs, numbers, replyingTo)
         // His health beyond this moment: weight and composition, sleep, glucose, BP, SpO2, and his recent sessions.
         ctx.put("his_health", com.pulsepointlabs.sarahmonitor.core.HealthContext.withSessions())
         // After a while apart: what happened since they last talked, so "what did I miss" has an answer right away.
@@ -149,13 +162,14 @@ object SarahChat {
      * minutes ago when he's following up on them ([earlierAt] when they were sent). [kind] "general" or "anatomical",
      * [note] what he said. Always the phone's own call (the home base doesn't take pictures yet), with her usual context.
      */
-    suspend fun replyWithPhotos(jpegs: List<ByteArray>, kind: String, note: String, earlierAt: Long? = null): String? {
+    suspend fun replyWithPhotos(jpegs: List<ByteArray>, kind: String, note: String, earlierAt: Long? = null, replyingTo: SarahMemory.Line? = null): String? {
         if (!ClaudeText.available) { problem = "no Anthropic key saved"; return null }
         val n = jpegs.size
-        val ctx = (if (earlierAt == null) context(note.ifBlank { "(sent you ${if (n == 1) "a photo" else "$n photos"} without saying anything)" }, "photo", "Photo", null)
-            else context(note, "chat", null, null).put("photos_from_earlier", "The ${if (n == 1) "picture" else "$n pictures"} attached are the ones he sent you " +
-                "${((System.currentTimeMillis() - earlierAt) / 60_000L).coerceAtLeast(1)} min ago, shown again so you can see them while you talk about them. " +
-                "He may be following up on them, or he may have moved on: answer what he just said."))
+        val ago = earlierAt?.let { com.pulsepointlabs.sarahmonitor.core.LookBack.span((System.currentTimeMillis() - it).coerceAtLeast(60_000L)) }
+        val ctx = (if (earlierAt == null) context(note.ifBlank { "(sent you ${if (n == 1) "a photo" else "$n photos"} without saying anything)" }, "photo", "Photo", null, replyingTo)
+            else context(note, "chat", null, null, replyingTo).put("photos_from_earlier", "The ${if (n == 1) "picture" else "$n pictures"} attached are the ones he sent you " +
+                "$ago ago, shown again so you can see them while you talk about them. " +
+                if (replyingTo != null) "He picked that message to reply to, so what he says is about them." else "He may be following up on them, or he may have moved on: answer what he just said."))
             .put("photo_kind", kind)
             .put("photo_count", n)
             .put("his_health", com.pulsepointlabs.sarahmonitor.core.HealthContext.withSessions())
@@ -249,7 +263,7 @@ object SarahChat {
 
     private val clock = DateTimeFormatter.ofPattern("EEEE h:mm a")
 
-    private fun context(said: String, kind: String, filedAs: String?, numbers: String?): JSONObject {
+    private fun context(said: String, kind: String, filedAs: String?, numbers: String?, replyingTo: SarahMemory.Line? = null): JSONObject {
         val hub = MonitorHub
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
@@ -259,9 +273,13 @@ object SarahChat {
         val stress = hub.stress.value
         val resp = hub.response.value
         val events = hub.sessionEvents()
+        val byTime = SarahMemory.all().associateBy { it.t }
+        fun quote(l: SarahMemory.Line) = JSONObject().put("who", if (l.who == "sarah") "you" else "ben")
+            .put("when", Instant.ofEpochMilli(l.t).atZone(zone).format(clock)).put("text", l.forSarah().take(600))
         return JSONObject()
             .put("he_said", said)
             .put("kind", kind)
+            .apply { replyingTo?.let { put("replying_to", quote(it)) } }
             .put("it_was_logged_as", filedAs?.ifBlank { null })
             .put("numbers_he_gave", numbers)
             .put("voice", (ResponseSettings.mode.value).let { m ->
@@ -310,7 +328,8 @@ object SarahChat {
                     put(JSONObject().put("minutes_ago", ago(l.t))
                         .put("when", Instant.ofEpochMilli(l.t).atZone(zone).format(clock))
                         .put(if (l.who == "sarah") "sarah" else "ben", l.forSarah())
-                        .apply { l.tag?.let { put("filed_as", it) } })
+                        .apply { l.tag?.let { put("filed_as", it) } }
+                        .apply { l.replyTo?.let(byTime::get)?.let { put("in_reply_to", (if (it.who == "sarah") "your message: " else "his message: ") + it.forSarah().take(160)) } })
                 }
             })
     }
@@ -341,7 +360,7 @@ Looking back over time: you can see any stretch of his life in the app, not just
 You can change the app's settings when he asks out loud (overlays shown or hidden and their opacity, your voice volume, alerts, the heartbeat beep, feedback, listening, the mic); the app does that itself before anything reaches you, so what you get isn't such a request. If he asks how, tell him to just say it ("Sarah, hide the overlays", "louder", "mute the alerts"); never tell him you can't change settings.
 If kind is photo: he sent you one or more pictures (photo_count; when there are several, take them together and say which one you mean when it matters); photo_kind says whether it's general (anything: a place, food, gear, a view, the dogs) or anatomical (part of his body), and he_said is what he said with it, if anything. Look at it carefully and answer like someone who actually sees it, in about 30 to 90 words (up to about 130 for several pictures): name what you notice that matters, specifically, then connect it to what he said, the session or his day when that fits, and answer his question if he asked one. For anatomical photos, be the clinically literate partner: the area, color, swelling, skin and any irritation, marks or changes, in accurate anatomical words, warm and matter-of-fact, never crude or graphic. Be honest about what a photo can and can't show and don't diagnose with false certainty; if something looks like it could need care (spreading redness, broken skin, bleeding, dusky or pale color, marked swelling), say so plainly and calmly. If the picture is too dark or blurry to tell, say that.
 
-If kind is chat: he typed this to you in your text conversation in the app (a message thread like texting; your answer shows there and is read aloud). Answer the newest message like texting someone you know well: direct and natural, usually 15 to 80 words, more only when he asks for detail or a rundown. Pick up the thread from recent_conversation (if you asked him something, this is likely his answer). A follow-up question is fine when you genuinely want to know, never every time. photos_from_earlier, when present, means the attached pictures are ones he sent a few minutes ago.
+If kind is chat: he typed this to you in your text conversation in the app (a message thread like texting; your answer shows there and is read aloud). Answer the newest message like texting someone you know well: direct and natural, usually 15 to 80 words, more only when he asks for detail or a rundown. Pick up the thread from recent_conversation (if you asked him something, this is likely his answer). A follow-up question is fine when you genuinely want to know, never every time. photos_from_earlier, when present, means the attached pictures are ones he sent earlier. replying_to, when present, is the earlier message he picked to reply to (like swiping to reply in a messaging app): what he says is about that message, so answer it in that light even if the conversation has moved on since.
 
 If kind is question: answer it directly and naturally, at most about 70 words; a rundown of a stretch of time can run to about 150 words. About the session, his day or what he told you: use the notes, readings and recent conversation exactly, with times said the way a person says them ("about twenty minutes ago", "around nine thirty"). About physiology or substances: answer as a knowledgeable peer, plainly, with honest uncertainty. If he is just talking to you, talk back like yourself.
 

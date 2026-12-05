@@ -54,4 +54,37 @@ class SarahThreadTest {
         assertFalse(SarahThread.sameGroup(null, b))
         ZoneId.systemDefault()
     }
+
+    @Test fun oldPhotosComeBack() {
+        val f1 = "${t0 - 3 * min}-aaaa1111.jpg"     // retaken: the later file is the one sent
+        val f2 = "${t0 - min}-bbbb2222.jpg"
+        val f3 = "${t0 + 50 * min}-cccc3333.jpg"
+        val old = listOf(
+            Line(t0, "ben", "Sent you a photo (anatomical): left side, a little red", "Photo"),
+            Line(t0 + min, "sarah", "I see it. How long has it looked like that?"),
+            Line(t0 + 2 * min, "sarah", "Stress is easing, down to 26."),
+            Line(t0 + 52 * min, "ben", "Sent you a photo (general)", "Event"),
+            Line(t0 + 200 * min, "ben", "Sent you a photo (general): nothing kept for this one", "Photo")
+        )
+        val fixed = SarahThread.retro(old, listOf(f1, f2, f3, "notes.txt"))
+        assertEquals(Line(t0, "ben", "left side, a little red", "Anatomical photo", listOf(f2)), fixed[0])
+        assertEquals(old[1], fixed[1])
+        assertEquals("Stress", fixed[2].tag)
+        assertFalse(SarahThread.inChat(fixed[2]))
+        assertEquals(Line(t0 + 52 * min, "ben", "", "Photo", listOf(f3)), fixed[3])
+        assertEquals(old[4], fixed[4])
+        // Running it again changes nothing.
+        assertEquals(fixed, SarahThread.retro(fixed, listOf(f1, f2, f3)))
+    }
+
+    @Test fun replyingBringsBackItsPhotos() {
+        val photo = Line(t0, "ben", "what do you think", "Photo", listOf("a.jpg"), "chat")
+        val hers = Line(t0 + min, "sarah", "Looks healthy to me.")
+        val later = Line(t0 + 90 * min, "sarah", "How was dinner?")
+        val all = listOf(photo, hers, later)
+        assertEquals(photo, SarahThread.photosOf(photo, all))
+        assertEquals(photo, SarahThread.photosOf(hers, all))
+        assertNull(SarahThread.photosOf(later, all))
+        assertNull(SarahThread.photosOf(Line(t0 + 2 * min, "ben", "ok"), all))
+    }
 }

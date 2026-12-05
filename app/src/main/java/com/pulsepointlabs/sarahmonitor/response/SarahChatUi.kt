@@ -24,6 +24,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +55,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forum
@@ -98,6 +102,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -132,7 +142,7 @@ private val timeFmt = DateTimeFormatter.ofPattern("h:mm a")
 fun SarahChatButton(labeled: Boolean, height: Dp) {
     val version by SarahMemory.version.collectAsState()
     val seen by SarahThread.lastSeen.collectAsState()
-    val unread = remember(version, seen) { SarahMemory.all().count { it.who == "sarah" && it.t > seen } }
+    val unread = remember(version, seen) { SarahMemory.all().count { it.who == "sarah" && it.t > seen && SarahThread.inChat(it) } }
     val c = ClimaxPink
     Box {
         Row(
@@ -171,7 +181,9 @@ fun SarahChatScreen(onClose: () -> Unit) {
     val hf by MonitorHub.handsFree.status.collectAsState()
     // Seen as soon as it's on screen, and anything new while it stays open.
     LaunchedEffect(version) { SarahThread.markSeen() }
-    val lines = remember(version) { SarahMemory.all() }
+    DisposableEffect(Unit) { onDispose { SarahThread.replyingTo.value = null } }
+    // Her automatic stress check-ins stay out of the chat (she still knows she said them).
+    val lines = remember(version) { SarahMemory.all().filter(SarahThread::inChat) }
     val thinking = busy || hf.message.startsWith("Thinking")
     Box(Modifier.fillMaxSize().background(MonitorColors.background).safeDrawingPadding()) {
         Column(Modifier.fillMaxSize()) {
@@ -248,6 +260,10 @@ private fun ChatThread(lines: List<SarahMemory.Line>, thinking: Boolean, failed:
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var viewing by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
+    val byTime = remember(lines) { lines.associateBy { it.t } }
+    // The message a reply points at, lit up for a moment after tapping the quote.
+    var lit by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(lit) { if (lit != null) { kotlinx.coroutines.delay(1_600L); lit = null } }
     // Newest at the bottom (the list runs bottom-up), and it follows new messages while he's at the bottom.
     val atBottom by remember { derivedStateOf { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset < 400 } }
     LaunchedEffect(rows.size, thinking) {
@@ -284,6 +300,12 @@ private fun ChatThread(lines: List<SarahMemory.Line>, thinking: Boolean, failed:
                     is Row_.Msg -> Bubble(
                         r.line, r.first, r.last, bubbleMax,
                         failed = failed?.takeIf { it.t == r.line.t && r.line.who == "ben" },
+                        quoted = r.line.replyTo?.let(byTime::get),
+                        lit = lit == r.line.t,
+                        onQuote = { q ->
+                            val at = reversed.indexOfFirst { it is Row_.Msg && it.line.t == q.t }
+                            if (at >= 0) scope.launch { state.animateScrollToItem(at + if (thinking) 1 else 0); lit = q.t }
+                        },
                         onPhoto = { idx -> viewing = r.line.photos to idx }
                     )
                 }
@@ -324,57 +346,130 @@ private fun howSaid(l: SarahMemory.Line): String? {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Bubble(l: SarahMemory.Line, first: Boolean, last: Boolean, maxWidth: Dp, failed: SarahThread.Failed?, onPhoto: (Int) -> Unit) {
+private fun Bubble(
+    l: SarahMemory.Line, first: Boolean, last: Boolean, maxWidth: Dp, failed: SarahThread.Failed?,
+    quoted: SarahMemory.Line? = null, lit: Boolean = false, onQuote: (SarahMemory.Line) -> Unit = {}, onPhoto: (Int) -> Unit
+) {
     val mine = l.who == "ben"
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
     var menu by remember { mutableStateOf(false) }
+    fun reply() { SarahThread.replyingTo.value = l }
+    // Swipe a message to the right to reply to it, like the messaging apps.
+    val drag = remember { androidx.compose.animation.core.Animatable(0f) }
+    val trigger = with(density) { 64.dp.toPx() }
     val big = 18.dp; val small = 5.dp
     // Corners pinch together on the side of a run of messages from the same person.
     val shape = if (mine) RoundedCornerShape(big, if (first) big else small, if (last) big else small, big)
     else RoundedCornerShape(if (first) big else small, big, big, if (last) big else small)
-    Column(
-        Modifier.fillMaxWidth().padding(top = if (first) 8.dp else 2.dp),
-        horizontalAlignment = if (mine) Alignment.End else Alignment.Start
-    ) {
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!mine) { if (last) SarahAvatar(30.dp) else Spacer(Modifier.width(30.dp)) }
-            Box {
-                Column(
-                    Modifier.widthIn(max = maxWidth).clip(shape)
-                        // Photos on their own sit without a bubble behind them.
-                        .background(if (l.text.isBlank() && l.photos.isNotEmpty()) Color.Transparent else if (mine) HisBubble else HerBubble)
-                        .combinedClickable(onClick = {}, onLongClick = { menu = true }),
-                ) {
-                    if (l.photos.isNotEmpty()) PhotoGrid(l.photos, maxWidth, onPhoto)
-                    if (l.text.isNotBlank()) Text(
-                        l.text, color = if (mine) MonitorColors.background else MonitorColors.text, fontSize = 16.sp, lineHeight = 22.sp,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-                    )
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MonitorColors.panel) {
-                    if (l.text.isNotBlank()) DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; clipboard.setText(AnnotatedString(l.text)) })
-                    if (!mine) DropdownMenuItem(text = { Text("Read it aloud") }, onClick = { menu = false; scope.launch { MonitorHub.audio.say(l.text, urgent = true) } })
-                    if (l.photos.isNotEmpty()) DropdownMenuItem(text = { Text("View photos") }, onClick = { menu = false; onPhoto(0) })
+    val glow by androidx.compose.animation.core.animateFloatAsState(if (lit) 1f else 0f, tween(300), label = "lit")
+    Box(Modifier.fillMaxWidth().background(ClimaxPink.copy(alpha = 0.16f * glow))) {
+        // The reply arrow that shows up under a swipe.
+        if (drag.value > 4f) Icon(
+            Icons.AutoMirrored.Filled.Reply, contentDescription = null, tint = ClimaxPink.copy(alpha = (drag.value / trigger).coerceIn(0f, 1f)),
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp).size(24.dp)
+        )
+        Column(
+            Modifier.fillMaxWidth().padding(top = if (first) 8.dp else 2.dp)
+                .graphicsLayer { translationX = drag.value }
+                .pointerInput(l.t) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = { scope.launch { if (drag.value >= trigger) reply(); drag.animateTo(0f) } },
+                        onDragCancel = { scope.launch { drag.animateTo(0f) } }
+                    ) { change, dx ->
+                        change.consume()
+                        scope.launch { drag.snapTo((drag.value + dx * 0.6f).coerceIn(0f, trigger * 1.3f)) }
+                    }
+                },
+            horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+        ) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!mine) { if (last) SarahAvatar(30.dp) else Spacer(Modifier.width(30.dp)) }
+                Box {
+                    Column(
+                        Modifier.widthIn(max = maxWidth).clip(shape)
+                            // Photos on their own sit without a bubble behind them.
+                            .background(if (l.text.isBlank() && l.photos.isNotEmpty() && quoted == null) Color.Transparent else if (mine) HisBubble else HerBubble)
+                            .combinedClickable(onClick = {}, onLongClick = { menu = true }),
+                    ) {
+                        quoted?.let { q -> Quote(q, onDark = !mine, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp).clickable { onQuote(q) }) }
+                        if (l.photos.isNotEmpty()) PhotoGrid(l.photos, maxWidth, onPhoto)
+                        if (l.text.isNotBlank()) Text(
+                            l.text, color = if (mine) MonitorColors.background else MonitorColors.text, fontSize = 16.sp, lineHeight = 22.sp,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                        )
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MonitorColors.panel) {
+                        DropdownMenuItem(text = { Text("Reply") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null, tint = ClimaxPink) }, onClick = { menu = false; reply() })
+                        if (l.text.isNotBlank()) DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; clipboard.setText(AnnotatedString(l.text)) })
+                        if (!mine) DropdownMenuItem(text = { Text("Read it aloud") }, onClick = { menu = false; scope.launch { MonitorHub.audio.say(l.text, urgent = true) } })
+                        if (l.photos.isNotEmpty()) DropdownMenuItem(text = { Text("View photos") }, onClick = { menu = false; onPhoto(0) })
+                    }
                 }
             }
+            if (last || failed != null) {
+                val how = if (mine) howSaid(l) else null
+                Text(
+                    listOfNotNull(Instant.ofEpochMilli(l.t).atZone(ZoneId.systemDefault()).format(timeFmt), how).joinToString(" · "),
+                    color = MonitorColors.dim, fontSize = 13.sp, maxLines = 1,
+                    modifier = Modifier.padding(top = 3.dp, start = if (mine) 0.dp else 40.dp, end = 4.dp)
+                )
+            }
+            if (failed != null) Row(
+                Modifier.padding(top = 4.dp).clip(RoundedCornerShape(10.dp)).clickable { scope.launch { SarahThread.retry(context) } }
+                    .background(MonitorColors.alarm.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("She didn't answer (${failed.why}). ", color = MonitorColors.alarm, fontSize = 13.sp)
+                Text("Retry", color = MonitorColors.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
         }
-        if (last || failed != null) {
-            val how = if (mine) howSaid(l) else null
+    }
+}
+
+/**
+ * The earlier message a reply points at: who said it and the start of it (or a little photo), with a pink bar down
+ * the side. Inside a bubble ([onDark] for hers, his pink otherwise) and above the message box while he writes.
+ */
+@Composable
+private fun Quote(q: SarahMemory.Line, onDark: Boolean, modifier: Modifier = Modifier) {
+    val ink = if (onDark) MonitorColors.text else MonitorColors.background
+    Row(
+        modifier.clip(RoundedCornerShape(10.dp)).background(if (onDark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.13f))
+            .height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.width(4.dp).fillMaxHeight().background(if (onDark) ClimaxPink else MonitorColors.background.copy(alpha = 0.55f)))
+        Column(Modifier.weight(1f, fill = false).padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Text(if (q.who == "sarah") "Sarah" else "You", color = if (onDark) ClimaxPink else ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             Text(
-                listOfNotNull(Instant.ofEpochMilli(l.t).atZone(ZoneId.systemDefault()).format(timeFmt), how).joinToString(" · "),
-                color = MonitorColors.dim, fontSize = 13.sp, maxLines = 1,
-                modifier = Modifier.padding(top = 3.dp, start = if (mine) 0.dp else 40.dp, end = 4.dp)
+                q.text.ifBlank { if (q.photos.size == 1) "Photo" else "${q.photos.size} photos" },
+                color = ink.copy(alpha = 0.8f), fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
         }
-        if (failed != null) Row(
-            Modifier.padding(top = 4.dp).clip(RoundedCornerShape(10.dp)).clickable { scope.launch { SarahThread.retry(context) } }
-                .background(MonitorColors.alarm.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("She didn't answer (${failed.why}). ", color = MonitorColors.alarm, fontSize = 13.sp)
-            Text("Retry", color = MonitorColors.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        q.photos.firstOrNull()?.let { n ->
+            val img = rememberPhoto(n, 160)
+            Box(Modifier.padding(end = 6.dp).size(40.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.25f))) {
+                img?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+            }
+        }
+    }
+}
+
+/** Above the message box while he's replying to an earlier message: what it is, and ✕ to drop the reply. */
+@Composable
+private fun ReplyBar(q: SarahMemory.Line) {
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, tint = ClimaxPink, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Replying to " + if (q.who == "sarah") "Sarah" else "yourself", color = MonitorColors.label, fontSize = 13.sp, maxLines = 1)
+            Quote(q, onDark = true, modifier = Modifier.padding(top = 3.dp).fillMaxWidth())
+        }
+        Box(Modifier.size(44.dp).clip(CircleShape).clickable { SarahThread.replyingTo.value = null }, contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Close, contentDescription = "Don't reply to it", tint = MonitorColors.label, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -594,54 +689,56 @@ fun PhotoTray(draft: PhotoDraft, onAddMore: (() -> Unit)?) {
 }
 
 /**
- * Where he writes: ＋ for camera or gallery, the message box, then the mic (to dictate) or Send once there's
- * something to send. Used by the chat and by the quick photo window.
+ * Where he writes: ＋ for camera or gallery, the message box, then the mic (to talk instead of type) or Send once
+ * there's something to send. While he talks, his words appear in the box as he says them and get their punctuation
+ * at each pause ([LiveDictation]). Used by the chat and by the quick photo window.
  */
 @Composable
 fun ChatComposer(draft: PhotoDraft = remember { PhotoDraft() }, placeholder: String = "Message Sarah", background: Color = MonitorColors.background, onSent: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
+    var field by remember { mutableStateOf(TextFieldValue("")) }
     var note by remember { mutableStateOf<String?>(null) }
     var plus by remember { mutableStateOf(false) }
-    var dictating by remember { mutableStateOf(false) }
-    val recognizer = remember { com.pulsepointlabs.sarahmonitor.session.VoiceNoteRecognizer(context) }
+    val voice = remember { com.pulsepointlabs.sarahmonitor.session.LiveDictation(context, scope) }
+    val talking = voice.listening || voice.finishing
     val (openCamera, openGallery) = rememberPhotoPickers(draft) { note = it }
+    val replying by SarahThread.replyingTo.collectAsState()
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    // Picking a message to reply to puts him straight in the box, keyboard up.
+    LaunchedEffect(replying) { if (replying != null && !talking) runCatching { focus.requestFocus() } }
     LaunchedEffect(note) { if (note != null) { kotlinx.coroutines.delay(4_000L); note = null } }
-    fun stopDictating() {
-        if (!dictating) return
-        recognizer.stop(); dictating = false
-        MonitorHub.audio.listenCue(false)
-        MonitorHub.handsFree.pause(false, MonitorHub.session.value != null)
-    }
-    DisposableEffect(Unit) { onDispose { stopDictating() } }
-    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!it) note = "Microphone permission needed to dictate" }
+    LaunchedEffect(voice.problem) { voice.problem?.let { note = it } }
+    DisposableEffect(Unit) { onDispose { voice.release() } }
+    /** Puts the finished words in the box with the cursor at the end, ready to fix a word or keep typing. */
+    fun took(t: String) { field = TextFieldValue(t, TextRange(t.length)) }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!it) note = "Microphone permission needed to talk to type" }
     fun dictate() {
-        if (dictating) { stopDictating(); return }
+        if (voice.finishing) return
+        if (voice.listening) { scope.launch { voice.stop()?.let(::took) }; return }
         if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             micPermission.launch(android.Manifest.permission.RECORD_AUDIO); return
         }
-        // The mic serves one listener at a time: hands-free steps aside while he dictates.
-        MonitorHub.handsFree.pause(true, MonitorHub.session.value != null)
-        MonitorHub.audio.hush()
-        dictating = true
-        MonitorHub.audio.listenCue(true)
-        recognizer.start(
-            text, onText = { text = it }, onStatus = {}, onError = { note = it; dictating = false; MonitorHub.handsFree.pause(false, MonitorHub.session.value != null) },
-            onFinished = { if (dictating) { dictating = false; MonitorHub.audio.listenCue(false); MonitorHub.handsFree.pause(false, MonitorHub.session.value != null) } }
-        )
+        voice.start(field.text) { took(it) }
     }
-    val canSend = text.isNotBlank() || draft.files.isNotEmpty()
+    val canSend = field.text.isNotBlank() || draft.files.isNotEmpty() || (talking && voice.text.isNotBlank())
     fun send() {
         if (!canSend) return
-        stopDictating()
-        val said = text; val photos = draft.files.toList(); val kind = draft.kind
-        text = ""; draft.files.clear(); draft.kind = SarahPhotos.Kind.General
+        val photos = draft.files.toList(); val kind = draft.kind
+        val replyTo = replying?.t
+        draft.files.clear(); draft.kind = SarahPhotos.Kind.General
+        SarahThread.replyingTo.value = null
         onSent()
-        scope.launch { SarahThread.send(context, said, photos, kind) }
+        scope.launch {
+            // Still talking: the last words and punctuation go with it.
+            val said = if (talking) voice.stop() ?: voice.text else field.text
+            field = TextFieldValue("")
+            SarahThread.send(context, said, photos, kind, replyTo)
+        }
     }
     Column(Modifier.fillMaxWidth().background(background)) {
         note?.let { Text(it, color = MonitorColors.warn, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) }
+        replying?.let { ReplyBar(it) }
         PhotoTray(draft, onAddMore = { plus = true })
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box {
@@ -653,18 +750,68 @@ fun ChatComposer(draft: PhotoDraft = remember { PhotoDraft() }, placeholder: Str
             }
             Box(
                 Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(23.dp)).background(MonitorColors.panel)
-                    .border(1.dp, if (dictating) ClimaxPink else MonitorColors.panelBorder, RoundedCornerShape(23.dp))
+                    .border(if (talking) 2.dp else 1.dp, if (talking) ClimaxPink else MonitorColors.panelBorder, RoundedCornerShape(23.dp))
                     .padding(horizontal = 16.dp, vertical = 11.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                if (text.isEmpty()) Text(if (dictating) "Listening…" else placeholder, color = MonitorColors.dim, fontSize = 16.sp)
-                BasicTextField(
-                    text, { text = it }, Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
-                    textStyle = TextStyle(color = MonitorColors.text, fontSize = 16.sp, lineHeight = 22.sp), cursorBrush = SolidColor(ClimaxPink), maxLines = 6
+                if (talking) LiveWords(voice)
+                else {
+                    if (field.text.isEmpty()) Text(placeholder, color = MonitorColors.dim, fontSize = 16.sp)
+                    BasicTextField(
+                        field, { field = it }, Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = placeholder },
+                        textStyle = TextStyle(color = MonitorColors.text, fontSize = 16.sp, lineHeight = 22.sp), cursorBrush = SolidColor(ClimaxPink), maxLines = 8
+                    )
+                }
+            }
+            if (talking) RoundIcon(Icons.Default.Stop, "Stop talking", MonitorColors.alarm, filled = true, onClick = ::dictate)
+            if (canSend) RoundIcon(Icons.AutoMirrored.Filled.Send, "Send", ClimaxPink, filled = true, onClick = ::send)
+            else if (!talking) RoundIcon(Icons.Default.Mic, "Talk to type", ClimaxPink, filled = false, onClick = ::dictate)
+        }
+    }
+}
+
+/**
+ * His words while he talks: they scroll up as they come so the newest are always in view. The part that already has
+ * its punctuation is bright; the words still arriving are a little dimmer. Underneath, a live mic level and which
+ * mic is listening.
+ */
+@Composable
+private fun LiveWords(voice: com.pulsepointlabs.sarahmonitor.session.LiveDictation) {
+    val scroll = androidx.compose.foundation.rememberScrollState()
+    val text = voice.text
+    LaunchedEffect(text, scroll.maxValue) { scroll.animateScrollTo(scroll.maxValue) }
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(scroll)) {
+            if (text.isBlank()) Text("Listening… start talking", color = MonitorColors.dim, fontSize = 16.sp)
+            else {
+                val cut = voice.settled.coerceIn(0, text.length)
+                Text(
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = MonitorColors.text)) { append(text.take(cut)) }
+                        withStyle(SpanStyle(color = MonitorColors.text.copy(alpha = 0.62f))) { append(text.drop(cut)) }
+                    },
+                    fontSize = 16.sp, lineHeight = 22.sp
                 )
             }
-            if (canSend && !dictating) RoundIcon(Icons.AutoMirrored.Filled.Send, "Send", ClimaxPink, filled = true, onClick = ::send)
-            else RoundIcon(if (dictating) Icons.Default.Stop else Icons.Default.Mic, if (dictating) "Stop dictating" else "Dictate", if (dictating) MonitorColors.alarm else ClimaxPink, filled = dictating, onClick = ::dictate)
+        }
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MicLevel(if (voice.listening) voice.level else 0f)
+            Text(
+                if (voice.finishing) voice.status.ifBlank { "Finishing…" } else listOf("Listening", voice.mic).filter { it.isNotBlank() }.joinToString(" · "),
+                color = ClimaxPink, fontSize = 13.sp, maxLines = 1
+            )
+        }
+    }
+}
+
+/** Five little bars that rise with his voice. */
+@Composable
+private fun MicLevel(level: Float) {
+    val shown by androidx.compose.animation.core.animateFloatAsState(level, androidx.compose.animation.core.tween(90), label = "mic")
+    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        listOf(0.5f, 0.8f, 1f, 0.8f, 0.5f).forEachIndexed { i, w ->
+            val h = (4f + 12f * (shown * w * (if (i % 2 == 0) 1f else 1.15f)).coerceIn(0f, 1f))
+            Box(Modifier.size(width = 3.dp, height = h.dp).clip(RoundedCornerShape(2.dp)).background(ClimaxPink))
         }
     }
 }
@@ -686,7 +833,7 @@ fun MiniThread(sinceT: Long, modifier: Modifier = Modifier) {
     val version by SarahMemory.version.collectAsState()
     val busy by SarahThread.busy.collectAsState()
     val failed by SarahThread.failed.collectAsState()
-    val lines = remember(version) { SarahMemory.all().filter { it.t >= sinceT } }
+    val lines = remember(version) { SarahMemory.all().filter { it.t >= sinceT && SarahThread.inChat(it) } }
     val rows = remember(lines) { rows(lines).filterIsInstance<Row_.Msg>() }
     val state = rememberLazyListState()
     var viewing by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
@@ -698,7 +845,7 @@ fun MiniThread(sinceT: Long, modifier: Modifier = Modifier) {
             val r = rows.asReversed()
             items(r.size, key = { r[it].key }) { i ->
                 val m = r[i]
-                Bubble(m.line, m.first, m.last, (w * 0.82f), failed?.takeIf { it.t == m.line.t && m.line.who == "ben" }) { idx -> viewing = m.line.photos to idx }
+                Bubble(m.line, m.first, m.last, (w * 0.82f), failed?.takeIf { it.t == m.line.t && m.line.who == "ben" }, quoted = m.line.replyTo?.let { r -> lines.lastOrNull { it.t == r } }) { idx -> viewing = m.line.photos to idx }
             }
         }
     }
