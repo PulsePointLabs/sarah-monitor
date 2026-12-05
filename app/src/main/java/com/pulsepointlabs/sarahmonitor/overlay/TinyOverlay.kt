@@ -14,6 +14,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -68,14 +69,18 @@ object TinyOverlaySize {
 }
 
 /**
- * A minimized overlay: its name and current value on one line, in a pill. The pill measures itself (it can be wider
- * than its window for a moment) and reports the width so the window fits it. Tap to bring the card back.
+ * A minimized overlay as a pill, tight to what it says: the name, the number in its live color with its rise/fall
+ * arrows right beside it, what the number is (bpm, RMSSD ms, 0–100), a second reading where one belongs (SDNN beside
+ * RMSSD), and on the right the reading in a word ("Calm", "Elevated", "Normal"). The whole pill is tinted with the
+ * reading's color, so a glance at the corner says how things are. The pill measures itself (it can be wider than its
+ * window for a moment) and reports the width so the window fits it. Tap to bring the card back.
  */
 @Composable
 fun MiniOverlay(kind: OverlayKind, modifier: Modifier = Modifier, onWidth: (Int) -> Unit) {
     val strip = strip(kind)
     val alpha = LocalPanelAlpha.current
-    val color = strip?.color ?: MonitorColors.text
+    val color = strip?.let { s -> if (s.fallingIsStrain) trendColor(-(s.trendStrength ?: 0.0)) else s.color } ?: MonitorColors.text
+    val tint by androidx.compose.animation.animateColorAsState(color, androidx.compose.animation.core.tween(800), label = "pill")
     val shape = RoundedCornerShape(20.dp)
     Box(modifier) {
         Row(
@@ -84,18 +89,54 @@ fun MiniOverlay(kind: OverlayKind, modifier: Modifier = Modifier, onWidth: (Int)
                 .fillMaxHeight()
                 .onSizeChanged { onWidth(it.width) }
                 .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), shape)
-                .border(1.dp, color.copy(alpha = 0.6f * alpha), shape)
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .background(tint.copy(alpha = 0.24f * alpha), shape)
+                .border(1.dp, tint.copy(alpha = 0.75f * alpha), shape)
+                .padding(start = 12.dp, end = if (strip?.miniWord != null) 5.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(strip?.label ?: kind.label, color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            Text(strip?.label ?: kind.label, color = MonitorColors.text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             if (strip != null) {
-                Text(strip.value, color = color, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
-                    textAlign = TextAlign.End, modifier = Modifier.widthIn(min = (strip.maxChars * 10).dp))
-                if (strip.unit.isNotBlank()) Text(strip.unit, color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                Spacer(Modifier.width(7.dp))
+                Text(strip.value, color = tint, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                // The arrows' slot is always there for a reading that has them, so the pill doesn't jump.
+                if (strip.trendStrength != null) TrendArrows(strip.trendStrength, Modifier.padding(start = 2.dp).size(9.dp, 18.dp), invert = strip.fallingIsStrain)
+                if (strip.unit.isNotBlank()) Text(" " + strip.unit, color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                strip.second?.let { e ->
+                    Text("  ·  ", color = MonitorColors.dim, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                    Text(e.value, color = e.color ?: MonitorColors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    Text(" " + e.label, color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                }
+                strip.miniWord?.let { (word, c) ->
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        word, color = c, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+                        modifier = Modifier.background(c.copy(alpha = 0.2f * alpha), RoundedCornerShape(14.dp))
+                            .border(1.dp, c.copy(alpha = 0.5f * alpha), RoundedCornerShape(14.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
             }
         }
+    }
+}
+
+/** The reading in a word, for the right end of a minimized pill, on the same bands as its color. Pure; unit-tested. */
+object MiniWords {
+    fun heartRate(bpm: Int?): String? = when {
+        bpm == null -> null
+        bpm < 55 -> "Slow"
+        bpm < 100 -> "Normal"
+        bpm < 120 -> "Up"
+        bpm < 140 -> "High"
+        else -> "Very high"
+    }
+
+    /** RMSSD in ms: low HRV is the strained end. */
+    fun rmssd(ms: Double?): String? = when {
+        ms == null -> null
+        ms < 15 -> "Very low"
+        ms < 25 -> "Low"
+        ms < 40 -> "Fair"
+        else -> "Good"
     }
 }
 
@@ -108,8 +149,15 @@ private fun List<Pair<String, String>>.plain() = map { Extra(it.first, it.second
 private data class Strip(
     val label: String, val unit: String, val value: String, val maxChars: Int, val color: Color,
     val trend: List<Double>, val trendStrength: Double?, val band: ((Double) -> Color)?,
-    val extras: List<Extra>, val status: String? = null
-)
+    val extras: List<Extra>, val status: String? = null,
+    /** Minimized pill only: a second reading beside the number, and the reading in a word with its color. */
+    val second: Extra? = null, val word: Pair<String, Color>? = null,
+    /** Pill only: falling is the strained way (HRV), so the tint and arrows warm as it drops. */
+    val fallingIsStrain: Boolean = false
+) {
+    /** The word at the right end of the pill: the reading's word, else its status ("4 min ago"). */
+    val miniWord: Pair<String, Color>? get() = word ?: status?.let { it to color }
+}
 
 /**
  * An overlay as a vital-signs strip: the label, one big number in its live color, the rise/fall arrows, small extra
@@ -234,18 +282,23 @@ private fun strip(kind: OverlayKind): Strip? {
         OverlayKind.HeartRate -> {
             val heart by MonitorHub.heart.collectAsState()
             val fresh = heart.updatedAtMs?.let { System.currentTimeMillis() - it < 5_000L } == true
+            val bpm = heart.heartRate.takeIf { fresh }
             Strip(
-                "HR", "bpm", if (fresh) heart.heartRate?.toString() ?: "--" else "--", 3, trendColor(recent.trend(Metric.Hr)),
+                "HR", "bpm", bpm?.toString() ?: "--", 3, trendColor(recent.trend(Metric.Hr)),
                 recent.values(Metric.Hr), recent.trend(Metric.Hr), metricBand(Metric.Hr),
-                listOf("RMSSD" to fmt(heart.rmssdMs), "load" to (heart.load.score?.toString() ?: "--"), "avg" to fmt(heart.averageHr)).plain()
+                listOf("RMSSD" to fmt(heart.rmssdMs), "load" to (heart.load.score?.toString() ?: "--"), "avg" to fmt(heart.averageHr)).plain(),
+                word = bpm?.let { b -> MiniWords.heartRate(b)!! to (com.pulsepointlabs.sarahmonitor.ui.hrBandColor(b.toDouble()) ?: MonitorColors.good) }
             )
         }
         OverlayKind.Hrv -> {
             val heart by MonitorHub.heart.collectAsState()
             Strip(
-                "HRV", "RMSSD", fmt(heart.rmssdMs), 3, trendColor(recent.trend(Metric.Rmssd)),
+                "HRV", "RMSSD ms", fmt(heart.rmssdMs), 3, trendColor(recent.trend(Metric.Rmssd)),
                 recent.values(Metric.Rmssd), recent.trend(Metric.Rmssd), metricBand(Metric.Rmssd),
-                listOf("SDNN" to fmt(heart.sdnnMs), "pNN50" to fmt(heart.pnn50Percent)).plain()
+                listOf("SDNN" to fmt(heart.sdnnMs), "pNN50" to fmt(heart.pnn50Percent)).plain(),
+                second = Extra("SDNN", fmt(heart.sdnnMs), heart.sdnnMs?.let { metricBand(Metric.Sdnn)(it) }),
+                word = heart.rmssdMs?.let { r -> MiniWords.rmssd(r)!! to metricBand(Metric.Rmssd)(r) },
+                fallingIsStrain = true
             )
         }
         OverlayKind.Load -> {
@@ -254,7 +307,8 @@ private fun strip(kind: OverlayKind): Strip? {
             Strip(
                 "Load", "0–100", l.score?.toString() ?: "--", 3, loadColor(l.score),
                 recent.values(Metric.Load), recent.trend(Metric.Load), metricBand(Metric.Load),
-                listOf("HR" to (l.hrLoadPercent?.let { "$it%" } ?: "--"), "HRV" to (l.hrvSuppressionPercent?.let { "$it%" } ?: "--")).plain()
+                listOf("HR" to (l.hrLoadPercent?.let { "$it%" } ?: "--"), "HRV" to (l.hrvSuppressionPercent?.let { "$it%" } ?: "--")).plain(),
+                word = l.score?.let { com.pulsepointlabs.sarahmonitor.ui.loadLabel(it) to loadColor(it) }
             )
         }
         OverlayKind.Stress -> {
@@ -264,7 +318,8 @@ private fun strip(kind: OverlayKind): Strip? {
                 recent.values(Metric.Stress), recent.trend(Metric.Stress), metricBand(Metric.Stress),
                 // Fixed slots (HRV, heart, breathing): a missing reading shows "--" instead of reshuffling the strip.
                 com.pulsepointlabs.sarahmonitor.core.StressComponent.slots(st.components, com.pulsepointlabs.sarahmonitor.ui.tensionInUse()).take(3)
-                    .map { Extra(short(it.label), it.score?.toString() ?: "--", it.score?.let(::pct)) }
+                    .map { Extra(short(it.label), it.score?.toString() ?: "--", it.score?.let(::pct)) },
+                word = st.score?.let { s -> (st.level ?: com.pulsepointlabs.sarahmonitor.core.StressEstimator.level(s)).label to pct(s) }
             )
         }
         OverlayKind.Pelvic -> {
@@ -362,7 +417,8 @@ private fun strip(kind: OverlayKind): Strip? {
             val heart by MonitorHub.heart.collectAsState()
             Strip(
                 "ECG", "bpm", heart.heartRate?.toString() ?: "--", 3, trendColor(recent.trend(Metric.Hr)),
-                recent.values(Metric.Hr), recent.trend(Metric.Hr), metricBand(Metric.Hr), emptyList()
+                recent.values(Metric.Hr), recent.trend(Metric.Hr), metricBand(Metric.Hr), emptyList(),
+                word = heart.heartRate?.let { b -> MiniWords.heartRate(b)!! to (com.pulsepointlabs.sarahmonitor.ui.hrBandColor(b.toDouble()) ?: MonitorColors.good) }
             )
         }
         OverlayKind.MarkEvent -> null

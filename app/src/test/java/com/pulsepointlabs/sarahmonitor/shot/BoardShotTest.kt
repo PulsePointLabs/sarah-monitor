@@ -149,6 +149,25 @@ class BoardShotTest {
         grid("overlay-small-200x130", 411, 480, 200, 130)
         grid("overlay-cards-phone", 411, 900, 260, 180)
         grid("overlay-cards-dex", 1360, 700, 320, 220)
+        minimized("overlay-minimized")
+        // A tenser moment: HRV down, load and stress up.
+        val fresh = System.currentTimeMillis() + 600_000L
+        flow<HeartSnapshot>("_heart").value = flow<HeartSnapshot>("_heart").value.copy(heartRate = 131, rmssdMs = 18.4, sdnnMs = 27.0,
+            load = PhysiologicalStressReading(score = 68), updatedAtMs = fresh)
+        flow<StressReading>("_stress").value = flow<StressReading>("_stress").value.copy(score = 81, level = null)
+        minimized("overlay-minimized-tense")
+    }
+
+    /** Minimized pills, one per overlay, the way they sit in a corner. */
+    private fun minimized(name: String) {
+        val kinds = com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.entries.filter { it.card != null }
+        shot(name, 411, 30 + kinds.size * 46) {
+            androidx.compose.runtime.CompositionLocalProvider(com.pulsepointlabs.sarahmonitor.ui.LocalOverlayMode provides true) {
+                androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                    kinds.forEach { k -> com.pulsepointlabs.sarahmonitor.overlay.MiniOverlay(k, Modifier.size(395.dp, 40.dp)) {} }
+                }
+            }
+        }
     }
     /** Howl connected and playing: the full controls and the response board with its card. */
     private fun howl() {

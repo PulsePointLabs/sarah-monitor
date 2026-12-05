@@ -365,9 +365,10 @@ fun BigReading(
  * rise or fall, colored on the same blue→red spectrum. Always occupies its slot, so nothing shifts.
  */
 @Composable
-fun TrendArrows(strength: Double, modifier: Modifier) {
+fun TrendArrows(strength: Double, modifier: Modifier, invert: Boolean = false) {
     val s by androidx.compose.animation.core.animateFloatAsState(strength.toFloat().coerceIn(-1f, 1f), androidx.compose.animation.core.tween(600), label = "trend")
-    val color = trendColor(s.toDouble())
+    // [invert]: for a reading where falling is the strained way (HRV), falling arrows warm and rising ones cool.
+    val color = trendColor(if (invert) -s.toDouble() else s.toDouble())
     androidx.compose.foundation.Canvas(modifier) {
         val mag = kotlin.math.abs(s)
         val up = s > 0
