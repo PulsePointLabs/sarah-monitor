@@ -335,7 +335,9 @@ data class SessionDetails(
     val post: Map<String, String> = emptyMap(),
     val video: VideoLink? = null,
     /** What he picked at setup (0.40+); empty on older sessions (see [Activity.of]). */
-    val activities: List<Activity> = emptyList()
+    val activities: List<Activity> = emptyList(),
+    /** What the mic heard of his body (0.45.0): a 10 s timeline of breathing and every moan, as JSON. */
+    val sounds: String? = null
 ) {
     val empty: Boolean get() = pre.isEmpty() && gear.isEmpty() && post.isEmpty() && video == null && activities.isEmpty()
 
@@ -344,6 +346,7 @@ data class SessionDetails(
         .put("gear", JSONArray().apply { gear.forEach { put(JSONObject().put("id", it.id).put("type", it.type.name).put("values", JSONObject(it.values))) } })
         .put("post", JSONObject(post))
         .apply { if (activities.isNotEmpty()) put("activities", JSONArray(activities.map { it.name })) }
+        .apply { sounds?.let { runCatching { put("sounds", JSONObject(it)) } } }
         .apply {
             video?.let { v ->
                 put("video", JSONObject().put("source", v.source).put("started_at_ms", v.startedAtMs).put("stopped_at_ms", v.stoppedAtMs ?: JSONObject.NULL)
@@ -392,7 +395,7 @@ data class SessionDetails(
             // Old wrap-ups said "Edged only": the same outcome, in his words now.
             val post = (o.optJSONObject("post")?.toStringMap() ?: emptyMap()).mapValues { (k, v) -> if (k == "outcome" && v == "Edged only") NEAR_ONLY else v }
             val activities = o.optJSONArray("activities")?.let { a -> (0 until a.length()).mapNotNull { Activity.of(a.optString(it)) } } ?: emptyList()
-            return SessionDetails(o.optJSONObject("pre")?.toStringMap() ?: emptyMap(), gear, post, video, activities)
+            return SessionDetails(o.optJSONObject("pre")?.toStringMap() ?: emptyMap(), gear, post, video, activities, o.optJSONObject("sounds")?.toString())
         }
     }
 }

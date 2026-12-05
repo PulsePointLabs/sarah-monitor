@@ -20,6 +20,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -255,6 +256,11 @@ fun HandsFreeSection() {
         val sayBack by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.sayBack.collectAsState()
         val hfStatus by com.pulsepointlabs.sarahmonitor.core.MonitorHub.handsFree.status.collectAsState()
         SettingRow("Listen for \"Sarah\"", "Say \"Sarah, …\" while recording. The phone listens for her name; only what follows is sent") { SettingSwitch(hf) { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setEnabled(it) } }
+        val always by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.alwaysListen.collectAsState()
+        SettingRow(
+            "Always listening (no \"Sarah\" needed)",
+            "While recording, she takes what you say as a note. The phone decides first: only real words at close-mic level reach her, never moans, breathing or the TV"
+        ) { SettingSwitch(always) { on -> com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setAlwaysListen(on); if (on) com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setEnabled(true) } }
         if (hf) {
             val talk by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.talk.collectAsState()
             SettingRow("Sarah talks with you", if (talk) "She answers in her own words and remembers what you tell her" else "Plain confirmations only") { SettingSwitch(talk) { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setTalk(it) } }
@@ -269,6 +275,51 @@ fun HandsFreeSection() {
     }
 }
 
+
+/**
+ * Which mic everything listens through (0.45.0): hands-free Sarah, dictation and the body-sound tracker all use it.
+ * Shows what's plugged in and, while she's listening, what the mic hears of him.
+ */
+@Composable
+fun MicSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) { com.pulsepointlabs.sarahmonitor.session.MicRoute.load(context) }
+    val choice by com.pulsepointlabs.sarahmonitor.session.MicRoute.choice.collectAsState()
+    val sounds by com.pulsepointlabs.sarahmonitor.session.BodySounds.state.collectAsState()
+    // Re-reads what's plugged in every couple of seconds (a mic plugged in while this page is open shows up).
+    var tick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(2_000L); tick++ } }
+    val using = remember(choice, tick) { com.pulsepointlabs.sarahmonitor.session.MicRoute.describe(context) }
+    SettingsSection("Microphone", MonitorColors.pelvic, icon = androidx.compose.material.icons.Icons.Default.Mic) {
+        SettingGroup {
+            Text("One mic for everything: Sarah's listening, dictation, and her ear for your breathing and moans. Plug in a lav and Automatic uses it.", color = MonitorColors.label, fontSize = 13.sp)
+            ChoiceRow {
+                com.pulsepointlabs.sarahmonitor.session.MicRoute.Choice.entries.forEach { c ->
+                    ChoiceChip(c.label, c == choice) {
+                        com.pulsepointlabs.sarahmonitor.session.MicRoute.setChoice(context, c)
+                        com.pulsepointlabs.sarahmonitor.core.MonitorHub.handsFree.restart()
+                    }
+                }
+            }
+            Text(choice.detail, color = MonitorColors.label, fontSize = 13.sp)
+            Text(using, color = MonitorColors.text, fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+        }
+        SettingGroup {
+            Text("What the mic hears of you", color = MonitorColors.text, fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            if (!sounds.active) Text("Starts when Sarah is listening during a recording.", color = MonitorColors.label, fontSize = 13.sp)
+            else {
+                val breath = sounds.breathsPerMin?.let { "%.0f/min".format(it) } ?: "--"
+                Text("Breathing $breath · loudness ${sounds.breathLevel ?: "--"} of 100", color = MonitorColors.text, fontSize = 14.sp)
+                Text("Moans: ${sounds.moansLastMin} in the last minute · ${sounds.moansSession} this session" + if (sounds.vocalNow) " · now" else "", color = MonitorColors.text, fontSize = 14.sp)
+                Text(
+                    if (sounds.external) "From ${sounds.source}: this is the breathing rate used everywhere while it's plugged in."
+                    else "From the phone mic: shown here only (the H10's breathing estimate stays in charge).",
+                    color = MonitorColors.label, fontSize = 13.sp
+                )
+            }
+        }
+    }
+}
 
 /** All API keys in one place, at the bottom of Settings, with what each one powers. */
 @Composable

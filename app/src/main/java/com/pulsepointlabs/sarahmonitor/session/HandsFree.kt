@@ -27,6 +27,11 @@ object HandsFreeSettings {
     val talk = MutableStateFlow(true)
     /** Show the pop-up after each logged event (what was filed and her reply). Everything is stored either way. */
     val popups = MutableStateFlow(true)
+    /**
+     * Always listening (0.45.0): during a recording she takes what he says as a note without "Sarah". The phone decides
+     * first (real words, close-mic loudness, she isn't talking); moans, breathing and room sound never reach her.
+     */
+    val alwaysListen = MutableStateFlow(false)
 
     @Synchronized
     fun load(c: Context) {
@@ -38,7 +43,9 @@ object HandsFreeSettings {
         headsetMic.value = p.getBoolean("headset_mic", false)
         talk.value = p.getBoolean("talk", true)
         popups.value = p.getBoolean("popups", true)
+        alwaysListen.value = p.getBoolean("always", false)
     }
+    fun setAlwaysListen(v: Boolean) { alwaysListen.value = v; prefs?.edit()?.putBoolean("always", v)?.apply() }
     fun setPopups(v: Boolean) { popups.value = v; prefs?.edit()?.putBoolean("popups", v)?.apply() }
     fun setTalk(v: Boolean) { talk.value = v; prefs?.edit()?.putBoolean("talk", v)?.apply() }
     fun setEnabled(v: Boolean) { enabled.value = v; prefs?.edit()?.putBoolean("enabled", v)?.apply() }
@@ -392,7 +399,7 @@ class HandsFree(
     private var holdWatchdog: Job? = null
     private val ears = LocalEars(
         context, scope,
-        onPhrase = { pcm, at, offline -> phrase(pcm, at, offline) },
+        onPhrase = { pcm, at, offline, ambient -> phrase(pcm, at, offline, ambient) },
         onWake = {
             // One clear signal the moment she hears her name: she goes quiet, music/video pauses, listening tone.
             hush()
@@ -405,15 +412,23 @@ class HandsFree(
         onNothing = {
             cue(false)
             letGo()
-            _status.value = _status.value.copy(message = "Listening for \"Sarah…\"")
+            _status.value = _status.value.copy(message = idleMessage())
         },
         onProblem = { msg ->
             _status.value = _status.value.copy(listening = false, message = "Reconnecting… ($msg)")
             restart?.cancel()
             restart = scope.launch { delay(3_000L); sync(wanted) }
         },
-        nameOnlyAllowed = { !handling && runCatching { !com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.speaking.value }.getOrDefault(true) }
+        nameOnlyAllowed = { !handling && runCatching { !com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.speaking.value }.getOrDefault(true) },
+        ambient = { HandsFreeSettings.alwaysListen.value }
     )
+
+    /** What the status line says between notes. */
+    private fun idleMessage() = if (HandsFreeSettings.alwaysListen.value) "Listening (always on)" else "Listening for \"Sarah…\""
+
+    /** A note he made without her name: no listening tones around it (it would chime at every sentence). */
+    @Volatile private var quietCue = false
+    private fun endCue() { if (!quietCue) cue(false) }
 
     /** A note is being transcribed, filed or answered. */
     @Volatile private var handling = false
@@ -480,7 +495,8 @@ class HandsFree(
                     if (!wanted || paused) return@launch
                     ears.start(model)
                 }
-                _status.value = _status.value.copy(listening = true, message = "Listening for \"Sarah…\"")
+                _status.value = _status.value.copy(listening = true, message = idleMessage())
+                com.pulsepointlabs.sarahmonitor.session.BodySounds.begin(com.pulsepointlabs.sarahmonitor.core.MonitorHub.session.value?.startTimeMs)
             } catch (e: Exception) {
                 _status.value = _status.value.copy(listening = false, message = "Couldn't get the offline ears: ${e.message ?: "network"}. Retrying…")
                 restart?.cancel()
@@ -507,16 +523,17 @@ class HandsFree(
      * A phrase that began with "Sarah": media resumes right away (she's done listening), then this clip is
      * transcribed, sorted and logged. Her spoken reply pauses or ducks media again only while she says it.
      */
-    private fun phrase(pcm: ShortArray, at: Long, offline: String) {
+    private fun phrase(pcm: ShortArray, at: Long, offline: String, ambient: Boolean) {
         _status.value = _status.value.copy(message = "Writing it down…")
         letGo()
         handling = true
+        quietCue = ambient
         scope.launch {
-            try { transcribeAndHandle(pcm, at, offline) } finally { handling = false; letGo() }
+            try { transcribeAndHandle(pcm, at, offline, ambient) } finally { handling = false; quietCue = false; letGo() }
         }
     }
 
-    private suspend fun transcribeAndHandle(pcm: ShortArray, at: Long, offline: String) {
+    private suspend fun transcribeAndHandle(pcm: ShortArray, at: Long, offline: String, ambient: Boolean = false) {
         run {
             val key = VoiceSettings.apiKey(context)
             val heard = if (key.isNotBlank() && pcm.isNotEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -529,11 +546,13 @@ class HandsFree(
             val text = heard ?: offline
             // Answering Sarah's question: the whole thing is the answer (no wake word to strip).
             val answering = pending?.takeIf { System.currentTimeMillis() - it.second < 30_000L }
+            // Always listening: what he said is the note even without her name.
             val command = if (answering != null) text.trim().trimEnd('.') else VoiceCommand.commandFrom(heard, offline)
+                ?: if (ambient) text.trim().trimEnd('.').ifBlank { null } else null
             if (answering != null && !command.isNullOrBlank() && answer(answering.first, command, at, text, if (heard != null) "cloud" else "offline")) return
             pending = null
             // Blank, or not said to her (a false wake): nothing is filed and she says nothing.
-            if (command.isNullOrBlank()) { cue(false); _status.value = _status.value.copy(message = "Listening for \"Sarah…\""); return }
+            if (command.isNullOrBlank()) { endCue(); _status.value = _status.value.copy(message = idleMessage()); return }
             handle(command, at, text, if (heard != null) "cloud" else "offline")
         }
     }
@@ -550,30 +569,30 @@ class HandsFree(
             else -> null
         } ?: return false
         mark(at, event, raw, heardBy)
-        cue(false)
+        endCue()
         speak(event.confirm)
-        _status.value = _status.value.copy(message = "Listening for \"Sarah…\"", lastLogged = event.note)
+        _status.value = _status.value.copy(message = idleMessage(), lastLogged = event.note)
         return true
     }
 
     private suspend fun handle(command: String, at: Long, raw: String, heardBy: String) {
         if (VoiceCommand.endsSession(command)) {
-            cue(false)
+            endCue()
             speak("Okay. Ending the session.")
             _status.value = _status.value.copy(message = "Session ended by voice", lastLogged = VoiceCommand.verbatim(command))
             endSession()
             return
         }
         if (VoiceCommand.undoes(command)) {
-            cue(false)
+            endCue()
             val what = undo()
             speak(if (what != null) "Removed." else "Nothing to undo.")
-            _status.value = _status.value.copy(message = "Listening for \"Sarah…\"", lastLogged = if (what != null) "Undone: $what" else _status.value.lastLogged)
+            _status.value = _status.value.copy(message = idleMessage(), lastLogged = if (what != null) "Undone: $what" else _status.value.lastLogged)
             return
         }
         if (VoiceCommand.dismisses(command)) {
-            cue(false)
-            _status.value = _status.value.copy(message = "Listening for \"Sarah…\"")
+            endCue()
+            _status.value = _status.value.copy(message = idleMessage())
             return
         }
         val allowed = allowedTypes()
@@ -589,32 +608,32 @@ class HandsFree(
         }
         // A question, plainly worded as one ("how long have I been holding?"): answer it right away.
         if (ProcedureLog.isQuestion(command)) {
-            cue(false)
+            endCue()
             _status.value = _status.value.copy(message = "Thinking about your question…")
             val reply = answer(command)
             speak(reply ?: "Sorry, I couldn't work that out just now.")
             val sorted = sorting.await()
             mark(at, sorted.copy(types = (sorted.types - "event") + "question", question = true, answer = reply), raw, heardBy)
-            _status.value = _status.value.copy(message = "Listening for \"Sarah…\"", lastLogged = sorted.note)
+            _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             return
         }
         if (HandsFreeSettings.talk.value) {
             // Talk mode: she answers like herself, repeating any numbers (read on the phone, so she needn't wait).
             _status.value = _status.value.copy(message = "Writing it down…")
             val reply = chat(command, "", ProcedureLog.parseLocal(command).spoken().ifBlank { null })
-            cue(false)
+            endCue()
             if (reply != null) speak(reply)
             val sorted = sorting.await()
             if (reply == null) speak(sorted.confirm)
             mark(at, sorted.copy(answer = reply), raw, heardBy)
-            _status.value = _status.value.copy(message = "Listening for \"Sarah…\"", lastLogged = sorted.note)
+            _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             return
         } else {
             val sorted = sorting.await()
             mark(at, sorted, raw, heardBy)
-            cue(false)
+            endCue()
             if (HandsFreeSettings.sayBack.value) speak(sorted.confirm)
-            _status.value = _status.value.copy(message = "Listening for \"Sarah…\"", lastLogged = sorted.note)
+            _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             followUpFor(sorted)
         }
     }

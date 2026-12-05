@@ -727,7 +727,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             else -> 0.0
         }.roundToInt().coerceIn(0, 100)
         val rrBreaths = com.pulsepointlabs.sarahmonitor.sleep.SleepMath.breathsFromRr(rrRecent.toList())
-        val breathBest = com.pulsepointlabs.sarahmonitor.core.EdrEstimator.best(br, null, rrBreaths)
+        val breathBest = com.pulsepointlabs.sarahmonitor.core.EdrEstimator.best(br, null, rrBreaths, com.pulsepointlabs.sarahmonitor.session.BodySounds.micBreaths())
         val breaths = breathBest?.perMin
         val motionMg = motion.map { it.second }.sorted().let { if (it.isEmpty()) null else it[(it.size * 0.9).toInt().coerceAtMost(it.size - 1)] }
 

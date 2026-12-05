@@ -252,6 +252,8 @@ object SarahChat {
                 stress.score?.let { put("stress_0_100", it) }
                 if (stress.moving) put("moving_about", true)
                 stress.breathsPerMin?.let { put("breaths_per_min", it.roundToInt()) }
+                // What the mic hears of him (breathing, moans), counted on the phone.
+                com.pulsepointlabs.sarahmonitor.session.BodySounds.state.value.forSarah(now)?.let { put("sounds_heard", it) }
                 // Arousal reads only belong in sexual sessions.
                 if (category?.sexual == true) { put("phase", resp.phase.label); put("climaxes", resp.climaxes); put("near_climax_builds", resp.nearClimaxBuilds)
                     resp.currentBuild?.let { b -> put("current_build", "build ${b.number}, peak ${b.peakApproach} of 100") } }

@@ -211,7 +211,9 @@ class EdrEstimator {
          * When the ECG rate is far above the heart-rhythm one (the ECG read fails high, the heart rhythm doesn't),
          * the heart-rhythm one wins.
          */
-        fun best(ecg: BreathRead?, chest: Double?, rr: Double?): BreathRead? = when {
+        fun best(ecg: BreathRead?, chest: Double?, rr: Double?, mic: Double? = null): BreathRead? = when {
+            // A plugged-in mic on his chest hears each breath directly: when it has a rhythm, it's the one source.
+            mic != null -> BreathRead(mic, ecg?.holding ?: false, "mic")
             ecg?.perMin != null && rr != null && ecg.perMin > rr * 1.5 -> BreathRead(rr, ecg.holding, "rr")
             ecg?.perMin != null -> ecg
             chest != null -> BreathRead(chest, ecg?.holding ?: false, "chest")

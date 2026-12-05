@@ -657,8 +657,12 @@ object MonitorHub {
     private fun stopSession(askWrapUp: Boolean, endAt: Long?, onStopped: (SessionEntity?) -> Unit) {
         val rest = arousal.restNow()
         val captured = _restCaptured.value
+        // What the mic heard of his body this session goes with its details.
+        val sounds = com.pulsepointlabs.sarahmonitor.session.BodySounds.sessionJson()
+        val details = _sessionDetails.value
         scope.launch {
             val s = recorder.stop(endAt)
+            if (s != null && sounds != null) runCatching { recorder.updateDetails(s.id, details.copy(sounds = sounds).toJson()) }
             if (s != null && rest != null) {
                 com.pulsepointlabs.sarahmonitor.response.ResponseSettings.setSessionRest(s.id, rest)
                 // A long session's measured rest joins his history (a captured one already did).

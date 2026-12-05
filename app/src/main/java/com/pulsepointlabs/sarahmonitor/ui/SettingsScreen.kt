@@ -77,6 +77,7 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
             SettingsPage.Quick -> listOf(SettingsTab("Quick controls") { QuickControls() })
             SettingsPage.Sarah -> listOf(
                 SettingsTab("Personality") { com.pulsepointlabs.sarahmonitor.response.SarahPersonalitySection() },
+                SettingsTab("Microphone") { MicSection() },
                 SettingsTab("Hands-free") { HandsFreeSection() },
                 SettingsTab("Voice") { SarahVoiceSection() },
                 SettingsTab("Live feedback") { com.pulsepointlabs.sarahmonitor.response.CoachSettingsSection() },

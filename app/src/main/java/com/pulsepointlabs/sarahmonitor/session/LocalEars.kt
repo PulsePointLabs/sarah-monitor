@@ -115,8 +115,9 @@ class PcmRing(seconds: Int, private val rate: Int = 16_000) {
 class LocalEars(
     private val context: Context,
     private val scope: CoroutineScope,
-    /** pcm (16 kHz), when the phrase started (wall clock), what the offline recogniser heard. */
-    private val onPhrase: (pcm: ShortArray, startedAtMs: Long, offlineText: String) -> Unit,
+    /** pcm (16 kHz), when the phrase started (wall clock), what the offline recogniser heard, and whether it was
+     *  picked up without her name (always-listening mode). */
+    private val onPhrase: (pcm: ShortArray, startedAtMs: Long, offlineText: String, ambient: Boolean) -> Unit,
     private val onWake: () -> Unit,
     private val onNothing: () -> Unit,
     private val onProblem: (String) -> Unit,
@@ -125,7 +126,9 @@ class LocalEars(
      * moment after), because it matched her own voice from the speaker and set off stray listening tones. The full
      * recogniser still works, so "Sarah" can still interrupt her.
      */
-    private val nameOnlyAllowed: () -> Boolean = { true }
+    private val nameOnlyAllowed: () -> Boolean = { true },
+    /** Always listening (0.45.0): his own close-mic speech starts a note without "Sarah". */
+    private val ambient: () -> Boolean = { false }
 ) {
     companion object {
         const val RATE = 16_000
@@ -233,6 +236,21 @@ class LocalEars(
             return wordCount(t) >= 2 && !startsWithWake(t)
         }
 
+        private val NOT_CONTENT = setOf("oh", "ah", "uh", "um", "mm", "mmm", "hmm", "huh", "ooh", "oo", "ow", "aah", "ahh", "the", "a", "an", "i", "and", "it", "to", "of", "in", "yeah", "yes", "no", "god", "fuck", "oh god", "[unk]", "hm", "her", "he", "but")
+
+        /** Real words in what the offline recogniser hears (not "oh", "ah", fillers or a lone article). Pure; unit-tested. */
+        fun contentWords(text: String) = text.lowercase().split(Regex("[^a-z0-9']+")).count { it.length >= 2 && it !in NOT_CONTENT }
+
+        /**
+         * Always-listening mode: a note starts only when the offline recogniser hears at least two real words, at
+         * close-mic level (well above the room, so not the TV across the room), while Sarah isn't talking.
+         * Moans, breathing and background sound never start one. Pure; unit-tested.
+         */
+        fun ambientStarts(partial: String, speechDbAboveRoom: Double): Boolean = contentWords(partial) >= 2 && speechDbAboveRoom >= AMBIENT_MIN_DB
+
+        /** How far above the room his voice must be (dB) for always-listening to take it as him talking. */
+        const val AMBIENT_MIN_DB = 18.0
+
         /** True when the phrase was only the wake word. */
         fun wakeOnly(text: String) = WAKE.find(text.trim())?.let { text.trim().substring(it.range.last + 1).isBlank() } ?: false
     }
@@ -290,10 +308,17 @@ class LocalEars(
         var capturing: Long? = null           // start sample of a phrase being captured
         var captureText = StringBuilder()
         var partialNow = ""                   // what the recogniser is hearing right now (not yet final)
-        fun begin(from: Long, text: String) {
+        var silent = false                    // this note began without her name (always listening): no tone, no media pause
+        var lastPartial = ""                  // the recogniser's latest partial between notes (for the sound tracker)
+        fun ambientOk() = ambient() && nameOnlyAllowed() && System.currentTimeMillis() - wakeHeld > NAME_ONLY_TAIL_MS
+        var loudest = -100.0                  // loudest chunk of the speech now being heard (for the close-mic check)
+        val external = route.external
+        com.pulsepointlabs.sarahmonitor.session.BodySounds.setSource(external, route.label)
+        fun begin(from: Long, text: String, quietly: Boolean = false) {
             capturing = maxOf(0L, from - LEAD_IN); captureText = StringBuilder(text); partialNow = ""
             wordsSeen = wordCount(text); wordlessMs = 0
-            onWake()
+            silent = quietly
+            if (!quietly) onWake()
         }
         val ownId = rec.audioSessionId
         com.pulsepointlabs.sarahmonitor.audio.OtherAudio.ownRecording(ownId, true)
@@ -302,6 +327,9 @@ class LocalEars(
             while (scope.isActive && running) {
                 val n = rec.read(pcm, 0, CHUNK)
                 if (n <= 0) continue
+                // The body-sound tracker gets the raw audio (before the gain below). It's told whether real words are
+                // being heard right now, so speech isn't counted as moans or breathing.
+                com.pulsepointlabs.sarahmonitor.session.BodySounds.feed(pcm, n, contentWords(partialNow.ifBlank { lastPartial }) >= 1, System.currentTimeMillis())
                 // Voice activity: clearly above the room's noise floor.
                 var sum = 0.0
                 for (i in 0 until n) { val s = pcm[i] / 32768.0; sum += s * s }
@@ -323,7 +351,8 @@ class LocalEars(
                 ring.write(pcm, n)
                 for (i in 0 until n) { bytes[2 * i] = (pcm[i].toInt() and 0xff).toByte(); bytes[2 * i + 1] = (pcm[i].toInt() shr 8).toByte() }
                 if (speaking) {
-                    if (quietMs >= 300) onsetSample = ring.written - n
+                    if (quietMs >= 300) { onsetSample = ring.written - n; loudest = db }
+                    loudest = maxOf(loudest, db)
                     quietMs = 0
                 } else quietMs += 100
                 wordlessMs += 100
@@ -366,15 +395,19 @@ class LocalEars(
                     val text = JSONObject(recognizer.result).optString("text")
                     if (capturing != null) { captureText.append(' ').append(text); partialNow = "" }
                     else if (wakeAgreed(text, grammarVouches, grammarSaidName)) begin(utteranceStart ?: onsetSample, text)
-                    utteranceStart = null; grammarNameAt = 0L
+                    else if (ambientOk() && ambientStarts(text, loudest - noiseFloor)) begin(utteranceStart ?: onsetSample, text, quietly = true)
+                    utteranceStart = null; grammarNameAt = 0L; lastPartial = ""
                 } else {
                     val partial = JSONObject(recognizer.partialResult).optString("partial")
+                    lastPartial = partial
                     if (capturing != null) partialNow = partial
                     else {
                         if (partial.isNotBlank() && utteranceStart == null) utteranceStart = onsetSample
                         // Heard "Sarah" (both recognisers agree): react now, not when the sentence is over. A second
                         // "Sarah" inside the same note is just part of it (never a second listen).
                         if (wakeAgreed(partial, grammarVouches, grammarSaidName)) { begin(utteranceStart ?: onsetSample, ""); grammarNameAt = 0L }
+                        // Always listening: him talking, up close, in real words, starts a note (no tone, nothing paused).
+                        else if (ambientOk() && ambientStarts(partial, loudest - noiseFloor)) begin(utteranceStart ?: onsetSample, "", quietly = true)
                     }
                 }
 
@@ -392,9 +425,13 @@ class LocalEars(
                     val end = ring.written - (quietMs - 300).coerceAtLeast(0) * RATE / 1000
                     val heard = (captureText.toString() + " " + JSONObject(recognizer.finalResult).optString("text")).trim().replace(Regex("\\s+"), " ")
                     recognizer.reset()
-                    capturing = null; utteranceStart = null; partialNow = ""
-                    if (wakeOnly(heard) || heard.isBlank()) onNothing()
-                    else onPhrase(ring.slice(start, end), wallAt(start + LEAD_IN), heard)
+                    capturing = null; utteranceStart = null; partialNow = ""; lastPartial = ""
+                    val wasSilent = silent; silent = false
+                    if (wakeOnly(heard) || heard.isBlank()) { if (!wasSilent) onNothing() }
+                    // A quiet start that turned out to be no real words (a moan the recogniser half-heard): dropped here,
+                    // nothing sent anywhere.
+                    else if (wasSilent && contentWords(heard) < 2) Unit
+                    else onPhrase(ring.slice(start, end), wallAt(start + LEAD_IN), heard, wasSilent)
                 }
             }
         } finally {
@@ -402,6 +439,7 @@ class LocalEars(
             com.pulsepointlabs.sarahmonitor.audio.OtherAudio.ownRecording(ownId, false)
             recognizer.close()
             runCatching { wakeOnly?.close() }
+            com.pulsepointlabs.sarahmonitor.session.BodySounds.stop()
             MicRoute.close(context, route)
         }
     }

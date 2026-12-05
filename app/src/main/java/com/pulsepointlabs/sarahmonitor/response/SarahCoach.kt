@@ -340,6 +340,8 @@ class SarahCoach(
             .put("pelvic_tone_mmhg_above_rest", s.toneKpa?.let { (com.pulsepointlabs.sarahmonitor.core.Pressure.value(it) * 10).roundToInt() / 10.0 })
             .put("expulsion_pattern", s.expulsion)
             .put("breath_held", s.breathHold)
+            // Breathing and moans the mic hears (counted on the phone; none of the audio is sent).
+            .put("sounds_heard", com.pulsepointlabs.sarahmonitor.session.BodySounds.state.value.forSarah(System.currentTimeMillis()))
             .put("stroking", s.stroking)
             .put("strokes_per_min", s.strokesPerMin?.roundToInt())
             .put("signals_agreeing", JSONArray(s.agreeing))
