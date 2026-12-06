@@ -49,6 +49,7 @@ object AudioSettings {
     // Heartbeat beep
     val beepEnabled = MutableStateFlow(false)
     val beepSound = MutableStateFlow(BeatSound.Classic)
+    /** Slider position, 0 to 1 (SoundLevels.gain turns it into playback volume). */
     val beepVolume = MutableStateFlow(0.8f)
     val beepPitch = MutableStateFlow(0)
     /** Pitch rises and falls with heart rate (sounds that allow it). */
@@ -63,6 +64,7 @@ object AudioSettings {
     val alertsEnabled = MutableStateFlow(true)
     val alertsOnlyRecording = MutableStateFlow(true)
     val alertTone = MutableStateFlow(AlertTone.Soft)
+    /** Slider position, 0 to 1, for alert tones and the listening cues. */
     val alertVolume = MutableStateFlow(0.9f)
     val voiceEngine = MutableStateFlow(VoiceEngine.Sarah)
     /** Sarah's voice level, 0–2 (above 1 is a loudness boost). Separate from the alert tones. */
@@ -84,7 +86,12 @@ object AudioSettings {
         prefs = p
         beepEnabled.value = p.getBoolean("beep", false)
         beepSound.value = enumOr(p.getString("sound", null), BeatSound.Classic)
-        beepVolume.value = p.getFloat("volume", 0.8f)
+        // 0.48.0: volume is a slider position on a curve that sounds even (SoundLevels). An older setting is moved
+        // over once so the sound he'd picked stays exactly as loud as he had it.
+        beepVolume.value = if (p.contains("volume_pos")) p.getFloat("volume_pos", 0.8f) else (if (!p.contains("volume")) 0.8f else runCatching {
+            val (pcm, rate) = SoundSource.beat(context, beepSound.value)!!
+            SoundLevels.migrated(p.getFloat("volume", 0.8f), Loudness.level(pcm, rate), SoundLevels.BEATS_DB)
+        }.getOrDefault(0.8f)).also { p.edit().putFloat("volume_pos", it).apply() }
         beepPitch.value = p.getInt("pitch", 0)
         beepFollowsHr.value = p.getBoolean("follow_hr", true)
         beepEveryN.value = p.getInt("every", 1)
@@ -95,7 +102,10 @@ object AudioSettings {
         alertsEnabled.value = p.getBoolean("alerts", true)
         alertsOnlyRecording.value = p.getBoolean("alerts_rec", true)
         alertTone.value = enumOr(p.getString("tone", null), AlertTone.Soft)
-        alertVolume.value = p.getFloat("alert_volume", 0.9f)
+        alertVolume.value = if (p.contains("alert_volume_pos")) p.getFloat("alert_volume_pos", 0.9f) else (if (!p.contains("alert_volume")) 0.9f else runCatching {
+            val (pcm, rate) = SoundSource.tone(context, alertTone.value)!!
+            SoundLevels.migrated(p.getFloat("alert_volume", 0.9f), Loudness.level(pcm, rate), SoundLevels.ALERTS_DB)
+        }.getOrDefault(0.9f)).also { p.edit().putFloat("alert_volume_pos", it).apply() }
         voiceEngine.value = enumOr(p.getString("voice", null), VoiceEngine.Sarah)
         voiceVolume.value = p.getFloat("voice_volume", 1.3f)
         voiceOverOthers.value = enumOr(p.getString("voice_over", null), VoiceOverOthers.Lower)
@@ -113,7 +123,7 @@ object AudioSettings {
 
     fun setBeepEnabled(v: Boolean) { beepEnabled.value = v; edit { putBoolean("beep", v) } }
     fun setBeepSound(v: BeatSound) { beepSound.value = v; edit { putString("sound", v.name) } }
-    fun setBeepVolume(v: Float) { beepVolume.value = v.coerceIn(0f, 1f); edit { putFloat("volume", beepVolume.value) } }
+    fun setBeepVolume(v: Float) { beepVolume.value = v.coerceIn(0f, 1f); edit { putFloat("volume_pos", beepVolume.value) } }
     fun setBeepPitch(v: Int) { beepPitch.value = v.coerceIn(-6, 6); edit { putInt("pitch", beepPitch.value) } }
     fun setBeepFollowsHr(v: Boolean) { beepFollowsHr.value = v; edit { putBoolean("follow_hr", v) } }
     fun setBeepEveryN(v: Int) { beepEveryN.value = v; edit { putInt("every", v) } }
@@ -124,7 +134,7 @@ object AudioSettings {
     fun setAlertsEnabled(v: Boolean) { alertsEnabled.value = v; edit { putBoolean("alerts", v) } }
     fun setAlertsOnlyRecording(v: Boolean) { alertsOnlyRecording.value = v; edit { putBoolean("alerts_rec", v) } }
     fun setAlertTone(v: AlertTone) { alertTone.value = v; edit { putString("tone", v.name) } }
-    fun setAlertVolume(v: Float) { alertVolume.value = v.coerceIn(0f, 1f); edit { putFloat("alert_volume", alertVolume.value) } }
+    fun setAlertVolume(v: Float) { alertVolume.value = v.coerceIn(0f, 1f); edit { putFloat("alert_volume_pos", alertVolume.value) } }
     fun setVoiceEngine(v: VoiceEngine) { voiceEngine.value = v; edit { putString("voice", v.name) } }
     fun setVoiceVolume(v: Float) { voiceVolume.value = v.coerceIn(0.1f, 2f); edit { putFloat("voice_volume", voiceVolume.value) } }
     fun setVoiceOverOthers(v: VoiceOverOthers) { voiceOverOthers.value = v; edit { putString("voice_over", v.name) } }

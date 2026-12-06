@@ -83,27 +83,24 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         pool.setOnLoadCompleteListener { _, id, status -> if (status == 0) synchronized(loaded) { loaded += id } }
         handler.post {
             val dir = File(app.filesDir, "sounds").apply { mkdirs() }
-            BeatSound.entries.forEach { s ->
-                val id = s.rawRes?.let { pool.load(app, it, 1) } ?: BeatSynth.render(s)?.let { pcm ->
-                    val f = File(dir, "${s.name.lowercase()}-v1.wav")
-                    if (!f.exists()) f.writeBytes(BeatSynth.wav(pcm))
-                    pool.load(f.absolutePath, 1)
+            // Before 0.48.0 the sounds were kept as made, 30 dB apart in loudness.
+            dir.listFiles { f -> f.name.endsWith("-v1.wav") }?.forEach { it.delete() }
+            /** Every sound leveled to one loudness (see SoundLevels), made once and kept. */
+            fun leveled(name: String, targetDb: Double, pcm: () -> Pair<ShortArray, Int>?): Int? {
+                val f = File(dir, "$name-n1.wav")
+                if (!f.exists()) {
+                    val (p, rate) = pcm() ?: return null
+                    val tmp = File(dir, "$name-n1.tmp")
+                    tmp.writeBytes(BeatSynth.wav(Loudness.normalize(p, rate, targetDb), rate))
+                    if (!tmp.renameTo(f)) return null
                 }
-                if (id != null) beatIds[s] = id
+                return pool.load(f.absolutePath, 1)
             }
+            BeatSound.entries.forEach { s -> leveled(s.name.lowercase(), SoundLevels.BEATS_DB) { SoundSource.beat(app, s) }?.let { beatIds[s] = it } }
             listOf(true, false).forEach { start ->
-                val f = File(dir, "cue-${if (start) "listen" else "done"}-v1.wav")
-                if (!f.exists()) f.writeBytes(BeatSynth.wav(BeatSynth.listenCue(start)))
-                cueIds[start] = pool.load(f.absolutePath, 1)
+                leveled("cue-${if (start) "listen" else "done"}", SoundLevels.ALERTS_DB) { BeatSynth.listenCue(start) to BeatSynth.SAMPLE_RATE }?.let { cueIds[start] = it }
             }
-            AlertTone.entries.forEach { t ->
-                val id = t.rawRes?.let { pool.load(app, it, 1) } ?: BeatSynth.render(t)?.let { pcm ->
-                    val f = File(dir, "tone-${t.name.lowercase()}-v1.wav")
-                    if (!f.exists()) f.writeBytes(BeatSynth.wav(pcm))
-                    pool.load(f.absolutePath, 1)
-                }
-                if (id != null) toneIds[t] = id
-            }
+            AlertTone.entries.forEach { t -> leveled("tone-${t.name.lowercase()}", SoundLevels.ALERTS_DB) { SoundSource.tone(app, t) }?.let { toneIds[t] = it } }
         }
         OtherAudio.start(app, scope)
         scope.launch { for (alert in queue) deliver(alert) }
@@ -266,7 +263,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
     private fun playBeat(sound: BeatSound, preview: Boolean = false, followHr: Boolean = true) {
         val id = beatIds[sound]?.takeIf(::isLoaded) ?: return
         val duck = if (_speaking.value && !preview) 0.25f else 1f
-        val volume = AudioSettings.beepVolume.value * duck
+        val volume = SoundLevels.gain(AudioSettings.beepVolume.value) * duck
         val follow = followHr && sound.canFollowHr && AudioSettings.beepFollowsHr.value
         val rate = BeatSynth.combinedRate(AudioSettings.beepPitch.value, if (follow) BeatSynth.hrPitch(latestHr) else null)
         val over = AudioSettings.beepOverOtherAudio.value && !preview
@@ -284,14 +281,16 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
     fun listenCue(start: Boolean) = handler.post {
         if (OtherAudio.busy.value != null) return@post
         val id = cueIds[start]?.takeIf(::isLoaded) ?: return@post
-        val v = AudioSettings.alertVolume.value
+        val v = SoundLevels.gain(AudioSettings.alertVolume.value)
         pool.play(id, v, v, 3, 0, 1f)
     }
 
+    /** [volume]: the alert slider's position. */
     private fun playTone(tone: AlertTone, volume: Float) {
         if (OtherAudio.busy.value != null) return
         val id = toneIds[tone]?.takeIf(::isLoaded) ?: return
-        pool.play(id, volume, volume, 2, 0, 1f)
+        val g = SoundLevels.gain(volume)
+        pool.play(id, g, g, 2, 0, 1f)
     }
 
     private fun requestBeepFocus() {
