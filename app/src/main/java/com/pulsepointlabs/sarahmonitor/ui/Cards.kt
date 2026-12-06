@@ -789,6 +789,11 @@ fun StressCard() {
         fixed(drop = 1) { Chips {
             // Every driver keeps its place; no reading = "--" with a level trend mark (nothing pops in or out).
             com.pulsepointlabs.sarahmonitor.core.StressComponent.slots(st.components, withTension = tensionInUse()).forEach { c ->
+                // Activity is context (what he's doing), not a stress driver: a plain word, no score, no color.
+                if (c.key == "activity") {
+                    StatChip(c.label, st.activity?.label ?: "--", tint = MonitorColors.label, trend = 0.0, reserve = "Walking")
+                    return@forEach
+                }
                 val value = when {
                     c.score == null -> "--"
                     c.key == "breath" -> st.breathsPerMin?.let { "%.0f/min".format(it) } ?: "${c.score}"

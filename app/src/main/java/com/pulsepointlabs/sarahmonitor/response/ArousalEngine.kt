@@ -135,7 +135,7 @@ data class ResponseState(
     /** Independent signal families agreeing (0–7). */
     val confirmations: Int = 0,
     val breathsPerMin: Double? = null,
-    /** Chest movement, dynamic milli-g (90th percentile of the last 10 s). */
+    /** Chest movement, mg (0.49: movement band with gravity and breathing taken out, see BodyMotion). */
     val motionMg: Double? = null,
     val emgPct: Double? = null,
     val candidate: ClimaxCandidate? = null,
@@ -165,7 +165,9 @@ data class ResponseState(
     val stroking: Boolean? = null,
     val strokesPerMin: Double? = null,
     val breathHold: Boolean = false,
-    /** Where the breathing rate came from: "ecg", "chest" or "rr". */
+    /** Breathing noticeably shallower than his usual in this posture (chest strap). */
+    val breathShallow: Boolean = false,
+    /** Where the breathing rate came from: "chest", "ecg", "rr" or "mic". */
     val breathSource: String? = null,
     /** RMSSD now as a % of his resting RMSSD (his rest is low, about 10–14 ms). */
     val rmssdPctOfRest: Int? = null
@@ -240,6 +242,8 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     private var expStartingAt = 0L
     private var breath: com.pulsepointlabs.sarahmonitor.core.BreathRead? = null
     private var breathAt = 0L
+    private var chest: com.pulsepointlabs.sarahmonitor.core.ChestBreath? = null
+    private var chestAt = 0L
     private var stroke: com.pulsepointlabs.sarahmonitor.core.StrokeRead? = null
     private var strokeAt = 0L
     /** Off when the session has no sexual activity (a procedure): no climax detection, prompt or phase. */
@@ -267,7 +271,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         approachSmooth = null; arousalSmooth = null; rrRecent.clear(); motion.clear()
         capturedRest = null; baselineLow = null; restSource = null; renewSince = null
         toneKpa = null; toneAt = 0L; pelvicPulses = emptyList(); expTrain = null; lastExpulsion = null; expStartingAt = 0L
-        breath = null; breathAt = 0L; stroke = null; strokeAt = 0L; restRmssdValues.clear(); restBreathValues.clear()
+        breath = null; breathAt = 0L; chest = null; chestAt = 0L; stroke = null; strokeAt = 0L; restRmssdValues.clear(); restBreathValues.clear()
         timeline.clear(); state = ResponseState()
     }
 
@@ -359,6 +363,10 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     @Synchronized
     fun onBreath(t: Long, b: com.pulsepointlabs.sarahmonitor.core.BreathRead?) { breath = b; if (b != null) breathAt = t }
 
+    /** Breathing from the chest wall (strap accelerometer), refreshed once a second. */
+    @Synchronized
+    fun onChest(t: Long, c: com.pulsepointlabs.sarahmonitor.core.ChestBreath?) { chest = c; if (c != null) chestAt = t }
+
     @Synchronized
     fun onStroke(t: Long, s: com.pulsepointlabs.sarahmonitor.core.StrokeRead?) { stroke = s; if (s != null) strokeAt = t }
 
@@ -375,7 +383,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         return if (peak.second - base >= profile.climaxHrDelta * 0.5 && reportedAt - peak.first >= 3_000L) peak.first to "hr_peak" else null
     }
 
-    /** Chest-strap accelerometer: dynamic acceleration in milli-g. */
+    /** Chest-strap movement, mg (BodyMotion's activity level, gravity and breathing taken out). */
     @Synchronized
     fun onMotion(t: Long, dynamicMg: Double) {
         motion.addLast(t to dynamicMg)
@@ -564,12 +572,17 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         val motionNow = motion.map { it.second }.sorted().let { if (it.isEmpty()) null else it[(it.size * 0.9).toInt().coerceAtMost(it.size - 1)] }
         val st = stroke?.takeIf { t - strokeAt < 5_000L }
         // Stroking moves the chest rhythmically: that's not "up and about".
-        val moving = motionNow != null && motionNow >= com.pulsepointlabs.sarahmonitor.hrv.MovementAnalyzer.MILD_MOTION_DYNAMIC_MG && st?.stroking != true
+        val moving = motionNow != null && motionNow >= com.pulsepointlabs.sarahmonitor.core.Activity.LIGHT_MAX_MG && st?.stroking != true
         val tone = toneKpa?.takeIf { t - toneAt < 5_000L }
         val expulsion = expTrain?.takeIf { t - it.lastPulseMs <= 15_000L }
         val starting = t - expStartingAt < 5_000L
         val ppmAll = max(ppm, pelvicPulses.count { t - it.peakMs <= 60_000L })
-        val br = breath?.takeIf { t - breathAt < 10_000L }
+        // Breathing: the best of chest wall, ECG and heart rhythm (a held breath from the chest wins while still).
+        val rrBreaths = com.pulsepointlabs.sarahmonitor.sleep.SleepMath.breathsFromRr(rrRecent.toList())
+        val br = com.pulsepointlabs.sarahmonitor.core.EdrEstimator.best(
+            breath?.takeIf { t - breathAt < 10_000L }, chest?.takeIf { t - chestAt < 5_000L }, rrBreaths,
+            com.pulsepointlabs.sarahmonitor.session.BodySounds.micBreaths()
+        )
         // His resting RMSSD and breathing, from while HR is near rest.
         if (delta != null && delta < 6) {
             rNow?.let { restRmssdValues.addLast(it); while (restRmssdValues.size > 600) restRmssdValues.removeFirst() }
@@ -726,8 +739,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             peakApproach >= 60 && dropFromPeak >= 4 -> (dropFromPeak * 5 + if (hrvSignal == "opening") 20 else 0).coerceAtMost(90.0)
             else -> 0.0
         }.roundToInt().coerceIn(0, 100)
-        val rrBreaths = com.pulsepointlabs.sarahmonitor.sleep.SleepMath.breathsFromRr(rrRecent.toList())
-        val breathBest = com.pulsepointlabs.sarahmonitor.core.EdrEstimator.best(br, null, rrBreaths, com.pulsepointlabs.sarahmonitor.session.BodySounds.micBreaths())
+        val breathBest = br
         val breaths = breathBest?.perMin
         val motionMg = motion.map { it.second }.sorted().let { if (it.isEmpty()) null else it[(it.size * 0.9).toInt().coerceAtMost(it.size - 1)] }
 
@@ -802,7 +814,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             restSource = restSource, climaxLogic = climaxLogic,
             votes = votes.mapValues { (it.value * 100).roundToInt() }, agreeing = agreeing, stackVsLast = stackVsLast,
             toneKpa = tone, expulsion = (expulsion != null || starting) && !refractory, stroking = st?.stroking, strokesPerMin = st?.perMin,
-            breathHold = br?.holding == true, breathSource = breathBest?.source,
+            breathHold = br?.holding == true, breathShallow = br?.shallow == true, breathSource = breathBest?.source,
             rmssdPctOfRest = if (rNow != null && restR != null && restR > 0) (rNow / restR * 100).roundToInt() else null
         )
     }

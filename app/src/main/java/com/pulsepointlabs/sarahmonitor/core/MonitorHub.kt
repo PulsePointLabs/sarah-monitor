@@ -142,6 +142,18 @@ object MonitorHub {
     /** Breathing from the ECG; stroking from the chest accelerometer. */
     private val edr = EdrEstimator()
     private val strokes = StrokeDetector()
+    /** Movement, posture and chest-wall breathing from the strap accelerometer (0.49). */
+    private val bodyMotion = BodyMotion()
+    private val _motion = MutableStateFlow<MotionRead?>(null)
+    /** What he's doing and how he's positioned, refreshed once a second; null without the accelerometer. */
+    val motion: StateFlow<MotionRead?> = _motion
+    private val _chest = MutableStateFlow<ChestBreath?>(null)
+    /** Breathing from the chest wall (rate, hold, depth vs his usual), when he's still enough to read it. */
+    val chest: StateFlow<ChestBreath?> = _chest
+    /** His rest in each posture, so stress compares like with like. */
+    private val postureRest = PostureRest()
+    private var postureRestPrefs: android.content.SharedPreferences? = null
+    private var postureRestSavedAt = 0L
     /** Arduino + MyoWare EMG over USB. */
     lateinit var emgClient: com.pulsepointlabs.sarahmonitor.emg.EmgClient; private set
     private val _emg = MutableStateFlow(com.pulsepointlabs.sarahmonitor.emg.EmgSnapshot())
@@ -365,6 +377,7 @@ object MonitorHub {
         audio = AudioEngine(app) { liveOrArmed() }
         BpPosition.load(app)
         com.pulsepointlabs.sarahmonitor.sleep.PositionCalibration.load(app)
+        postureRestPrefs = app.getSharedPreferences("sarahmonitor_posture_rest", Context.MODE_PRIVATE).also { postureRest.load(it.getString("rest", null)) }
         sleepStore = com.pulsepointlabs.sarahmonitor.sleep.SleepStore(app)
         com.pulsepointlabs.sarahmonitor.emg.EmgSettings.load(app, emgProcessor)
         StressVoiceSettings.load(app)
@@ -430,18 +443,30 @@ object MonitorHub {
                 val category = currentCategory()
                 // Kegel sets squeeze on purpose: that's training, not tension.
                 val sexual = category != null && ((category.sexual && category != com.pulsepointlabs.sarahmonitor.session.SessionCategory.Hybrid) || category == com.pulsepointlabs.sarahmonitor.session.SessionCategory.Kegel)
+                val mo = _motion.value?.takeIf { reading.timestampMs - it.atMs < 5_000L }
+                postureRest.add(reading.timestampMs, snapshot.heartRate, snapshot.rmssdMs, mo, _sleeping.value != null)
+                if (reading.timestampMs - postureRestSavedAt > 5 * 60_000L) {
+                    postureRestSavedAt = reading.timestampMs
+                    postureRestPrefs?.edit()?.putString("rest", postureRest.toJson())?.apply()
+                }
+                // Rest in this same posture when there's enough of it; otherwise the all-postures rest.
+                val matched = postureRest.rest(mo?.posture)
                 val st = stressTracker.update(reading.timestampMs, StressInputs(
                     hr = snapshot.heartRate, rmssd = snapshot.rmssdMs,
-                    restingHr = restingBaseline?.hr, restingRmssd = restingBaseline?.rmssdMs,
+                    restingHr = matched?.hr ?: restingBaseline?.hr, restingRmssd = matched?.rmssd ?: restingBaseline?.rmssdMs,
                     breathsPerMin = resp.breathsPerMin, motionMg = resp.motionMg,
                     pelvicKpa = _pelvic.value.average30s,
                     emgPct = _emg.value.peakPct.takeIf { _emg.value.fresh },
-                    tensionCounts = !sexual
+                    tensionCounts = !sexual,
+                    activity = mo?.activity, posture = mo?.posture, postureMatched = matched != null,
+                    shallow = resp.breathShallow
                 ))
                 _stress.value = st
                 stressVoice.onStress(reading.timestampMs, st, stressQuietReason(category, resp))
-                recorder.onHeart(snapshot, heartEngine.lastRr, st.score, resp.breathsPerMin ?: st.breathsPerMin,
-                    SessionRecorder.BodyRead(resp.motionMg, resp.strokesPerMin, resp.stroking, resp.breathHold.takeIf { resp.breathSource != null }, resp.breathSource))
+                sleepEngine.onBreath(resp.breathsPerMin)
+                recorder.onHeart(snapshot, heartEngine.lastRr, st.score, resp.breathsPerMin,
+                    SessionRecorder.BodyRead(resp.motionMg, resp.strokesPerMin, resp.stroking, resp.breathHold.takeIf { resp.breathSource != null }, resp.breathSource,
+                        mo?.posture?.name, mo?.inclineDeg, _chest.value?.depthPct))
                 val t = reading.timestampMs
                 recentRecorder.add(Metric.Hr, t, snapshot.heartRate?.toDouble())
                 recentRecorder.add(Metric.Rmssd, t, snapshot.rmssdMs)
@@ -458,10 +483,17 @@ object MonitorHub {
                 recorder.onAcc(batch)
                 batch.forEach { strokes.add(it.timestampMs, it.xMilliG, it.yMilliG, it.zMilliG) }
                 batch.lastOrNull()?.let { arousal.onStroke(it.timestampMs, strokes.latest) }
+                bodyMotion.back = com.pulsepointlabs.sarahmonitor.sleep.PositionCalibration.back.value
+                bodyMotion.right = com.pulsepointlabs.sarahmonitor.sleep.PositionCalibration.right.value
                 batch.forEach {
-                    sleepEngine.onAcc(it.timestampMs, it.xMilliG, it.yMilliG, it.zMilliG)
-                    arousal.onMotion(it.timestampMs, kotlin.math.abs(kotlin.math.sqrt(it.xMilliG.toDouble() * it.xMilliG + it.yMilliG.toDouble() * it.yMilliG + it.zMilliG.toDouble() * it.zMilliG) - 1000.0))
+                    bodyMotion.add(it.timestampMs, it.xMilliG, it.yMilliG, it.zMilliG)
+                    sleepEngine.onAcc(it.timestampMs, it.xMilliG, it.yMilliG, it.zMilliG, bodyMotion.lastMoveMg)
+                    bodyMotion.motion?.let { m -> arousal.onMotion(it.timestampMs, m.activityMg) }
                 }
+                batch.lastOrNull()?.let { arousal.onChest(it.timestampMs, bodyMotion.breath) }
+                _motion.value = bodyMotion.motion
+                _chest.value = bodyMotion.breath
+                heartEngine.setMovement(bodyMotion.motion?.activity?.label)
             }
         }
         scope.launch {

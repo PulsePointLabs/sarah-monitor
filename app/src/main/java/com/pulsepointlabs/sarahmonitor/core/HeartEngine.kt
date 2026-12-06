@@ -3,7 +3,6 @@ package com.pulsepointlabs.sarahmonitor.core
 import com.pulsepointlabs.sarahmonitor.ble.AccelerometerSample
 import com.pulsepointlabs.sarahmonitor.ble.HrReading
 import com.pulsepointlabs.sarahmonitor.hrv.HrvCalculator
-import com.pulsepointlabs.sarahmonitor.hrv.MovementAnalyzer
 import com.pulsepointlabs.sarahmonitor.hrv.PhysiologicalStressBaseline
 import com.pulsepointlabs.sarahmonitor.hrv.PhysiologicalStressEstimator
 import com.pulsepointlabs.sarahmonitor.hrv.PhysiologicalStressReading
@@ -79,8 +78,11 @@ class HeartEngine(
     @Synchronized
     fun addAccelerometer(samples: List<AccelerometerSample>) {
         estimator.addAccelerometer(samples)
-        samples.lastOrNull()?.let { lastMovement = MovementAnalyzer.classify(it.xMilliG, it.yMilliG, it.zMilliG).movementClass }
     }
+
+    /** What he's doing, from the chest strap (BodyMotion): Still, Light, Active, Walking, Vigorous. */
+    @Synchronized
+    fun setMovement(label: String?) { lastMovement = label }
 
     @Synchronized
     fun add(reading: HrReading): HeartSnapshot {

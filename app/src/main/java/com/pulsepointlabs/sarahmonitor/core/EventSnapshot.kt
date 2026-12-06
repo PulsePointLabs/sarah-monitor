@@ -39,6 +39,9 @@ object EventSnapshot {
         val resp = MonitorHub.response.value
         resp.breathsPerMin?.let { o.put("breaths_per_min", r1(it)) }
         resp.motionMg?.let { o.put("motion_mg", r1(it)) }
+        // 0.49: what he was doing and how he was positioned, from the chest strap.
+        MonitorHub.motion.value?.let { m -> o.put("activity", m.activity.label).put("posture", m.posture.label).put("incline_deg", m.inclineDeg.roundToInt()) }
+        MonitorHub.chest.value?.depthPct?.let { o.put("breath_depth_pct", it) }
         if (resp.timeline.isNotEmpty()) {
             // Without a sexual activity there's no approach, plateau or near-climax count to record (they'd read as
             // arousal in a General session).

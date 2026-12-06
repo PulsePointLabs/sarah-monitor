@@ -79,13 +79,8 @@ class PhysiologicalStressEstimatorTest {
             val timestamp = second * 1_000L
             estimator.addHeartRate(timestamp, 96)
             estimator.addRr(timestamp, if (second % 2 == 0) 860 else 900, accepted = true)
-            val z = if (second % 4 < 2) 1115 else 895
-            estimator.addAccelerometer(
-                listOf(
-                    AccelerometerSample(timestamp, 0, 0, z),
-                    AccelerometerSample(timestamp + 20, 0, 0, z)
-                )
-            )
+            // Breathing rocks the chest strap slowly (15/min, ±60 mg): not movement.
+            estimator.addAccelerometer(second(timestamp) { ms -> 960 + (60 * kotlin.math.sin(2 * Math.PI * ms / 4_000.0)).toInt() })
             reading = estimator.evaluate(timestamp)
         }
         assertTrue(
@@ -268,14 +263,14 @@ class PhysiologicalStressEstimatorTest {
             val timestamp = second * 1_000L
             estimator.addHeartRate(timestamp, hr)
             estimator.addRr(timestamp, if (second % 2 == 0) rrA else rrB, accepted = true)
-            estimator.addAccelerometer(
-                listOf(
-                    AccelerometerSample(timestamp, 0, 0, if (moving) 1500 else 1000),
-                    AccelerometerSample(timestamp + 20, 0, 0, if (moving) 1500 else 1000)
-                )
-            )
+            // 25 Hz like the strap. Still: a constant ~960 mg (his strap at rest doesn't read exactly 1000).
+            // Moving: a walking bounce (1.8 steps a second, ±400 mg).
+            estimator.addAccelerometer(second(timestamp) { ms -> if (moving) 960 + (400 * kotlin.math.sin(2 * Math.PI * ms * 1.8 / 1000.0)).toInt() else 960 })
             reading = estimator.evaluate(timestamp)
         }
         return reading
     }
+
+    /** One second of 25 Hz samples starting at [start], z from [z] (ms → mg). */
+    private fun second(start: Long, z: (Long) -> Int) = (0 until 25).map { i -> val ms = start + i * 40L; AccelerometerSample(ms, 0, 0, z(ms)) }
 }

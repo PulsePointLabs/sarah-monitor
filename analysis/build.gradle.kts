@@ -11,6 +11,7 @@ sourceSets {
             srcDir("../app/src/main/java")
             include(
                 "com/pulsepointlabs/sarahmonitor/core/BodySignals.kt",
+                "com/pulsepointlabs/sarahmonitor/core/BodyMotion.kt",
                 "com/pulsepointlabs/sarahmonitor/hrv/Hrv.kt"
             )
         }

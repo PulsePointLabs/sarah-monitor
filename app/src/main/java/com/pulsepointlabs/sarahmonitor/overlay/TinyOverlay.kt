@@ -253,7 +253,7 @@ fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
 /** Short names for the small strip (the full card has room for the long ones). */
 private fun short(label: String) = when (label.lowercase()) {
     "breathing" -> "Breath"
-    "restless" -> "Moving"
+    "activity" -> "Doing"
     "tension", "pelvic floor" -> "Pelvic"
     else -> label.take(7)
 }
@@ -392,14 +392,15 @@ private fun strip(kind: OverlayKind): Strip? {
         }
         OverlayKind.Respiration -> {
             val r by MonitorHub.response.collectAsState()
+            val mo by MonitorHub.motion.collectAsState()
             val series = rememberSeries("ov-breath-series", r.breathsPerMin)
             Strip(
                 "Breathing", "/min", r.breathsPerMin?.let { "%.0f".format(it) } ?: "--", 2, MonitorColors.pelvic,
                 series, com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-breath", r.breathsPerMin, 4.0) ?: 0.0,
                 { v -> pct(((v - 12) * 10).roundToInt()) },
                 listOfNotNull(
-                    Extra("motion", r.motionMg?.let { "%.0f mg".format(it) } ?: "--", r.motionMg?.let { pct(((it - 15) / 1.65).roundToInt()) }),
-                    Extra("breath", if (r.breathHold) "held" else "free", if (r.breathHold) MonitorColors.load else null),
+                    Extra("body", mo?.activity?.label ?: "--", null),
+                    Extra("breath", if (r.breathHold) "held" else if (r.breathShallow) "shallow" else "free", if (r.breathHold) MonitorColors.load else null),
                     Extra("strokes", r.strokesPerMin?.let { if (r.stroking == true) "${it.roundToInt()}/m" else "pause" } ?: "--")
                 )
             )

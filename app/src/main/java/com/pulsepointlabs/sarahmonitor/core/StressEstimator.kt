@@ -8,7 +8,7 @@ enum class StressLevel(val label: String) { Calm("Calm"), Mild("Mild"), Elevated
 data class StressComponent(val key: String, val label: String, val score: Int?, val detail: String) {
     companion object {
         /** Every driver, in its fixed display order. */
-        val ORDER = listOf("hrv" to "HRV", "hr" to "Heart", "breath" to "Breathing", "tension" to "Pelvic floor", "restless" to "Moving")
+        val ORDER = listOf("hrv" to "HRV", "hr" to "Heart", "breath" to "Breathing", "tension" to "Pelvic floor", "activity" to "Activity")
 
         /**
          * All drivers in a fixed order, each in its own slot whether or not it has a reading right now, so the
@@ -24,8 +24,13 @@ data class StressReading(
     /** 0–100 overall, smoothed over ~20 s. Null until there's enough to say. */
     val score: Int? = null,
     val level: StressLevel? = null,
-    /** True while you're moving enough that heart rate is mostly exertion. */
+    /** True while you're moving enough that heart rate is partly exertion. */
     val moving: Boolean = false,
+    /** What the chest strap says he's doing (0.49): context for the number, not part of it. */
+    val activity: Activity? = null,
+    val posture: Posture? = null,
+    /** HR and HRV were compared with his own rest in this same posture (not an all-postures average). */
+    val postureMatched: Boolean = false,
     /** Share (0–100 %) of the inputs that were available. */
     val confidence: Int = 0,
     val breathsPerMin: Double? = null,
@@ -40,7 +45,7 @@ data class StressInputs(
     val restingHr: Double?,
     val restingRmssd: Double?,
     val breathsPerMin: Double?,
-    /** Chest motion, dynamic milli-g (90th percentile of the last 10 s). */
+    /** Chest motion (0.49: movement-band mg, see [BodyMotion]); null without the accelerometer. */
     val motionMg: Double?,
     /** Pelvic floor above rest, kPa (30 s average). */
     val pelvicKpa: Double?,
@@ -50,7 +55,13 @@ data class StressInputs(
      * Whether pelvic-floor tension counts toward the stress score. Off in sexual and Kegel sessions (clenching there
      * is arousal or training, not stress), but the pelvic floor reading is still shown.
      */
-    val tensionCounts: Boolean = true
+    val tensionCounts: Boolean = true,
+    val activity: Activity? = null,
+    val posture: Posture? = null,
+    /** [restingHr] / [restingRmssd] are his rest in this same posture. */
+    val postureMatched: Boolean = false,
+    /** Breathing noticeably shallower than his usual (chest strap). */
+    val shallow: Boolean = false
 )
 
 /**
@@ -58,17 +69,22 @@ data class StressInputs(
  * Combines, against your own resting baseline:
  *  - HRV suppression (RMSSD below resting) — the strongest single marker
  *  - heart rate above resting that movement doesn't explain (so exercise doesn't read as stress)
- *  - faster breathing (from respiratory sinus arrhythmia in the RR intervals)
+ *  - faster breathing (chest strap, ECG or RR; see EdrEstimator.best)
  *  - muscle tension (pelvic floor pressure, EMG) when not in a sexual session
- *  - restlessness (small, frequent movement)
  * Weights are re-normalized over the inputs that are available.
+ *
+ * 0.49: movement is no longer a stress driver. Moving isn't stress; it only explains some heart rate (the allowance
+ * below) and is shown beside the number as context ("activity"). Rest is matched to posture when there's enough of
+ * it: still and upright, heart rate runs well over 10 bpm above still and lying down, so comparing upright minutes
+ * with a lying-down rest called him stressed for standing up.
  */
 object StressEstimator {
     private const val W_HRV = 0.35
     private const val W_HR = 0.25
     private const val W_BREATH = 0.2
     private const val W_TENSION = 0.1
-    private const val W_RESTLESS = 0.1
+    /** Heart rate that movement explains: about 1 bpm per 8 mg (fit on real recordings, upright, still to walking). */
+    const val MG_PER_BPM = 8.0
 
     fun level(score: Int): StressLevel = when {
         score < 25 -> StressLevel.Calm
@@ -82,19 +98,18 @@ object StressEstimator {
     /** Instantaneous (unsmoothed) estimate. */
     fun estimate(i: StressInputs): StressReading {
         val motion = i.motionMg
-        val moving = (motion ?: 0.0) >= 180
+        val moving = i.activity?.moving ?: ((motion ?: 0.0) >= Activity.LIGHT_MAX_MG)
         val hrv = if (i.rmssd != null && i.restingRmssd != null && i.restingRmssd > 3) {
             clamp((1 - i.rmssd / i.restingRmssd) / 0.6 * 100)
         } else null
-        // Movement raises HR legitimately: allow ~1 bpm per 4 mg of dynamic acceleration.
-        val allowance = (motion ?: 0.0) / 4
+        // Movement raises HR legitimately.
+        val allowance = ((motion ?: 0.0) / MG_PER_BPM).coerceAtMost(40.0)
         val hrExcess = if (i.hr != null && i.restingHr != null) i.hr - i.restingHr - allowance else null
         val hr = hrExcess?.let { clamp(it / 30 * 100) }
         val breath = i.breathsPerMin?.let { clamp((it - 12) / 10 * 100) }
         val tensionParts = listOfNotNull(i.pelvicKpa?.let { clamp(it / 2.0 * 100) }, i.emgPct?.let { clamp(it) })
         val tension = tensionParts.takeIf { it.isNotEmpty() }?.max()
-        val restless = motion?.let { m -> if (m in 15.0..180.0) clamp((m - 15) / 75 * 100) else 0.0 }
-        val parts = listOf(hrv to W_HRV, hr to W_HR, breath to W_BREATH, (if (i.tensionCounts) tension else null) to W_TENSION, restless to W_RESTLESS)
+        val parts = listOf(hrv to W_HRV, hr to W_HR, breath to W_BREATH, (if (i.tensionCounts) tension else null) to W_TENSION)
         val available = parts.filter { it.first != null }
         val weight = available.sumOf { it.second }
         // Need at least an HRV or heart-rate read to say anything.
@@ -102,13 +117,15 @@ object StressEstimator {
         val components = listOf(
             StressComponent("hrv", "HRV", hrv?.roundToInt(), i.rmssd?.let { r -> i.restingRmssd?.let { "RMSSD %.0f vs %.0f rest".format(r, it) } } ?: ""),
             StressComponent("hr", "Heart", hr?.roundToInt(), hrExcess?.let { "%+.0f bpm unexplained".format(it) } ?: ""),
-            StressComponent("breath", "Breathing", breath?.roundToInt(), i.breathsPerMin?.let { "%.0f /min".format(it) } ?: ""),
+            StressComponent("breath", "Breathing", breath?.roundToInt(), i.breathsPerMin?.let { "%.0f /min".format(it) + if (i.shallow) ", shallow" else "" } ?: ""),
             StressComponent("tension", "Pelvic floor", tension?.roundToInt(), if (i.tensionCounts) "" else "shown, not counted in this session"),
-            StressComponent("restless", "Moving", restless?.roundToInt(), motion?.let { "%.0f mg".format(it) } ?: "")
+            // Context only (no score): what he's doing and how he's positioned.
+            StressComponent("activity", "Activity", null, listOfNotNull(i.activity?.label, i.posture?.label).joinToString(" · "))
         )
         return StressReading(
             score = score?.roundToInt(), level = score?.let { level(it.roundToInt()) }, moving = moving,
-            confidence = (weight * 100).roundToInt(), breathsPerMin = i.breathsPerMin, components = components
+            confidence = (weight * 100).roundToInt(), breathsPerMin = i.breathsPerMin, components = components,
+            activity = i.activity, posture = i.posture, postureMatched = i.postureMatched
         )
     }
 }

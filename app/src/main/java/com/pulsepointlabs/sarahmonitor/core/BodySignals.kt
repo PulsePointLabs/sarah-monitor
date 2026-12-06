@@ -80,8 +80,11 @@ class StrokeDetector {
     }
 }
 
-/** Breathing at a moment: rate, whether he's holding his breath, and where it came from. */
-data class BreathRead(val perMin: Double?, val holding: Boolean, val source: String)
+/**
+ * Breathing at a moment: rate, whether he's holding his breath, and where it came from ("chest", "ecg", "rr",
+ * "mic"). [shallow]: noticeably shallower than his usual in this posture (chest strap only).
+ */
+data class BreathRead(val perMin: Double?, val holding: Boolean, val source: String, val shallow: Boolean = false)
 
 /**
  * Breathing derived from the ECG (ECG-derived respiration): each breath changes the heart's electrical axis and the
@@ -207,19 +210,26 @@ class EdrEstimator {
         const val PEAK_CLEAR = 8.0
 
         /**
-         * The breathing rate to use: ECG-derived when there is one, then chest motion, then the RR-based estimate.
-         * When the ECG rate is far above the heart-rhythm one (the ECG read fails high, the heart rhythm doesn't),
-         * the heart-rhythm one wins.
+         * The breathing rate to use (0.49). A plugged-in chest mic first. Then, while he's still, the chest wall
+         * itself (the strap's accelerometer, [ChestBreath]): it's the most direct measure, and it's the one that
+         * can tell a held breath — the ECG and RR methods kept "finding" a rate (often ~10–24/min) while he wasn't
+         * breathing. On his recordings lying still, chest and ECG agree within 15% about 85–92% of the time.
+         * While he moves the chest can't be read, so the ECG rate, checked against the heart-rhythm one, then that.
          */
-        fun best(ecg: BreathRead?, chest: Double?, rr: Double?, mic: Double? = null): BreathRead? = when {
-            // A plugged-in mic on his chest hears each breath directly: when it has a rhythm, it's the one source.
-            mic != null -> BreathRead(mic, ecg?.holding ?: false, "mic")
-            ecg?.perMin != null && rr != null && ecg.perMin > rr * 1.5 -> BreathRead(rr, ecg.holding, "rr")
-            ecg?.perMin != null -> ecg
-            chest != null -> BreathRead(chest, ecg?.holding ?: false, "chest")
-            rr != null -> BreathRead(rr, ecg?.holding ?: false, "rr")
-            ecg != null -> ecg
-            else -> null
+        fun best(ecg: BreathRead?, chest: ChestBreath?, rr: Double?, mic: Double? = null): BreathRead? {
+            val still = chest?.usable == true
+            return when {
+                mic != null -> BreathRead(mic, (still && chest!!.holding) || (!still && ecg?.holding == true), "mic")
+                still && chest!!.holding -> BreathRead(null, true, "chest")
+                still && chest!!.perMin != null -> BreathRead(chest.perMin, false, "chest", chest.shallow)
+                // Still but no clear chest rhythm: the ECG / RR read, minus the ECG's own hold call (the chest
+                // would have seen a hold).
+                ecg?.perMin != null && rr != null && ecg.perMin > rr * 1.5 -> BreathRead(rr, false, "rr")
+                ecg?.perMin != null -> ecg.copy(holding = ecg.holding && !still)
+                rr != null -> BreathRead(rr, false, "rr")
+                ecg != null -> ecg.copy(holding = ecg.holding && !still)
+                else -> null
+            }
         }
     }
 }

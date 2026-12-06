@@ -60,7 +60,11 @@ data class HrSampleEntity(
     val stress: Int? = null,
     /** Breathing rate (breaths/min): from the ECG (0.38+), else chest motion, else the RR intervals. */
     val breathsPerMin: Double? = null,
-    /** Chest-strap motion, 90th percentile of dynamic acceleration over the last seconds (milli-g). 0.38+. */
+    /**
+     * Chest-strap motion, milli-g. 0.38–0.48: 90th percentile of | |a| − 1000 | over 10 s (carried a 40–60 mg offset
+     * from the strap's calibration). 0.49+: 10 s mean of the 1 Hz high-passed acceleration (gravity and breathing
+     * taken out; still ≈ 3–12). Check the app version before comparing across versions.
+     */
     val motionMg: Double? = null,
     /** Strokes per minute while stroking (chest accelerometer rhythm); null when not stroking. 0.38+. */
     val strokesPerMin: Double? = null,
@@ -68,8 +72,14 @@ data class HrSampleEntity(
     val stroking: Boolean? = null,
     /** Breath held (ECG-derived respiration flat for 8 s+). 0.38+. */
     val breathHold: Boolean? = null,
-    /** Where [breathsPerMin] came from: "ecg", "chest" or "rr". 0.38+. */
-    val breathSource: String? = null
+    /** Where [breathsPerMin] came from: "chest" (0.49+), "ecg", "rr" or "mic". 0.38+. */
+    val breathSource: String? = null,
+    /** Posture from the strap: Upright, Reclined, Back, Right, Left, Front. 0.49+. */
+    val posture: String? = null,
+    /** Trunk angle from upright, degrees (0 upright, 90 flat). 0.49+. */
+    val inclineDeg: Double? = null,
+    /** Breathing depth from the chest wall, % of his usual in that posture. 0.49+. */
+    val breathDepthPct: Int? = null
 )
 
 @Entity(tableName = "rr_samples", indices = [Index("sessionId", "timestampMs")])
@@ -260,7 +270,7 @@ interface SessionDao {
 
 @Database(
     entities = [SessionEntity::class, HrSampleEntity::class, RrEntity::class, PelvicSampleEntity::class, EcgChunkEntity::class, MarkerEntity::class, EmgSampleEntity::class, SensorEventEntity::class, AccChunkEntity::class],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class SessionDatabase : RoomDatabase() {
@@ -281,6 +291,15 @@ abstract class SessionDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `markers` ADD COLUMN `uncertaintyS` INTEGER")
                 db.execSQL("CREATE TABLE IF NOT EXISTS `sensor_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sessionId` TEXT NOT NULL, `timestampMs` INTEGER NOT NULL, `device` TEXT NOT NULL, `kind` TEXT NOT NULL, `detail` TEXT NOT NULL)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_sensor_events_sessionId_timestampMs` ON `sensor_events` (`sessionId`, `timestampMs`)")
+            }
+        }
+
+        /** 0.49.0: posture, trunk angle and breathing depth per second. Additive only. */
+        val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `hr_samples` ADD COLUMN `posture` TEXT")
+                db.execSQL("ALTER TABLE `hr_samples` ADD COLUMN `inclineDeg` REAL")
+                db.execSQL("ALTER TABLE `hr_samples` ADD COLUMN `breathDepthPct` INTEGER")
             }
         }
 
@@ -337,7 +356,7 @@ abstract class SessionDatabase : RoomDatabase() {
         }
         fun get(context: Context): SessionDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, SessionDatabase::class.java, "sarah_monitor_sessions.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 .build().also { instance = it }
         }
     }

@@ -34,7 +34,10 @@ class SleepTest {
         assertEquals(BodyPosition.Front, SleepMath.position(doubleArrayOf(0.0, 50.0, -990.0), back, right))
         assertEquals(BodyPosition.Left, SleepMath.position(doubleArrayOf(-980.0, 0.0, 100.0), back, right))
         assertEquals(BodyPosition.Upright, SleepMath.position(doubleArrayOf(0.0, 1000.0, 0.0), back, right))
-        assertEquals(BodyPosition.Unknown, SleepMath.position(doubleArrayOf(0.0, 1000.0, 0.0), null, right))
+        // 0.49: without calibration, the strap's usual axes (upright −x, back +z, right side +y).
+        assertEquals(BodyPosition.Right, SleepMath.position(doubleArrayOf(0.0, 1000.0, 0.0), null, right))
+        assertEquals(BodyPosition.Upright, SleepMath.position(doubleArrayOf(-960.0, 0.0, 80.0), null, null))
+        assertEquals(BodyPosition.Back, SleepMath.position(doubleArrayOf(-150.0, 0.0, 950.0), null, null))
     }
 
     @Test

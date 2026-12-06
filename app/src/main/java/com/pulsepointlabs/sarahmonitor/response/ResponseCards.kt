@@ -476,13 +476,12 @@ fun RespirationCard() {
         CardTitle("Respiration", MonitorColors.pelvic, "/min")
         BigReading(st.breathsPerMin?.let { "%.0f".format(it) } ?: "--", MonitorColors.pelvic, Modifier.fillMaxWidth().weight(1f), maxChars = 2)
         Row(Modifier.fillMaxWidth()) {
-            val m = st.motionMg
-            Stat("Motion", m?.let { "%.0f mg".format(it) } ?: "--", when {
-                m == null -> MonitorColors.label; m >= 180 -> MonitorColors.alarm; m >= 90 -> MonitorColors.warn; else -> MonitorColors.good
-            }, Modifier.weight(1f))
+            // What he's doing (Still, Light, Active, Walking), plain: moving isn't a warning.
+            val mo by MonitorHub.motion.collectAsState()
+            Stat("Activity", mo?.activity?.label ?: "--", MonitorColors.label, Modifier.weight(1f))
             // Stroking rate from the chest strap, and a held breath (always shown; "--" without a reading).
             Stat("Strokes", when (st.stroking) { true -> st.strokesPerMin?.let { "%.0f".format(it) } ?: "--"; false -> "pause"; null -> "--" }, MonitorColors.load, Modifier.weight(1f))
-            Stat("Breath", if (st.breathSource == null) "--" else if (st.breathHold) "held" else "free", if (st.breathHold) ClimaxPink else MonitorColors.pelvic, Modifier.weight(1f))
+            Stat("Breath", if (st.breathSource == null) "--" else if (st.breathHold) "held" else if (st.breathShallow) "shallow" else "free", if (st.breathHold) ClimaxPink else MonitorColors.pelvic, Modifier.weight(1f))
         }
     }
 }

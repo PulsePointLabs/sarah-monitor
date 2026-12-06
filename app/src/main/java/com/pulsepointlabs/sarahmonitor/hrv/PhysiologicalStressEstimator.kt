@@ -89,6 +89,7 @@ class PhysiologicalStressEstimator(
     private var rrChainBroken = true
     private val rrAcceptance = ArrayDeque<TimedAcceptance>()
     private val motion = ArrayDeque<TimedMotion>()
+    private val movement = MovementTracker()
     private val baselineCandidates = ArrayDeque<WindowMetrics>()
     private var lastBaselineCandidateMs = Long.MIN_VALUE
     private var lastBaselineAdaptMs = Long.MIN_VALUE
@@ -133,13 +134,8 @@ class PhysiologicalStressEstimator(
     @Synchronized
     fun addAccelerometer(samples: List<AccelerometerSample>) {
         samples.forEach { sample ->
-            val movement = MovementAnalyzer.classify(sample.xMilliG, sample.yMilliG, sample.zMilliG)
-            motion.addLast(
-                TimedMotion(
-                    timestampMs = sample.timestampMs,
-                    quietMotion = movement.dynamicMagnitudeMilliG <= QUIET_DYNAMIC_MG
-                )
-            )
+            val move = movement.add(sample.timestampMs, sample.xMilliG, sample.yMilliG, sample.zMilliG)
+            motion.addLast(TimedMotion(timestampMs = sample.timestampMs, quietMotion = move <= QUIET_DYNAMIC_MG))
         }
         samples.lastOrNull()?.timestampMs?.let(::trim)
     }
@@ -403,7 +399,8 @@ class PhysiologicalStressEstimator(
         const val MAX_BUFFER_MS = 3 * 60_000L
         const val MIN_LOW_MOTION_PERCENT = 72.0
         const val MIN_RR_ACCEPTANCE_PERCENT = 95.0
-        const val QUIET_DYNAMIC_MG = 140.0
+        /** Per-sample movement (gravity removed, 0.49) at or under this counts as quiet. Was 140 on the old reading, which carried a ~40–60 mg offset. */
+        const val QUIET_DYNAMIC_MG = 60.0
         const val MAX_NEIGHBOUR_SLACK_MS = 2_000L
         // RMSSD from a handful of differences is noise; a minute of clean rhythm gives dozens.
         const val MIN_RMSSD_DIFFERENCES = 20

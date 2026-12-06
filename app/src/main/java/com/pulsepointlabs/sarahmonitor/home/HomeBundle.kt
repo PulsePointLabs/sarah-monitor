@@ -34,8 +34,8 @@ object HomeBundle {
         File(dir, "sensor_events.json").writeText(JSONArray(events.map(::eventJson)).toString()); add(File(dir, "sensor_events.json"))
 
         dao.getHr(s.id).takeIf { it.isNotEmpty() }?.let { rows ->
-            csv(File(dir, "hr.csv.gz"), "timestampMs,bpm,rmssdMs,sdnnMs,pnn50Percent,load,contact,stress,breathsPerMin,motionMg,strokesPerMin,stroking,breathHold,breathSource") { w ->
-                rows.forEach { r -> w.row(r.timestampMs, r.bpm, r.rmssdMs, r.sdnnMs, r.pnn50Percent, r.load, r.contact, r.stress, r.breathsPerMin, r.motionMg, r.strokesPerMin, r.stroking, r.breathHold, r.breathSource) }
+            csv(File(dir, "hr.csv.gz"), "timestampMs,bpm,rmssdMs,sdnnMs,pnn50Percent,load,contact,stress,breathsPerMin,motionMg,strokesPerMin,stroking,breathHold,breathSource,posture,inclineDeg,breathDepthPct") { w ->
+                rows.forEach { r -> w.row(r.timestampMs, r.bpm, r.rmssdMs, r.sdnnMs, r.pnn50Percent, r.load, r.contact, r.stress, r.breathsPerMin, r.motionMg, r.strokesPerMin, r.stroking, r.breathHold, r.breathSource, r.posture, r.inclineDeg, r.breathDepthPct) }
             }
             add(File(dir, "hr.csv.gz"))
         }

@@ -145,7 +145,11 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
     }
 
     /** What the strap's motion and breathing read at this heartbeat packet (0.38+). */
-    data class BodyRead(val motionMg: Double? = null, val strokesPerMin: Double? = null, val stroking: Boolean? = null, val breathHold: Boolean? = null, val breathSource: String? = null)
+    data class BodyRead(
+        val motionMg: Double? = null, val strokesPerMin: Double? = null, val stroking: Boolean? = null, val breathHold: Boolean? = null, val breathSource: String? = null,
+        /** 0.49: posture (Posture name), trunk angle from upright (degrees), breathing depth as % of his usual in that posture. */
+        val posture: String? = null, val inclineDeg: Double? = null, val breathDepthPct: Int? = null
+    )
 
     fun onHeart(snapshot: HeartSnapshot, rrRows: List<RrSampleEntity>, stress: Int? = null, breathsPerMin: Double? = null, body: BodyRead = BodyRead()) {
         val session = _active.value ?: return
@@ -156,7 +160,8 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
                 sessionId = session.id, timestampMs = t, bpm = bpm, rmssdMs = snapshot.rmssdMs, sdnnMs = snapshot.sdnnMs,
                 pnn50Percent = snapshot.pnn50Percent, load = snapshot.load.score, contact = snapshot.contact,
                 stress = stress, breathsPerMin = breathsPerMin,
-                motionMg = body.motionMg, strokesPerMin = body.strokesPerMin, stroking = body.stroking, breathHold = body.breathHold, breathSource = body.breathSource
+                motionMg = body.motionMg, strokesPerMin = body.strokesPerMin, stroking = body.stroking, breathHold = body.breathHold, breathSource = body.breathSource,
+                posture = body.posture, inclineDeg = body.inclineDeg?.let { Math.round(it * 10) / 10.0 }, breathDepthPct = body.breathDepthPct
             )
             rrRows.forEach {
                 rr += RrEntity(

@@ -9,7 +9,30 @@ data class MovementSampleMetrics(
     val movementClass: String
 )
 
-/** Same movement classes as SarahVS (H10 accelerometer, milli-g). */
+/**
+ * Per-sample movement with gravity taken out (0.49): each axis high-passed at 1 Hz, then the 3-D size. The old
+ * |acceleration| − 1000 mg read 40+ mg standing still, because the H10 doesn't read exactly 1 g at rest.
+ */
+class MovementTracker(private val rateHz: Double = 25.0) {
+    private val f = Array(3) { com.pulsepointlabs.sarahmonitor.core.Biquad.highPass(1.0, rateHz) }
+    private var lastT = Long.MIN_VALUE
+    private var warm = 0
+
+    /** Movement for this sample, mg (0 while the filter settles after a start or a gap). */
+    fun add(t: Long, x: Int, y: Int, z: Int): Double {
+        val a = doubleArrayOf(x.toDouble(), y.toDouble(), z.toDouble())
+        if (lastT == Long.MIN_VALUE || t - lastT > 1_000L || t < lastT) {
+            for (k in 0..2) { f[k].reset(); f[k].prime(a[k], highPass = true) }
+            warm = 0
+        }
+        lastT = t
+        var m2 = 0.0
+        for (k in 0..2) { val h = f[k].step(a[k]); m2 += h * h }
+        return if (warm < rateHz.toInt()) { warm++; 0.0 } else sqrt(m2)
+    }
+}
+
+/** Movement classes for the old per-sample reading (kept for old recordings' labels). */
 object MovementAnalyzer {
     const val LOW_MOTION_DYNAMIC_MG = 90.0
     const val MILD_MOTION_DYNAMIC_MG = 180.0

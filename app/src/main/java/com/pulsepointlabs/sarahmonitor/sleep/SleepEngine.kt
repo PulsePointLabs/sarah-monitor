@@ -16,7 +16,7 @@ import kotlin.math.sqrt
 
 enum class SleepStage(val label: String, val lane: Int) { Wake("Awake", 0), Rem("REM", 1), Light("Light", 2), Deep("Deep", 3) }
 
-enum class BodyPosition(val label: String) { Back("Back"), Front("Front"), Left("Left side"), Right("Right side"), Upright("Upright"), Unknown("—") }
+enum class BodyPosition(val label: String) { Back("Back"), Front("Front"), Left("Left side"), Right("Right side"), Upright("Upright"), Reclined("Reclined"), Unknown("—") }
 
 /** 30 s of night. */
 data class SleepEpoch(
@@ -76,23 +76,29 @@ object PositionCalibration {
 }
 
 object SleepMath {
+    const val MOVING_MG = 35.0
+    const val DEEP_STILL_MG = 12.0
+    const val REM_STILL_MG = 18.0
     /** 7.2 breaths/min: below this, RR rhythm is dominated by ~0.1 Hz blood-pressure (Mayer) waves. */
     private const val LOW_HZ = 0.12
     fun unit(v: DoubleArray): DoubleArray { val n = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).takeIf { it > 1e-9 } ?: 1.0; return doubleArrayOf(v[0] / n, v[1] / n, v[2] / n) }
     fun dot(a: DoubleArray, b: DoubleArray) = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
     fun angle(a: DoubleArray, b: DoubleArray) = Math.toDegrees(acos(dot(unit(a), unit(b)).coerceIn(-1.0, 1.0)))
 
-    /** Body position from the gravity vector, using the calibrated back and right-side references. */
-    fun position(g: DoubleArray, back: DoubleArray?, right: DoubleArray?): BodyPosition {
-        if (back == null || right == null) return BodyPosition.Unknown
-        val candidates = listOf(
-            BodyPosition.Back to back, BodyPosition.Front to back.map { -it }.toDoubleArray(),
-            BodyPosition.Right to right, BodyPosition.Left to right.map { -it }.toDoubleArray()
-        )
-        val (best, ang) = candidates.map { it.first to angle(g, it.second) }.minBy { it.second }
-        // Far from every lying direction → gravity runs head-to-foot: sitting/standing.
-        return if (ang > 55) BodyPosition.Upright else best
-    }
+    /**
+     * Body position from the gravity vector (0.49: the same posture read as the rest of the app, see Postures):
+     * the calibrated back and right-side references when set, otherwise the strap's usual axes, so it works on
+     * nights without calibrating too.
+     */
+    fun position(g: DoubleArray, back: DoubleArray?, right: DoubleArray?): BodyPosition =
+        when (com.pulsepointlabs.sarahmonitor.core.Postures.read(g, back, right).posture) {
+            com.pulsepointlabs.sarahmonitor.core.Posture.Upright -> BodyPosition.Upright
+            com.pulsepointlabs.sarahmonitor.core.Posture.Reclined -> BodyPosition.Reclined
+            com.pulsepointlabs.sarahmonitor.core.Posture.Back -> BodyPosition.Back
+            com.pulsepointlabs.sarahmonitor.core.Posture.Front -> BodyPosition.Front
+            com.pulsepointlabs.sarahmonitor.core.Posture.Left -> BodyPosition.Left
+            com.pulsepointlabs.sarahmonitor.core.Posture.Right -> BodyPosition.Right
+        }
 
     /**
      * Breathing rate from respiratory sinus arrhythmia: the RR tachogram resampled at 4 Hz, detrended, and the
@@ -156,12 +162,14 @@ object SleepMath {
             val hrSd = if (wHr.size >= 3) sqrt(wHr.map { (it - wHr.average()).let { d -> d * d } }.average()) else 0.0
             val br = window.mapNotNull { it.breathsPerMin }
             val brCv = if (br.size >= 3) sqrt(br.map { (it - br.average()).let { d -> d * d } }.average()) / br.average() else 0.0
-            val moving = e.movementMg > 60 || window.count { it.movementMg > 60 } >= 3
+            // 0.49 movement (gravity and breathing taken out): lying still on his nights is 4–12 mg (90th
+            // percentile over 30 s), turning over 50+. The old numbers carried a ~40 mg offset.
+            val moving = e.movementMg > MOVING_MG || window.count { it.movementMg > MOVING_MG } >= 3
             val hr = e.hr ?: hrMed
             when {
                 e.position == BodyPosition.Upright || moving || hr > hrMed + 12 -> SleepStage.Wake
-                hr <= hrLow + 0.5 && (e.rmssd ?: 0.0) >= rmHigh && hrSd < 2.5 && brCv < 0.12 && e.movementMg < 25 -> SleepStage.Deep
-                hrSd >= 3.0 && (e.rmssd ?: rmMed) <= rmMed && e.movementMg < 35 && (brCv >= 0.12 || br.size < 3) -> SleepStage.Rem
+                hr <= hrLow + 0.5 && (e.rmssd ?: 0.0) >= rmHigh && hrSd < 2.5 && brCv < 0.12 && e.movementMg < DEEP_STILL_MG -> SleepStage.Deep
+                hrSd >= 3.0 && (e.rmssd ?: rmMed) <= rmMed && e.movementMg < REM_STILL_MG && (brCv >= 0.12 || br.size < 3) -> SleepStage.Rem
                 else -> SleepStage.Light
             }
         }
@@ -241,7 +249,13 @@ class SleepEngine {
     @Synchronized
     fun epochs(): List<SleepEpoch> = epochs.toList()
 
-    private fun clearEpoch() { hr.clear(); rr.clear(); dyn.clear(); grav.fill(0.0); gravN = 0 }
+    private fun clearEpoch() { hr.clear(); rr.clear(); dyn.clear(); grav.fill(0.0); gravN = 0; breaths.clear() }
+
+    private val breaths = mutableListOf<Double>()
+
+    /** The app's best breathing rate right now (chest wall when still, else ECG / heart rhythm). */
+    @Synchronized
+    fun onBreath(perMin: Double?) { if (startMs != null && perMin != null) breaths += perMin }
 
     @Synchronized
     fun onHeart(t: Long, bpm: Int?, cleanRr: List<Int>) {
@@ -253,14 +267,14 @@ class SleepEngine {
         while (rrRecent.size > 160) rrRecent.removeFirst()
     }
 
+    /** [moveMg]: this sample's movement with gravity and breathing taken out (BodyMotion). */
     @Synchronized
-    fun onAcc(t: Long, x: Int, y: Int, z: Int) {
+    fun onAcc(t: Long, x: Int, y: Int, z: Int, moveMg: Double) {
         // Keep the latest orientation for calibration taps even when sleep mode is off.
         lastGravity = doubleArrayOf(x.toDouble(), y.toDouble(), z.toDouble())
         if (startMs == null) return
         roll(t)
-        val m = sqrt(x.toDouble() * x + y.toDouble() * y + z.toDouble() * z)
-        dyn += abs(m - 1000.0)
+        dyn += moveMg
         grav[0] += x; grav[1] += y; grav[2] += z; gravN++
     }
 
@@ -279,7 +293,7 @@ class SleepEngine {
                 // 90th percentile of dynamic acceleration: brief turns count, sensor noise doesn't.
                 dyn.sorted().let { if (it.isEmpty()) 0.0 else it[(it.size * 0.9).toInt().coerceAtMost(it.size - 1)] },
                 g?.let { SleepMath.position(it, PositionCalibration.back.value, PositionCalibration.right.value) } ?: BodyPosition.Unknown,
-                SleepMath.breathsFromRr(rrRecent.toList())
+                breaths.takeIf { it.size >= 5 }?.sorted()?.let { it[it.size / 2] } ?: SleepMath.breathsFromRr(rrRecent.toList())
             )
         }
         clearEpoch()
