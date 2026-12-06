@@ -270,5 +270,8 @@ fun SarahVoiceSection() {
         }
         ChoiceRow { ChoiceChip("▶ Test voice", false, color) { MonitorHub.audio.testVoice() } }
         if (problem != null) Text(problem!!, color = MonitorColors.warn, fontSize = 13.sp)
+        // Kept after she's back to her HD voice, so a drift to the phone's voice can be explained afterward.
+        val fellBack by com.pulsepointlabs.sarahmonitor.audio.SarahVoice.lastFallback.collectAsState()
+        if (problem == null && fellBack != null) Text(fellBack!!, color = MonitorColors.label, fontSize = 13.sp)
     }
 }

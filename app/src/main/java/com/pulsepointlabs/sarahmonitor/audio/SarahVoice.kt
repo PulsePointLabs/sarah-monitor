@@ -52,11 +52,24 @@ class SarahVoice(context: Context) {
         val key = VoiceSettings.apiKey(app)
         var problem: String? = null
         if (engine == VoiceEngine.Sarah && key.isNotBlank()) {
-            val clip = runCatching { clip(text, key) }.onFailure { problem = it.message }.getOrNull()
+            // 0.50.1: one slow or failed request used to switch her to the phone's voice for that line (she drifted
+            // between the two). Now a failed request is tried again, with more time, before falling back; a key OpenAI
+            // rejects isn't retried. Being cut off ("Sarah, …") is never a failure: she just stops.
+            var clip: File? = null
+            for (attempt in 1..ATTEMPTS) {
+                try { clip = clip(text, key, attempt); break }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) {
+                    problem = e.message ?: "Sarah's voice: no connection"
+                    if (e is Rejected) break
+                    if (attempt < ATTEMPTS) kotlinx.coroutines.delay(500L)
+                }
+            }
             if (clip != null) {
                 playFile(clip, volume)
                 return null
             }
+            noteFallback(problem ?: "Sarah's voice: no connection")
         } else if (engine == VoiceEngine.Sarah) {
             problem = "No OpenAI key saved — using the Android voice"
         }
@@ -64,7 +77,10 @@ class SarahVoice(context: Context) {
         return problem
     }
 
-    private suspend fun clip(text: String, apiKey: String): File = withContext(Dispatchers.IO) {
+    /** OpenAI turned the key down: trying again won't help. */
+    private class Rejected(message: String) : IllegalStateException(message)
+
+    private suspend fun clip(text: String, apiKey: String, attempt: Int = 1): File = withContext(Dispatchers.IO) {
         val name = MessageDigest.getInstance("SHA-1").digest("$MODEL|$VOICE|$SPEED|$text".toByteArray())
             .joinToString("") { "%02x".format(it) }
         val file = File(cacheDir, "$name.mp3")
@@ -79,17 +95,18 @@ class SarahVoice(context: Context) {
         val c = URL(ENDPOINT).openConnection() as HttpURLConnection
         try {
             c.requestMethod = "POST"
-            c.connectTimeout = 8_000
-            c.readTimeout = 20_000
+            // The second try gets more time (a long reply on a busy connection).
+            c.connectTimeout = if (attempt == 1) 8_000 else 12_000
+            c.readTimeout = if (attempt == 1) 20_000 else 35_000
             c.doOutput = true
             c.setRequestProperty("Authorization", "Bearer $apiKey")
             c.setRequestProperty("Content-Type", "application/json")
             c.outputStream.use { it.write(body.toByteArray()) }
             val code = c.responseCode
+            if (code == 401) throw Rejected("Sarah's voice: OpenAI key rejected")
             if (code !in 200..299) {
                 throw IllegalStateException(
                     when (code) {
-                        401 -> "Sarah's voice: OpenAI key rejected"
                         429 -> "Sarah's voice: rate limit or no OpenAI credit"
                         else -> "Sarah's voice: OpenAI error $code"
                     }
@@ -197,6 +214,12 @@ class SarahVoice(context: Context) {
         else @Suppress("DEPRECATION") audioManager.abandonAudioFocus(null)
     }
 
+    /** When she last had to use the phone's voice instead, and why (kept, so Settings can show it). */
+    private fun noteFallback(why: String) {
+        val time = java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date())
+        lastFallback.value = "Used the phone's voice at $time: ${why.removePrefix("Sarah's voice: ")}"
+    }
+
     fun release() {
         tts?.shutdown()
         tts = null
@@ -209,6 +232,10 @@ class SarahVoice(context: Context) {
         const val VOICE = "nova"
         const val SPEED = 0.96
         private const val MAX_CACHED = 300
+        /** Tries at the HD voice before the phone's voice stands in. */
+        private const val ATTEMPTS = 2
+        /** The last time (and reason) the phone's voice stood in for hers. */
+        val lastFallback = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
         /** Her MediaHold name while she's speaking with media paused. */
         private const val HOLD = "sarah-voice"
     }
