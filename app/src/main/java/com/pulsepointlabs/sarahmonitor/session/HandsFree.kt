@@ -430,8 +430,48 @@ class HandsFree(
         },
         nameOnlyAllowed = { !handling && runCatching { !com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.speaking.value }.getOrDefault(true) },
         // Notes without her name only while recording; between sessions only "Sarah, …" wakes her.
-        ambient = { HandsFreeSettings.alwaysListen.value && recordingNow }
+        ambient = { HandsFreeSettings.alwaysListen.value && recordingNow },
+        onResume = { carryOn() }
     )
+
+    // ---- He only paused: the note isn't final until she acts on it ----
+    private val commitLock = Any()
+    /** Which note is being handled; bumped when he carries on with it, so the abandoned run can't act. */
+    @Volatile private var noteGen = 0
+    /** She's already spoken, filed or changed something for the current note: too late to take it back. */
+    private var committed = false
+    private var noteJob: Job? = null
+    private class NoteRun(val gen: Int) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+        companion object Key : kotlin.coroutines.CoroutineContext.Key<NoteRun>
+    }
+
+    /**
+     * Called (from the mic thread) when he keeps talking after a note ended. Until she has said or done anything with
+     * it, she drops this run and keeps listening: the whole thing is transcribed and answered once he's really done.
+     */
+    private fun carryOn(): Boolean = synchronized(commitLock) {
+        if (!handling || committed) return false
+        if (runCatching { com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.speaking.value }.getOrDefault(false)) return false
+        noteGen++
+        noteJob?.cancel(); noteJob = null
+        handling = false
+        if (!quietCue) {
+            com.pulsepointlabs.sarahmonitor.audio.MediaHold.acquire(HOLD)
+            holdWatchdog?.cancel()
+            holdWatchdog = scope.launch { delay(150_000L); com.pulsepointlabs.sarahmonitor.audio.MediaHold.release(HOLD) }
+        }
+        _status.value = _status.value.copy(message = "Still listening… take your time")
+        true
+    }
+
+    /** The point of no return for this note (right before she speaks, files it or changes a setting). */
+    private suspend fun commit() {
+        val gen = kotlin.coroutines.coroutineContext[NoteRun]?.gen ?: return
+        synchronized(commitLock) {
+            if (gen != noteGen) throw kotlinx.coroutines.CancellationException("he kept talking")
+            committed = true
+        }
+    }
 
     /** A recording is running (she may also be listening between recordings, for her name only). */
     @Volatile private var recordingNow = false
@@ -544,10 +584,14 @@ class HandsFree(
     private fun phrase(pcm: ShortArray, at: Long, offline: String, ambient: Boolean) {
         _status.value = _status.value.copy(message = "Writing it down…")
         letGo()
+        val gen = synchronized(commitLock) { committed = false; ++noteGen }
         handling = true
         quietCue = ambient
-        scope.launch {
-            try { transcribeAndHandle(pcm, at, offline, ambient) } finally { handling = false; quietCue = false; letGo() }
+        noteJob = scope.launch(NoteRun(gen)) {
+            try { transcribeAndHandle(pcm, at, offline, ambient) } finally {
+                // A run he carried on from (superseded) leaves the new note's state alone.
+                if (gen == noteGen) { handling = false; quietCue = false; letGo() }
+            }
         }
     }
 
@@ -586,6 +630,7 @@ class HandsFree(
             "landmark" -> m.landmark?.let { l -> SpokenEvent(setOf("landmark"), null, "At the $l (answering Sarah).", "procedure_step", null, l, "The $l.", "answer", m) }
             else -> null
         } ?: return false
+        commit()
         mark(at, event, raw, heardBy)
         endCue()
         speak(event.confirm)
@@ -595,6 +640,7 @@ class HandsFree(
 
     private suspend fun handle(command: String, at: Long, raw: String, heardBy: String) {
         if (VoiceCommand.endsSession(command)) {
+            commit()
             endCue()
             if (!recordingNow) { speak("Nothing's recording right now."); _status.value = _status.value.copy(message = idleMessage()); return }
             speak("Okay. Ending the session.")
@@ -603,6 +649,7 @@ class HandsFree(
             return
         }
         if (VoiceCommand.undoes(command)) {
+            commit()
             endCue()
             // Right after a settings change, "undo" puts the settings back.
             com.pulsepointlabs.sarahmonitor.core.SarahControls.undoRecent(context)?.let { back ->
@@ -620,12 +667,14 @@ class HandsFree(
             return
         }
         if (VoiceCommand.dismisses(command)) {
+            commit()
             endCue()
             _status.value = _status.value.copy(message = idleMessage())
             return
         }
         // "Hide the overlays", "louder", "mute the alerts": a settings change, not a note.
-        com.pulsepointlabs.sarahmonitor.core.SarahControls.handle(context, command)?.let { o ->
+        com.pulsepointlabs.sarahmonitor.core.SarahControls.handle(context, command, beforeApply = { commit() })?.let { o ->
+            commit()
             endCue()
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = if (o.changed) "Set: ${o.summary}" else o.summary)
             if (o.changed) settingsChanged(o.summary)
@@ -639,6 +688,7 @@ class HandsFree(
         com.pulsepointlabs.sarahmonitor.core.SarahControls.forgetUndo()
         // Between recordings there's no session to file a note in: she just talks with him (and remembers it).
         if (!recordingNow) {
+            commit()
             endCue()
             _status.value = _status.value.copy(message = "Thinking…")
             val said = VoiceCommand.tidy(command)
@@ -660,11 +710,13 @@ class HandsFree(
                 ?.let { VoiceCommand.parseClaude(it, command, ids, g) }
                 ?: VoiceCommand.parseLocal(command, ids, g)
         }
+        try {
         // A question, plainly worded as one ("how long have I been holding?"): answer it right away.
         if (ProcedureLog.isQuestion(command)) {
             endCue()
             _status.value = _status.value.copy(message = "Thinking about your question…")
             val reply = answer(command)
+            commit()
             speak(reply ?: "Sorry, I couldn't work that out just now.")
             val sorted = sorting.await()
             mark(at, sorted.copy(types = (sorted.types - "event") + "question", question = true, answer = reply), raw, heardBy)
@@ -675,6 +727,7 @@ class HandsFree(
             // Talk mode: she answers like herself, repeating any numbers (read on the phone, so she needn't wait).
             _status.value = _status.value.copy(message = "Writing it down…")
             val reply = chat(command, "", ProcedureLog.parseLocal(command).spoken().ifBlank { null })
+            commit()
             endCue()
             if (reply != null) speak(reply)
             val sorted = sorting.await()
@@ -684,11 +737,16 @@ class HandsFree(
             return
         } else {
             val sorted = sorting.await()
+            commit()
             mark(at, sorted, raw, heardBy)
             endCue()
             if (HandsFreeSettings.sayBack.value) speak(sorted.confirm)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             followUpFor(sorted)
+        }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // He carried on: the filing call for the half-note isn't needed.
+            sorting.cancel(); throw e
         }
     }
 

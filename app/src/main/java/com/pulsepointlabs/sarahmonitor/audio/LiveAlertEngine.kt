@@ -17,6 +17,10 @@ data class AlertLimits(val highHr: Int = 0, val lowHr: Int = 45, val longHoldS: 
  * so it doesn't nag. Pure Kotlin; time comes from the samples.
  */
 class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() }) {
+    private companion object {
+        /** About five minutes of heart rate before "under your rest" means anything. */
+        const val DROP_MIN_SAMPLES = 300
+    }
     private val hr = ArrayDeque<Pair<Long, Int>>()
     private val smooth = ArrayDeque<Pair<Long, Double>>()
     private val hrHistogram = IntArray(256)
@@ -57,6 +61,13 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
         if (count == 0) return null
         var seen = 0
         histogram.forEachIndexed { value, n -> seen += n; if (seen * 2 >= count) return value }
+        return null
+    }
+
+    private fun percentile(histogram: IntArray, count: Int, q: Double): Int? {
+        if (count == 0) return null
+        var seen = 0
+        histogram.forEachIndexed { value, n -> seen += n; if (seen >= count * q) return value }
         return null
     }
 
@@ -131,6 +142,20 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                 fire(out, AlertKind.HrSurge, t, if (rise >= 40) FlagSeverity.High else FlagSeverity.Notable,
                     "Heart rate surge: up ${rise.roundToInt()} to $now in $secs seconds.", "HR surge +${rise.roundToInt()}")
             } else if (rise < 10) latched -= AlertKind.HrSurge
+        }
+        // Fast drop under rest (0.50): a vagal response (a catheter at the sphincter or bladder neck, straining, a
+        // bladder emptying) shows as heart rate falling 15+ within a minute to below the calm end of this session.
+        // Settling after a climax or a surge comes back down to about rest, not under it.
+        val highest = smooth.filter { t - it.first <= 60_000L }.maxByOrNull { it.second }
+        val rest = if (hrCount >= DROP_MIN_SAMPLES) percentile(hrHistogram, hrCount, 0.15) else null
+        if (highest != null && rest != null) {
+            val fall = highest.second - s
+            if (fall >= 15 && s <= rest - 5 && AlertKind.HrDrop !in latched) {
+                latched += AlertKind.HrDrop
+                val secs = ((t - highest.first) / 1000).coerceAtLeast(1)
+                fire(out, AlertKind.HrDrop, t, if (now < 50 || fall >= 30) FlagSeverity.High else FlagSeverity.Notable,
+                    "Heart rate fell fast: down ${fall.roundToInt()} to $now in $secs seconds, under your rest.", "HR drop -${fall.roundToInt()}")
+            } else if (s >= rest) latched -= AlertKind.HrDrop
         }
         shift.add(t, bpm)?.let { c ->
             val up = c.direction == SustainedHrDirection.Increase
@@ -236,6 +261,10 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
     @Synchronized
     fun onBp(t: Long, systolic: Int, diastolic: Int, where: String? = null): List<LiveAlert> {
         val out = mutableListOf<LiveAlert>()
+        if (systolic < 90) {
+            fire(out, AlertKind.LowBp, t, if (systolic < 80) FlagSeverity.High else FlagSeverity.Notable,
+                "Blood pressure is low, $systolic over $diastolic${where?.let { ", $it" } ?: ""}.", "BP $systolic/$diastolic")
+        }
         if (systolic >= 140 || diastolic >= 90) {
             val severe = systolic >= 180 || diastolic >= 120
             fire(out, AlertKind.HighBp, t, if (severe) FlagSeverity.High else FlagSeverity.Notable,

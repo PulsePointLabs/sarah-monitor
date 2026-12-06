@@ -269,7 +269,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         builds.clear(); openBuild = null; buildPelvicSum = 0.0; buildPelvicN = 0; climbStart = null; awaitingRecovery = null
         buildMaxHr = null; buildArmed = true; closedAt = 0L; closedAtHr = null
         approachSmooth = null; arousalSmooth = null; rrRecent.clear(); motion.clear()
-        capturedRest = null; baselineLow = null; restSource = null; renewSince = null
+        capturedRest = null; baselineLow = null; restSource = null; renewSince = null; postureLift = 0.0
         toneKpa = null; toneAt = 0L; pelvicPulses = emptyList(); expTrain = null; lastExpulsion = null; expStartingAt = 0L
         breath = null; breathAt = 0L; chest = null; chestAt = 0L; stroke = null; strokeAt = 0L; restRmssdValues.clear(); restBreathValues.clear()
         timeline.clear(); state = ResponseState()
@@ -378,10 +378,20 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     @Synchronized
     fun climaxAnchor(reportedAt: Long): Pair<Long, String>? {
         lastExpulsion?.takeIf { it.firstPulseMs in (reportedAt - 90_000L)..(reportedAt + 5_000L) }?.let { return it.firstPulseMs to "expulsion" }
-        val base = baseline() ?: return null
+        val base = postureBase() ?: return null
         val peak = smooth.filter { it.first in (reportedAt - 45_000L)..reportedAt }.maxByOrNull { it.second } ?: return null
         return if (peak.second - base >= profile.climaxHrDelta * 0.5 && reportedAt - peak.first >= 3_000L) peak.first to "hr_peak" else null
     }
+
+    /** How far his resting HR sits above the baseline's posture right now (sitting up on the table: bpm). */
+    private var postureLift = 0.0
+
+    /** 0.50: [PostureShift]'s lift for the posture he's in, so sitting up isn't read as arousal. */
+    @Synchronized
+    fun setPostureLift(bpm: Double) { postureLift = bpm.coerceIn(0.0, com.pulsepointlabs.sarahmonitor.core.PostureShift.MAX_BPM) }
+
+    /** The resting HR to measure from in the posture he's in now. */
+    private fun postureBase(): Double? = baseline()?.plus(postureLift)
 
     /** Chest-strap movement, mg (BodyMotion's activity level, gravity and breathing taken out). */
     @Synchronized
@@ -449,7 +459,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     /** Features at this moment, to remember for a confirmed climax. */
     @Synchronized
     fun climaxSample(): ClimaxSample? {
-        val base = baseline() ?: return null
+        val base = postureBase() ?: return null
         val peak = smooth.filter { (smooth.lastOrNull()?.first ?: 0L) - it.first <= 45_000L }.maxOfOrNull { it.second } ?: return null
         return ClimaxSample(peak - base, pelvic.maxOfOrNull { it.second }, state.rmssdRatio)
     }
@@ -515,7 +525,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     private fun evaluate(t: Long): ResponseState {
         val signals = mutableListOf<String>()
         val hrNow = smooth.lastOrNull()?.second
-        val base = baseline()
+        val base = postureBase()
         val delta = if (hrNow != null && base != null) hrNow - base else null
         val ago = smooth.firstOrNull { t - it.first <= 30_000L }
         val slope = if (hrNow != null && ago != null && t - ago.first >= 15_000L) (hrNow - ago.second) * 30_000.0 / (t - ago.first) else 0.0

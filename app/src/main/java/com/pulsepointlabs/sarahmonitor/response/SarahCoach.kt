@@ -340,6 +340,13 @@ class SarahCoach(
             .put("pelvic_tone_mmhg_above_rest", s.toneKpa?.let { (com.pulsepointlabs.sarahmonitor.core.Pressure.value(it) * 10).roundToInt() / 10.0 })
             .put("expulsion_pattern", s.expulsion)
             .put("breath_held", s.breathHold)
+            .put("breathing_shallow", s.breathShallow)
+            // From the chest strap: how he's lying or sitting (a heart-rate change on sitting up is posture, not
+            // arousal; the arousal numbers already allow for it) and whether he's still or moving.
+            .put("posture", com.pulsepointlabs.sarahmonitor.core.MonitorHub.motion.value?.let { m ->
+                m.posture.label + if (m.posture == com.pulsepointlabs.sarahmonitor.core.Posture.Reclined) ", about ${m.inclineDeg.roundToInt()}° back" else ""
+            })
+            .put("activity", com.pulsepointlabs.sarahmonitor.core.MonitorHub.motion.value?.activity?.label)
             // Breathing and moans the mic hears (counted on the phone; none of the audio is sent).
             .put("sounds_heard", com.pulsepointlabs.sarahmonitor.session.BodySounds.state.value.forSarah(System.currentTimeMillis()))
             .put("stroking", s.stroking)

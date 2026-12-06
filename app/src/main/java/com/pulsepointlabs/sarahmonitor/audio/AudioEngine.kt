@@ -217,6 +217,8 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         val sample = when (kind) {
             AlertKind.HighHr -> "Heart rate 142, up 30 in the last minute. Above 130 for 30 seconds."
             AlertKind.HrSurge -> "Heart rate surge: up 28 to 121 in 40 seconds."
+            AlertKind.HrDrop -> "Heart rate fell fast: down 22 to 58 in 35 seconds, under your rest."
+            AlertKind.LowBp -> "Blood pressure is low, 86 over 52, semi-Fowler's."
             AlertKind.HighLoad -> "Load is elevated, 64, for a minute now."
             AlertKind.ContractionBurst -> "Contraction burst: 5 in a row, about 0.9 seconds apart."
             else -> kind.label + "."

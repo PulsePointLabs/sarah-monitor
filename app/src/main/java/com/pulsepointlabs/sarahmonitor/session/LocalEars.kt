@@ -128,20 +128,35 @@ class LocalEars(
      */
     private val nameOnlyAllowed: () -> Boolean = { true },
     /** Always listening (0.45.0): his own close-mic speech starts a note without "Sarah". */
-    private val ambient: () -> Boolean = { false }
+    private val ambient: () -> Boolean = { false },
+    /**
+     * He kept talking after a note ended. True when she hadn't answered or filed it yet and has let it go, so the rest
+     * can join it; false when it's too late (it then starts a note of its own only the usual ways).
+     */
+    private val onResume: () -> Boolean = { false }
 ) {
+    /** The note that just ended, which he may still carry on with. */
+    private class Ended(val start: Long, val text: String, val silent: Boolean, val atMs: Long, val loudDb: Double)
+
     companion object {
         const val RATE = 16_000
         private const val CHUNK = RATE / 10           // 100 ms
         private const val LEAD_IN = RATE * 3 / 10     // keep 0.3 s before the phrase
-        /** An ordinary thought ends after this much quiet. */
-        const val END_QUIET_MS = 1_500
-        /** A longer note (you're thinking as you go) gets a little more room to pause. */
-        const val LONG_NOTE_QUIET_MS = 2_000
+        /** An ordinary thought ends after this much quiet (0.50: was 1.5 s, which cut him off between sentences). */
+        const val END_QUIET_MS = 2_000
+        /** A longer note (you're thinking as you go) gets more room to pause between sentences. */
+        const val LONG_NOTE_QUIET_MS = 2_800
         /** Sound with no new words for this long past the usual quiet (a fan, the TV hum) also ends a note. */
         const val WORDLESS_EXTRA_MS = 4_000
         /** …and one that trails off mid-sentence gets this long to carry on. */
-        const val UNFINISHED_QUIET_MS = 3_500
+        const val UNFINISHED_QUIET_MS = 4_000
+        /**
+         * After a note ends, he may only have paused: if he carries on within this long and she hasn't answered or
+         * filed it yet, the rest joins the same note instead of becoming a second one.
+         */
+        const val RESUME_MS = 12_000L
+        /** A carry-on must be at about his own loudness in that note (not the TV across the room): within this many dB. */
+        const val RESUME_DB_BELOW = 12.0
         /** After "Sarah" on its own: how long she waits for you to start. */
         const val WAIT_FOR_START_MS = 6_000
         /** Only a safety net for a stuck mic; a note normally ends on silence, never on the clock. */
@@ -150,7 +165,7 @@ class LocalEars(
         /** A tiny vocabulary for the second, wake-only recogniser: it listens for nothing but her name. */
         const val WAKE_GRAMMAR = "[\"sarah\", \"hey sarah\", \"okay sarah\", \"[unk]\"]"
         /** A thought that clearly ended ("…about a quart now.", "…a seven.", "that's it") needs less quiet. */
-        const val FINISHED_QUIET_MS = 1_000
+        const val FINISHED_QUIET_MS = 1_200
         /** The name-only recogniser stays deaf this long after Sarah stops talking (her voice tails off the speaker). */
         const val NAME_ONLY_TAIL_MS = 1_500L
         /** The name-only recogniser must hear "Sarah" this many chunks (100 ms each) in a row to count as agreeing. */
@@ -190,7 +205,7 @@ class LocalEars(
                 // Sounds finished: a closing word or a number ("…pressure's a six"): move on sooner. A long note
                 // (thinking as he goes) still gets the normal pause even then.
                 words.size >= 4 && (last in FINISHED || last!!.any { it.isDigit() } || last in NUMBER_WORDS) ->
-                    if (words.size >= 20) END_QUIET_MS else FINISHED_QUIET_MS
+                    if (words.size >= 20) LONG_NOTE_QUIET_MS else FINISHED_QUIET_MS
                 words.size >= 20 -> LONG_NOTE_QUIET_MS
                 else -> END_QUIET_MS
             }
@@ -250,6 +265,13 @@ class LocalEars(
 
         /** How far above the room his voice must be (dB) for always-listening to take it as him talking. */
         const val AMBIENT_MIN_DB = 18.0
+
+        /**
+         * What he says right after a note ended is him carrying on (not a new "Sarah, …", not a cough or a moan, not
+         * the TV): two or more words with a real one in them, about as loud as he was in the note. Pure; unit-tested.
+         */
+        fun continues(heard: String, dbVsNote: Double): Boolean =
+            !startsWithWake(heard) && wordCount(heard) >= 2 && contentWords(heard) >= 1 && dbVsNote >= -RESUME_DB_BELOW
 
         /** True when the phrase was only the wake word. */
         fun wakeOnly(text: String) = WAKE.find(text.trim())?.let { text.trim().substring(it.range.last + 1).isBlank() } ?: false
@@ -312,11 +334,13 @@ class LocalEars(
         var lastPartial = ""                  // the recogniser's latest partial between notes (for the sound tracker)
         fun ambientOk() = ambient() && nameOnlyAllowed() && System.currentTimeMillis() - wakeHeld > NAME_ONLY_TAIL_MS
         var loudest = -100.0                  // loudest chunk of the speech now being heard (for the close-mic check)
+        var noteLoud = -100.0                 // loudest he's been in the note being taken
+        var ended: Ended? = null              // the note that just ended (he may carry on with it)
         val external = route.external
         com.pulsepointlabs.sarahmonitor.session.BodySounds.setSource(external, route.label)
         fun begin(from: Long, text: String, quietly: Boolean = false) {
             capturing = maxOf(0L, from - LEAD_IN); captureText = StringBuilder(text); partialNow = ""
-            wordsSeen = wordCount(text); wordlessMs = 0
+            wordsSeen = wordCount(text); wordlessMs = 0; noteLoud = -100.0; ended = null
             silent = quietly
             if (!quietly) onWake()
         }
@@ -353,6 +377,7 @@ class LocalEars(
                 if (speaking) {
                     if (quietMs >= 300) { onsetSample = ring.written - n; loudest = db }
                     loudest = maxOf(loudest, db)
+                    if (capturing != null) noteLoud = maxOf(noteLoud, db)
                     quietMs = 0
                 } else quietMs += 100
                 wordlessMs += 100
@@ -391,16 +416,31 @@ class LocalEars(
                 // one decides alone, and only on her name spelled right.
                 val grammarVouches = !grammarListening || grammarSaidName
                 val final = recognizer.acceptWaveForm(bytes, n * 2)
+                val nowText = if (final) JSONObject(recognizer.result).optString("text") else JSONObject(recognizer.partialResult).optString("partial")
+                // He'd only paused: what he says next, before she's answered or filed the note, joins it (one note,
+                // one reply), instead of her cutting in and the rest of the thought becoming a second note.
+                ended?.let { e ->
+                    if (capturing != null || System.currentTimeMillis() - e.atMs > RESUME_MS) ended = null
+                    else if (continues(nowText, loudest - e.loudDb) && onResume()) {
+                        ended = null
+                        capturing = e.start; captureText = StringBuilder(e.text); partialNow = ""
+                        silent = e.silent; wordsSeen = wordCount(e.text); wordlessMs = 0; quietMs = 0
+                        noteLoud = e.loudDb; utteranceStart = null; lastPartial = ""
+                    }
+                }
+                // Any change in what the recogniser hears while a note is open is proof he's still talking (a final
+                // result can come back with fewer words than its last partial, so the count alone isn't enough).
+                var heardChange = false
                 if (final) {
-                    val text = JSONObject(recognizer.result).optString("text")
-                    if (capturing != null) { captureText.append(' ').append(text); partialNow = "" }
+                    val text = nowText
+                    if (capturing != null) { heardChange = text.isNotBlank(); captureText.append(' ').append(text); partialNow = "" }
                     else if (wakeAgreed(text, grammarVouches, grammarSaidName)) begin(utteranceStart ?: onsetSample, text)
                     else if (ambientOk() && ambientStarts(text, loudest - noiseFloor)) begin(utteranceStart ?: onsetSample, text, quietly = true)
                     utteranceStart = null; grammarNameAt = 0L; lastPartial = ""
                 } else {
-                    val partial = JSONObject(recognizer.partialResult).optString("partial")
+                    val partial = nowText
                     lastPartial = partial
-                    if (capturing != null) partialNow = partial
+                    if (capturing != null) { heardChange = partial.isNotBlank() && partial != partialNow; partialNow = partial }
                     else {
                         if (partial.isNotBlank() && utteranceStart == null) utteranceStart = onsetSample
                         // Heard "Sarah" (both recognisers agree): react now, not when the sentence is over. A second
@@ -416,7 +456,7 @@ class LocalEars(
                 val heardSoFar = "$captureText $partialNow"
                 // A new word is proof you're still talking, even if the mic level dipped.
                 val words = wordCount(heardSoFar)
-                if (words > wordsSeen) { wordsSeen = words; wordlessMs = 0; quietMs = 0 }
+                if (words > wordsSeen || heardChange) { wordsSeen = maxOf(words, wordsSeen); wordlessMs = 0; quietMs = 0 }
                 // A short answer with a number in it ("a four") is done after a brief pause.
                 val answered = answering && quietMs >= 1_200 && heardSoFar.split(Regex("\\s+")).any { it.lowercase() in NUMBER_WORDS || it.any { c -> c.isDigit() } }
                 if (answered || phraseOver(quietMs, wordlessMs, heardSoFar, lengthMs)) {
@@ -431,7 +471,10 @@ class LocalEars(
                     // A quiet start that turned out to be no real words (a moan the recogniser half-heard): dropped here,
                     // nothing sent anywhere.
                     else if (wasSilent && contentWords(heard) < 2) Unit
-                    else onPhrase(ring.slice(start, end), wallAt(start + LEAD_IN), heard, wasSilent)
+                    else {
+                        ended = Ended(start, heard, wasSilent, System.currentTimeMillis(), noteLoud)
+                        onPhrase(ring.slice(start, end), wallAt(start + LEAD_IN), heard, wasSilent)
+                    }
                 }
             }
         } finally {

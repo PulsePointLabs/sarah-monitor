@@ -21,27 +21,44 @@ class VoiceSessionTest {
         assertEquals(LocalEars.END_QUIET_MS, LocalEars.quietNeededMs("sarah i'm feeling a lot of pressure building"))
         assertEquals(LocalEars.FINISHED_QUIET_MS, LocalEars.quietNeededMs("sarah i'm feeling a lot of pressure now"))
         assertEquals(LocalEars.FINISHED_QUIET_MS, LocalEars.quietNeededMs("sarah urge is about a seven"))
-        // 0.40.2: a finished thought ends about a second after he stops; trailing off on "and" still gets room.
-        assertTrue(LocalEars.FINISHED_QUIET_MS <= 1_000)
-        assertTrue(LocalEars.END_QUIET_MS <= 1_500)
-        assertTrue(LocalEars.UNFINISHED_QUIET_MS >= 3_000)
+        // 0.50: a short finished thought still ends quickly, but an ordinary pause between sentences (1.5 s cut him
+        // off mid-thought) doesn't; trailing off on "and" gets the most room.
+        assertTrue(LocalEars.FINISHED_QUIET_MS <= 1_200)
+        assertTrue(LocalEars.END_QUIET_MS >= 2_000)
+        assertTrue(LocalEars.LONG_NOTE_QUIET_MS > LocalEars.END_QUIET_MS)
+        assertTrue(LocalEars.UNFINISHED_QUIET_MS >= 4_000)
     }
 
     @Test fun aLongNoteEndsOnSilenceNotTheClock() {
         val long = "sarah okay so the enema is in and I'm holding about a quart now the cramping is easing off " +
             "and the plug feels snug but comfortable and I'm noticing my heart rate settle down a bit now"
-        assertEquals(LocalEars.END_QUIET_MS, LocalEars.quietNeededMs(long))   // long, but ends finished ("…now")
+        assertEquals(LocalEars.LONG_NOTE_QUIET_MS, LocalEars.quietNeededMs(long))   // long: thinking as he goes, even ending "…now"
         // Two minutes in, still talking: not over.
         assertFalse(LocalEars.phraseOver(quietMs = 400, wordlessMs = 400, heard = long, lengthMs = 120_000))
         // A short breath mid-note: not over yet.
         assertFalse(LocalEars.phraseOver(quietMs = 1_000, wordlessMs = 1_000, heard = long, lengthMs = 60_000))
-        // Done: a second and a half of quiet after a finished-sounding thought.
-        assertTrue(LocalEars.phraseOver(quietMs = 1_600, wordlessMs = 1_600, heard = long, lengthMs = 60_000))
+        // A pause between sentences of a long note (two seconds): still his turn.
+        assertFalse(LocalEars.phraseOver(quietMs = 2_000, wordlessMs = 2_000, heard = long, lengthMs = 60_000))
+        // Done: about three seconds of quiet.
+        assertTrue(LocalEars.phraseOver(quietMs = 3_000, wordlessMs = 3_000, heard = long, lengthMs = 60_000))
         // Trailing off mid-sentence ("…and") still gets room to carry on.
         assertFalse(LocalEars.phraseOver(quietMs = 2_500, wordlessMs = 2_500, heard = "$long and", lengthMs = 60_000))
         // A fan keeps the mic "busy" but no new words for a long while: over.
         assertTrue(LocalEars.phraseOver(quietMs = 0, wordlessMs = 10_000, heard = long, lengthMs = 60_000))
         assertTrue(LocalEars.MAX_PHRASE_MS >= 300_000)
+    }
+
+    @Test fun carryingOnAfterAPauseJoinsTheSameNote() {
+        // He kept going after a pause ("…and the cramping is easing off"): the same note, at his own loudness.
+        assertTrue(LocalEars.continues("and the cramping is easing off", dbVsNote = -3.0))
+        // A new "Sarah, …" is its own note.
+        assertFalse(LocalEars.continues("sarah what's my heart rate", dbVsNote = 0.0))
+        // A moan, a cough, a lone word: not carrying on.
+        assertFalse(LocalEars.continues("oh god", dbVsNote = 0.0))
+        assertFalse(LocalEars.continues("yeah", dbVsNote = 0.0))
+        // The TV across the room, far quieter than he was: not him.
+        assertFalse(LocalEars.continues("in other news tonight", dbVsNote = -25.0))
+        assertTrue(LocalEars.RESUME_MS >= 10_000L)
     }
 
     @Test fun endTheSessionByVoice() {

@@ -45,9 +45,12 @@ class PostureRest {
     }
 
     /** Rest for [posture], or null until there are [MIN_MINUTES] still minutes in it. */
+    fun rest(posture: Posture?): Rest? = posture?.let { restOf(group(it)) }
+
+    /** Rest for a posture group (0 upright, 1 reclined, 2 lying), or null until there's enough of it. */
     @Synchronized
-    fun rest(posture: Posture?): Rest? {
-        val q = minutes[group(posture ?: return null)]
+    fun restOf(group: Int): Rest? {
+        val q = minutes[group]
         if (q.size < MIN_MINUTES) return null
         val h = q.map { it[0] }.sorted(); val r = q.map { it[1] }.sorted()
         return Rest(h[(h.size * 0.25).toInt()], r[(r.size * 0.6).toInt().coerceAtMost(r.size - 1)], q.size)
@@ -77,5 +80,50 @@ class PostureRest {
         /** About two weeks of still minutes in each posture at his usual pace. */
         const val MAX_MINUTES = 3_000
         fun group(p: Posture): Int = when { p.lying -> 2; p == Posture.Reclined -> 1; else -> 0 }
+    }
+}
+
+/**
+ * How much higher his heart rate sits at rest in the posture he's in now than in the posture this session's resting
+ * baseline came from (0.50). The arousal read measures heart rate above that baseline; without this, sitting up on
+ * the exam table (to drain a catheter, reach for something) looked like the start of a build.
+ *
+ * The baseline is the calm end of the session (its 15th percentile), so it comes from the most reclined posture he's
+ * spent at least 15% of the session in: that's the reference. The lift is his own rest in the two postures when both
+ * are known ([PostureRest], 30 still minutes each), else a typical lift from lying flat (about 3 bpm reclined, 8 bpm
+ * upright). It only ever raises the baseline, at most [MAX_BPM]. Pure; unit-tested.
+ */
+class PostureShift {
+    private val ms = LongArray(3)
+    private var lastT = 0L
+
+    @Synchronized
+    fun reset() { ms.fill(0L); lastT = 0L }
+
+    /** Baseline lift (bpm) for [m]'s posture at [t]; [rest] gives his resting heart rate per posture group. */
+    @Synchronized
+    fun offset(t: Long, m: MotionRead?, rest: (Int) -> Double?): Double {
+        val dt = if (lastT > 0L) (t - lastT).coerceIn(0L, 5_000L) else 0L
+        lastT = t
+        if (m == null) return 0.0
+        val g = PostureRest.group(m.posture)
+        ms[g] += dt
+        val total = ms.sum()
+        if (total < 60_000L) return 0.0
+        val ref = (2 downTo 0).firstOrNull { ms[it] >= total * 0.15 } ?: return 0.0
+        return between(g, ref, rest)
+    }
+
+    companion object {
+        const val MAX_BPM = 25.0
+        /** Typical resting heart rate above lying flat, by group (upright, reclined, lying), until his own are known. */
+        private val TYPICAL = doubleArrayOf(8.0, 3.0, 0.0)
+
+        fun between(now: Int, ref: Int, rest: (Int) -> Double?): Double {
+            if (now == ref) return 0.0
+            val a = rest(now); val b = rest(ref)
+            val lift = if (a != null && b != null) a - b else TYPICAL[now] - TYPICAL[ref]
+            return lift.coerceIn(0.0, MAX_BPM)
+        }
     }
 }

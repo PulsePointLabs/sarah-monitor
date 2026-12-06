@@ -152,6 +152,15 @@ object MonitorHub {
     val chest: StateFlow<ChestBreath?> = _chest
     /** His rest in each posture, so stress compares like with like. */
     private val postureRest = PostureRest()
+    /** 0.50: lifts the arousal baseline when he sits up on the table (posture, not arousal). */
+    private val postureShift = PostureShift()
+
+    /**
+     * His usual rest for an exam-table session: his own reclined (then lying) rest from the strap's still minutes when
+     * there's enough, else the rests of earlier exam-table sessions.
+     */
+    private fun tableRest(): Double? = postureRest.restOf(1)?.hr ?: postureRest.restOf(2)?.hr
+        ?: com.pulsepointlabs.sarahmonitor.response.ResponseSettings.restHistory()
     private var postureRestPrefs: android.content.SharedPreferences? = null
     private var postureRestSavedAt = 0L
     /** Arduino + MyoWare EMG over USB. */
@@ -437,13 +446,15 @@ object MonitorHub {
                 audio.onHeart(snapshot, heartEngine.lastRr)
                 sleepEngine.onHeart(reading.timestampMs, snapshot.heartRate, heartEngine.lastRr.filter { it.accepted }.mapNotNull { it.cleanIntervalMs })
                 arousal.onRr(heartEngine.lastRr.filter { it.accepted }.mapNotNull { it.cleanIntervalMs })
+                val mo = _motion.value?.takeIf { reading.timestampMs - it.atMs < 5_000L }
+                // Sitting up raises heart rate by posture alone: measure arousal from rest in the posture he's in.
+                arousal.setPostureLift(postureShift.offset(reading.timestampMs, mo) { g -> postureRest.restOf(g)?.hr })
                 _response.value = arousal.onHeart(reading.timestampMs, snapshot.heartRate, snapshot.rmssdMs, snapshot.load.score)
                 val resp = _response.value
                 // Arousal and pelvic/EMG tension go together in sexual sessions; don't count them as stress there.
                 val category = currentCategory()
                 // Kegel sets squeeze on purpose: that's training, not tension.
                 val sexual = category != null && ((category.sexual && category != com.pulsepointlabs.sarahmonitor.session.SessionCategory.Hybrid) || category == com.pulsepointlabs.sarahmonitor.session.SessionCategory.Kegel)
-                val mo = _motion.value?.takeIf { reading.timestampMs - it.atMs < 5_000L }
                 postureRest.add(reading.timestampMs, snapshot.heartRate, snapshot.rmssdMs, mo, _sleeping.value != null)
                 if (reading.timestampMs - postureRestSavedAt > 5 * 60_000L) {
                     postureRestSavedAt = reading.timestampMs
@@ -539,7 +550,10 @@ object MonitorHub {
                             irregular = reading.irregular,
                             source = reading.deviceName,
                             site = BpPosition.defaultSite.value,
-                            posture = BpPosition.defaultPosture.value
+                            // The strap knows whether he was lying, reclined or upright for this reading.
+                            posture = BpPosition.fromStrap(_motion.value?.takeIf { m ->
+                                kotlin.math.abs(reading.timestampMs - m.atMs) < 120_000L && m.postureSinceMs <= reading.timestampMs
+                            }?.posture, BpPosition.defaultPosture.value)
                         )
                     )
                 )
@@ -669,7 +683,7 @@ object MonitorHub {
             val s = recorder.start(category, title, details?.takeIf { !it.empty }?.toJson())
             if (fresh) {
                 noteStartState()
-                arousal.setRest(null, com.pulsepointlabs.sarahmonitor.response.ResponseSettings.restHistory())
+                arousal.setRest(null, tableRest())
                 _restCaptured.value = false; restCapturedBpm.value = null
                 wrapUp.value = null
             }
@@ -686,7 +700,7 @@ object MonitorHub {
             if (s != null) {
                 // The rest this session already used, not one learned again from a body that's still aroused.
                 val rest = com.pulsepointlabs.sarahmonitor.response.ResponseSettings.sessionRest(id)
-                arousal.setRest(rest, com.pulsepointlabs.sarahmonitor.response.ResponseSettings.restHistory())
+                arousal.setRest(rest, tableRest())
                 _restCaptured.value = rest != null
                 wrapUp.value = null
                 _sessionDetails.value = com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(s.details)
@@ -710,8 +724,10 @@ object MonitorHub {
             if (s != null && sounds != null) runCatching { recorder.updateDetails(s.id, details.copy(sounds = sounds).toJson()) }
             if (s != null && rest != null) {
                 com.pulsepointlabs.sarahmonitor.response.ResponseSettings.setSessionRest(s.id, rest)
-                // A long session's measured rest joins his history (a captured one already did).
-                if (!captured && s.durationMs >= 10 * 60_000L && arousal.current().restSource == "session") com.pulsepointlabs.sarahmonitor.response.ResponseSettings.addRest(rest)
+                // A long exam-table session's measured rest joins his history (a captured one already did). An
+                // all-day General session's "rest" mixes standing and sleep, so it stays out (0.50).
+                val table = com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(s.category)?.sexual == true
+                if (table && !captured && s.durationMs >= 10 * 60_000L && arousal.current().restSource == "session") com.pulsepointlabs.sarahmonitor.response.ResponseSettings.addRest(rest)
             }
             synchronized(marks) { marks.clear() }
             if (s != null) com.pulsepointlabs.sarahmonitor.home.HomeBase.kick("session ended")
@@ -961,7 +977,7 @@ object MonitorHub {
             _restCapture.value = null
             if (got.size >= 20) {
                 val rest = got.sorted()[got.size / 2].toDouble()
-                arousal.setRest(rest, ResponseSettings.restHistory())
+                arousal.setRest(rest, tableRest())
                 ResponseSettings.addRest(rest)
                 recorder.active.value?.id?.let { ResponseSettings.setSessionRest(it, rest) }
                 _restCaptured.value = true
@@ -1013,6 +1029,7 @@ object MonitorHub {
         heartEngine.reset()
         audio.resetSession()
         arousal.reset()
+        postureShift.reset()
         stressTracker.reset()
         synchronized(recentEvents) { recentEvents.clear(); loggedEvents.clear() }
         if (::stressVoice.isInitialized) stressVoice.reset()

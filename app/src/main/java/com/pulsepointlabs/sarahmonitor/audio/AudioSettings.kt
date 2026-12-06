@@ -18,6 +18,7 @@ enum class AlertKind(val label: String, val detail: String, val defaultMode: Ale
     HighHr("High heart rate", "15 s average above the limit for 30 s", AlertMode.Voice, 3 * 60_000L),
     LowHr("Low heart rate", "15 s average below the limit for 30 s", AlertMode.Voice, 3 * 60_000L),
     HrSurge("Heart-rate surge", "Up 25+ bpm within a minute", AlertMode.Voice, 2 * 60_000L),
+    HrDrop("Fast heart-rate drop", "Down 15+ bpm within a minute to under this session's rest (a vagal response)", AlertMode.Voice, 3 * 60_000L),
     HrShift("Sustained HR change", "Last 45 s held 12+ bpm away from the 2 minutes before (SarahVS)", AlertMode.Tone, 10 * 60_000L),
     HrvDrop("HRV drop", "RMSSD at or below 60% of this session's median for a minute", AlertMode.Off, 10 * 60_000L),
     HighLoad("High load", "Load 58+ for a minute (82+ is high)", AlertMode.Voice, 10 * 60_000L),
@@ -27,6 +28,7 @@ enum class AlertKind(val label: String, val detail: String, val defaultMode: Ale
     ContractionBurst("Contraction burst", "4+ quick contractions, each within 3 s of the last", AlertMode.Off, 2 * 60_000L),
     SignalLost("Sensor signal lost", "H10 contact or data gone for 10 s, or a sensor disconnects", AlertMode.Tone, 2 * 60_000L),
     HighBp("High blood pressure", "New reading at 140/90 or above", AlertMode.Voice, 0L),
+    LowBp("Low blood pressure", "New reading under 90 systolic", AlertMode.Voice, 0L),
     Glucose("Glucose out of range", "New reading below 70 or above 180 mg/dL", AlertMode.Voice, 0L)
 }
 

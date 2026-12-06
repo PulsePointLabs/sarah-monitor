@@ -51,6 +51,18 @@ object BpPosition {
         if (sexual && defaultPosture.value !in onTheTable) setPosture("semi_fowler")
     }
 
+    /**
+     * The position to record for a cuff reading, from what the chest strap saw (0.50): lying → supine (or lithotomy if
+     * that's what he picked; the strap can't see his legs), trunk 30–65° back → semi-Fowler's (or lithotomy), upright →
+     * sitting (or standing if picked; the strap can't tell those apart). No strap reading: [chosen]. Pure; unit-tested.
+     */
+    fun fromStrap(strap: Posture?, chosen: String): String = when {
+        strap == null -> chosen
+        strap.lying -> if (chosen == "supine" || chosen == "lithotomy") chosen else "supine"
+        strap == Posture.Reclined -> if (chosen == "lithotomy") chosen else "semi_fowler"
+        else -> if (chosen == "standing") chosen else "sitting"
+    }
+
     /** Position for new readings; kept until changed. */
     fun setPosture(posture: String) {
         defaultPosture.value = posture

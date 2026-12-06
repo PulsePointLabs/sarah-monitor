@@ -359,7 +359,7 @@ Reply with JSON only: {"changes":[{"id":"...","value":"..."}],"say":"..."}.
      * Handles [command] if it's a settings request: changes it and returns what she says; null when it isn't one
      * (it goes on as a note or a question).
      */
-    suspend fun handle(context: Context, command: String): Outcome? {
+    suspend fun handle(context: Context, command: String, beforeApply: suspend () -> Unit = {}): Outcome? {
         // Every setting she reads reflects what's saved (each load runs once).
         AudioSettings.load(context); OverlaySettings.load(context); MicRoute.load(context)
         ResponseSettings.load(context); StressVoiceSettings.load(context); HandsFreeSettings.load(context)
@@ -373,6 +373,7 @@ Reply with JSON only: {"changes":[{"id":"...","value":"..."}],"say":"..."}.
             if (changes.isEmpty()) return Outcome(say ?: "I can't change that one by voice yet.", "Couldn't change: $command", false)
         }
         if (changes.isEmpty()) return Outcome("I couldn't change that.", "Couldn't change: $command", false)
+        beforeApply()
         val done = apply(context, changes)
         if (done.isEmpty()) return Outcome("I couldn't change that.", "Couldn't change: $command", false)
         val summary = done.joinToString("; ") { (c, v) -> describe(c, v) }
