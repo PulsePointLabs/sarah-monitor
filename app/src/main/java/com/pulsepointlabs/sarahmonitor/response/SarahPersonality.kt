@@ -63,6 +63,8 @@ object SarahPersonality {
     val petNames = MutableStateFlow(false)
     /** Whether his written instructions are sent (kept either way). */
     val useInstructions = MutableStateFlow(true)
+    /** 0.52: emoji in her texts (never spoken). On by default: he asked for them. */
+    val emojis = MutableStateFlow(true)
 
     @Synchronized
     fun load(c: Context) {
@@ -79,6 +81,7 @@ object SarahPersonality {
         instructions.value = p.getString("instructions", null) ?: DEFAULT_INSTRUCTIONS
         useInstructions.value = p.getBoolean("use_instructions", true)
         petNames.value = p.getBoolean("pet_names", false)
+        emojis.value = p.getBoolean("emojis", true)
     }
 
     private fun edit(block: SharedPreferences.Editor.() -> Unit) { prefs?.edit()?.apply(block)?.apply() }
@@ -93,6 +96,17 @@ object SarahPersonality {
     fun resetInstructions() = setInstructions(DEFAULT_INSTRUCTIONS)
     fun setPetNames(v: Boolean) { petNames.value = v; edit { putBoolean("pet_names", v) } }
     fun setUseInstructions(v: Boolean) { useInstructions.value = v; edit { putBoolean("use_instructions", v) } }
+    fun setEmojis(v: Boolean) { emojis.value = v; edit { putBoolean("emojis", v) } }
+
+    /**
+     * How she texts (the chat only; spoken-only lines never get emoji). Always sent with the chat, whatever the other
+     * settings are. Pure given its input; unit-tested.
+     */
+    fun textingBlock(on: Boolean = emojis.value): String = if (!on) "Emoji: never use them." else
+        "Emoji (texting only: kind chat, and photos he sends in the chat): use them the way someone close to him texts, none to two in a message, " +
+            "where they carry tone: a laugh at his joke 😂, a wince 😬, a win 🙌, warmth when your voice is affectionate. Match the moment and how he texts; " +
+            "skip them for serious, clinical or worrying news, never string several together, and don't end every message with one. " +
+            "Never in notes or questions (kind note or question): those are only heard. The app never reads emoji aloud."
 
     /**
      * How she addresses him. Always sent (even with the personality settings off): no pet names unless he turns

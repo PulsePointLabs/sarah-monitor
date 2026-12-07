@@ -271,7 +271,7 @@ private class NoteAt(val t: Long, val row: Row_.Note)
 
 private fun notesAt(entries: List<SarahNotebook.Entry>, findings: List<AnatomyLog.Finding>): List<NoteAt> =
     entries.filter { it.by == "sarah" }.map { e ->
-        val what = when (e.kind) { SarahNotebook.Kind.Lesson -> "Sarah noted a lesson"; SarahNotebook.Kind.Fact -> "Sarah noted a fact"; SarahNotebook.Kind.Flag -> "Sarah flagged for the app" }
+        val what = when (e.kind) { SarahNotebook.Kind.Lesson -> "Sarah noted a lesson"; SarahNotebook.Kind.Fact -> "Sarah noted a fact"; SarahNotebook.Kind.Flag -> "Sarah flagged for the app"; SarahNotebook.Kind.Word -> "Sarah taught your speech-to-text" }
         NoteAt(e.t, Row_.Note("$what: ${e.text}", !e.active, { SarahNotebook.retire(e.id) }, { SarahNotebook.restore(e.id) }, "n${e.id}"))
     } + findings.filter { it.source != "photo" }.map { f ->
         val where = AnatomyLog.region(f.region)?.label ?: "Skin"

@@ -47,8 +47,11 @@ class SarahVoice(context: Context) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
-    /** Speaks [text] and returns when it has finished (or failed). Never throws. */
-    suspend fun speak(text: String, volume: Float, engine: VoiceEngine): String? {
+    /** Speaks [line] and returns when it has finished (or failed). Never throws. */
+    suspend fun speak(line: String, volume: Float, engine: VoiceEngine): String? {
+        // Emoji are for reading; she never says them.
+        val text = SpokenText.plain(line)
+        if (text.isBlank()) return null
         val key = VoiceSettings.apiKey(app)
         var problem: String? = null
         if (engine == VoiceEngine.Sarah && key.isNotBlank()) {

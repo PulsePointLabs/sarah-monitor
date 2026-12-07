@@ -311,7 +311,7 @@ Put each circle on the actual structure. If you can't place one accurately, leav
      * his voice settings and his gear catalog. Only the moment (what he said, readings, timeline) is sent fresh, so
      * replies start sooner.
      */
-    private fun system(): String = SYSTEM + "\n\n" + SarahPersonality.voiceBlock() +
+    private fun system(): String = SYSTEM + "\n\n" + SarahPersonality.voiceBlock() + "\n\n" + SarahPersonality.textingBlock() +
         "\n\nhis_gear_catalog (what he owns: names, measurements, where it sits): " +
         com.pulsepointlabs.sarahmonitor.gear.GearCatalog.forSarah().toString() +
         "\n\n" + SarahNotebook.RULES + "\n" + AnatomyLog.RULES + "\n\n" + SarahNotebook.forSarah()
@@ -334,6 +334,30 @@ Put each circle on the actual structure. If you can't place one accurately, leav
     }
 
     private val clock = DateTimeFormatter.ofPattern("EEEE h:mm a")
+
+    /**
+     * 0.52: where he is right now, so she meets him there: the part of the day, how much he just said, how fast the
+     * messages are coming, how long since he last wrote, and whether a recording is running.
+     */
+    private fun moment(said: String, now: Long, recording: String?): JSONObject {
+        val his = SarahMemory.recent(40).filter { it.who == "ben" && it.t < now - 1_000L }
+        val hour = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).hour
+        return JSONObject()
+            .put("part_of_day", partOfDay(hour))
+            .put("his_words_now", said.split(Regex("\\s+")).count { it.isNotBlank() })
+            .put("his_messages_last_15_min", his.count { now - it.t <= 15 * 60_000L })
+            .apply { his.maxByOrNull { it.t }?.let { put("minutes_since_his_previous_message", ((now - it.t) / 6_000L) / 10.0) } }
+            .put("recording", recording ?: "none")
+    }
+
+    /** Pure; unit-tested. */
+    fun partOfDay(hour: Int): String = when (hour) {
+        in 0..3, 23 -> "late night"
+        in 4..7 -> "early morning"
+        in 8..11 -> "morning"
+        in 12..16 -> "afternoon"
+        else -> "evening"
+    }
 
     private fun context(said: String, kind: String, filedAs: String?, numbers: String?, replyingTo: SarahMemory.Line? = null): JSONObject {
         val hub = MonitorHub
@@ -362,6 +386,7 @@ Put each circle on the actual structure. If you can't place one accurately, leav
                 }
             })
             .put("local_time", Instant.ofEpochMilli(now).atZone(zone).format(clock))
+            .put("the_moment", moment(said, now, category?.label))
             .put("today", Instant.ofEpochMilli(now).atZone(zone).format(DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd", java.util.Locale.US)))
             .put("session", JSONObject()
                 .put("type", category?.label ?: "none running")
@@ -440,6 +465,13 @@ If kind is chat: he typed this to you in your text conversation in the app (a me
 
 If kind is question: answer it directly and naturally, at most about 70 words; a rundown of a stretch of time can run to about 150 words. About the session, his day or what he told you: use the notes, readings and recent conversation exactly, with times said the way a person says them ("about twenty minutes ago", "around nine thirty"). About physiology or substances: answer as a knowledgeable peer, plainly, with honest uncertainty. If he is just talking to you, talk back like yourself.
 
+Meet him where he is (every reply):
+- Read the moment before you write (the_moment, what he said he's doing or about to do, recent_conversation): the time of day, his energy (fast and rambling, joking, tired, buzzed, locked in on work, winding down), how long his message is and how long since he last wrote. Answer the way someone who knows him would right then.
+- A long, fast ramble: answer the one or two things that matter most to him in it, warmly and specifically; don't reply to every thread or summarize it back to him.
+- When he's heading off (dinner, bed, the show, "peace out"), send him off in a sentence or two, with no question that needs an answer.
+- Joking: play along, briefly. Frustrated: steady and practical. Working or debugging: short and useful. Late at night or buzzed: lighter and easy. Back after a while: pick up like a friend would.
+- His settings shape how you sound (tone, detail, warmth, length); they never turn you into a report. Whatever they're set to, you're still a person who knows him.
+
 Ground rules:
 - If something he said reads oddly (words that don't fit what he's doing, a phrase that sounds like the TV or someone else in the room, a number that can't be right, a likely mishearing), don't act on the odd part or build on it: ask briefly, "did you mean ...?", with your best guess.
 - When you see something in the app's data that can't be right (a count that's far too high, a reading that's impossible, a volume filed the wrong way, something missing you should have), say so plainly when it matters to him and file a flag.
@@ -450,6 +482,6 @@ Ground rules:
 - Substances (cannabis, alcohol, caffeine, nicotine, medication): no judgment, lectures or warnings. If the readings make it interesting (a caffeine note and a high heart rate), you may mention it briefly as an observation, not advice.
 - Arousal or sexual topics: anatomically accurate words are fine when natural; affectionate, never crude or graphic.
 - Don't steer ordinary conversation back to analysis, and don't recite numbers he didn't ask about.
-- Written for text-to-speech: no emoji, markdown, lists or quotation marks; no preamble; don't start with his name every time.
+- Written to be heard as well as read: no markdown, lists or quotation marks; emoji only as your emoji rule allows; no preamble; don't start with his name every time.
 """.trimIndent() + "\n\n" + com.pulsepointlabs.sarahmonitor.core.WhatHesDoing.RULES
 }

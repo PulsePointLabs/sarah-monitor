@@ -438,6 +438,7 @@ fun NotebookPage(onBack: () -> Unit) {
                 listOf(
                     SarahNotebook.Kind.Lesson to "Lessons she follows",
                     SarahNotebook.Kind.Fact to "Facts she keeps",
+                    SarahNotebook.Kind.Word to "Words your speech-to-text listens for",
                     SarahNotebook.Kind.Flag to "Flagged for the app (copied to the home base)"
                 ).forEach { (kind, title) ->
                     val list = live.filter { it.kind == kind }.sortedByDescending { it.t }
@@ -446,6 +447,7 @@ fun NotebookPage(onBack: () -> Unit) {
                         Text(when (kind) {
                             SarahNotebook.Kind.Lesson -> "None yet. When something she does doesn't land, tell her; she'll write herself a lesson."
                             SarahNotebook.Kind.Fact -> "None yet. Correct her on something about your world and she'll keep it."
+                            SarahNotebook.Kind.Word -> "None yet. When a name comes through wrong (\"Power Geese\" for Howard Hughes), tell her the right one; your transcriber gets it from then on."
                             SarahNotebook.Kind.Flag -> "Nothing flagged."
                         }, color = MonitorColors.dim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(start = 2.dp))
                     }
@@ -486,13 +488,19 @@ private fun AddToNotebook() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill("Fact", kind == SarahNotebook.Kind.Fact) { kind = SarahNotebook.Kind.Fact }
             Pill("Lesson", kind == SarahNotebook.Kind.Lesson) { kind = SarahNotebook.Kind.Lesson }
+            Pill("Word", kind == SarahNotebook.Kind.Word) { kind = SarahNotebook.Kind.Word }
         }
         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MonitorColors.background).border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(10.dp)).padding(12.dp)) {
-            if (text.isEmpty()) Text(if (kind == SarahNotebook.Kind.Fact) "I'm left-handed" else "Keep late-night check-ins to a sentence", color = MonitorColors.dim, fontSize = 15.sp)
-            BasicTextField(text, { text = it.take(SarahNotebook.MAX_TEXT) }, Modifier.fillMaxWidth(), textStyle = TextStyle(color = MonitorColors.text, fontSize = 15.sp, lineHeight = 21.sp), cursorBrush = SolidColor(ClimaxPink), maxLines = 4)
+            if (text.isEmpty()) Text(when (kind) {
+                SarahNotebook.Kind.Fact -> "I'm left-handed"
+                SarahNotebook.Kind.Word -> "A name to hear right, like Howard Hughes"
+                else -> "Keep late-night check-ins to a sentence"
+            }, color = MonitorColors.dim, fontSize = 15.sp)
+            BasicTextField(text, { text = it.take(if (kind == SarahNotebook.Kind.Word) 40 else SarahNotebook.MAX_TEXT) }, Modifier.fillMaxWidth(), textStyle = TextStyle(color = MonitorColors.text, fontSize = 15.sp, lineHeight = 21.sp), cursorBrush = SolidColor(ClimaxPink), maxLines = 4)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Pill("Save", text.trim().length >= 4) { if (text.trim().length >= 4) { SarahNotebook.add(kind, text.trim()); text = "" } }
+            val min = if (kind == SarahNotebook.Kind.Word) 2 else 4
+            Pill("Save", text.trim().length >= min) { if (text.trim().length >= min) { SarahNotebook.add(kind, text.trim().take(if (kind == SarahNotebook.Kind.Word) 40 else SarahNotebook.MAX_TEXT)); text = "" } }
         }
     }
 }

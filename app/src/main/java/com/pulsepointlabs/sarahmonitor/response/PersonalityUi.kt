@@ -67,6 +67,11 @@ fun SarahPersonalitySection() {
             "Pet names",
             if (pet) "She may call you love, babe and the like" else "Off: no \"love\" or \"babe\", and she rarely uses your name"
         ) { SettingSwitch(pet) { SarahPersonality.setPetNames(it) } }
+        val emoji by SarahPersonality.emojis.collectAsState()
+        SettingRow(
+            "Emoji when texting",
+            if (emoji) "A few in her chat messages, when they fit; never read aloud" else "Off: plain text only"
+        ) { SettingSwitch(emoji) { SarahPersonality.setEmojis(it) } }
         if (on) {
             Group {
                 Text("Tone", color = MonitorColors.text, fontSize = 15.sp)

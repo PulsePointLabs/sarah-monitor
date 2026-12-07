@@ -96,7 +96,12 @@ class WhisperTranscriber(private val context: Context) {
             throw IllegalStateException("No audio captured")
         }
         return try {
-            withContext(Dispatchers.IO) { transcribe(audio.readBytes(), apiKey) }
+            // 0.52: the newer model first (it hears fast talk and names better), the original as a backup.
+            withContext(Dispatchers.IO) {
+                val bytes = audio.readBytes()
+                runCatching { transcribe(bytes, apiKey, model = "gpt-4o-transcribe") }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: transcribe(bytes, apiKey)
+            }
         } finally {
             audio.delete()
         }
@@ -126,19 +131,26 @@ class WhisperTranscriber(private val context: Context) {
             "CIVET, H10, Omron, BP, glucose, arousal, near-climax, plateau, orgasm, ejaculation, pelvic floor, kegel, " +
             "Foley, French, catheter, balloon, glans, meatus, sphincter, urethra, instillation, enema, nozzle, castile, Howl, e-stim."
 
-        fun transcribe(audio: ByteArray, apiKey: String, fileName: String = "note.m4a", fileType: String = "audio/mp4", model: String = "whisper-1"): String {
+        /** [PROMPT] plus the names and words he uses (Sarah's notebook), cut to what the transcriber takes. */
+        fun prompt(context: String = ""): String =
+            (PROMPT + SpeechVocab.promptLine() + if (context.isNotBlank()) " Continue from: $context" else "").take(1_000)
+
+        fun transcribe(
+            audio: ByteArray, apiKey: String, fileName: String = "note.m4a", fileType: String = "audio/mp4", model: String = "whisper-1",
+            prompt: String = prompt(), readTimeoutMs: Int = 30_000
+        ): String {
             val boundary = "----SarahMonitor" + UUID.randomUUID().toString().replace("-", "")
             val body = multipartBody(
                 boundary,
                 // Temperature 0: write what was said, don't guess.
-                fields = listOf("model" to model, "response_format" to "text", "prompt" to PROMPT, "temperature" to "0"),
+                fields = listOf("model" to model, "response_format" to "text", "prompt" to prompt, "temperature" to "0"),
                 fileField = "file", fileName = fileName, fileType = fileType, fileBytes = audio
             )
             val connection = URL(ENDPOINT).openConnection() as HttpURLConnection
             try {
                 connection.requestMethod = "POST"
                 connection.connectTimeout = 15_000
-                connection.readTimeout = 30_000
+                connection.readTimeout = readTimeoutMs
                 connection.doOutput = true
                 connection.setRequestProperty("Authorization", "Bearer $apiKey")
                 connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
@@ -174,7 +186,7 @@ class WhisperTranscriber(private val context: Context) {
         fun isJunk(text: String): Boolean {
             val t = text.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
             if (t.isEmpty()) return true
-            if ("physiology monitoring session" in t || "terms hr hrv" in t || t.startsWith("event note for a")) return true
+            if ("physiology monitoring session" in t || "terms hr hrv" in t || t.startsWith("event note for a") || "names and words he uses" in t) return true
             val promptWords = PROMPT.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 2 }.toSet()
             val words = t.split(" ").filter { it.length > 2 }
             if (words.size >= 6 && words.count { it in promptWords } >= words.size * 0.7) return true

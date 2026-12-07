@@ -24,7 +24,9 @@ import org.json.JSONObject
  */
 object SarahNotebook {
     enum class Kind(val key: String, val label: String) {
-        Lesson("lesson", "Lesson"), Fact("fact", "Fact"), Flag("flag", "Flag");
+        Lesson("lesson", "Lesson"), Fact("fact", "Fact"), Flag("flag", "Flag"),
+        /** 0.52: a name or term his speech-to-text should hear right ("Howard Hughes (heard as Power Geese)"). */
+        Word("word", "Word");
         companion object { fun of(k: String?) = Kind.entries.firstOrNull { it.key == k?.trim()?.lowercase() } }
     }
 
@@ -43,6 +45,7 @@ object SarahNotebook {
 
     const val MAX_LESSONS = 24
     const val MAX_FACTS = 80
+    const val MAX_WORDS = 100
     const val MAX_TEXT = 260
     private const val MARK = "NOTEBOOK:"
 
@@ -62,7 +65,18 @@ object SarahNotebook {
         prefs = c.applicationContext.getSharedPreferences("sarahmonitor_notebook", Context.MODE_PRIVATE)
         _lessonsOn.value = prefs?.getBoolean("lessons_on", true) ?: true
         _entries.value = runCatching { fromJson(JSONArray(f.readText())) }.getOrDefault(emptyList())
+        teachEars()
     }
+
+    /** The words his transcriber should hear right: names from her facts, then her word entries. */
+    fun vocabulary(list: List<Entry> = _entries.value): List<String> {
+        val live = list.filter { it.active }
+        val words = live.filter { it.kind == Kind.Word }.map { it.text.substringBefore(" (heard as").trim() }
+        val names = live.filter { it.kind == Kind.Fact }.flatMap { com.pulsepointlabs.sarahmonitor.session.SpeechVocab.namesIn(it.text) }
+        return names + words
+    }
+
+    private fun teachEars() = com.pulsepointlabs.sarahmonitor.session.SpeechVocab.set(vocabulary())
 
     fun setLessonsOn(on: Boolean) { _lessonsOn.value = on; prefs?.edit()?.putBoolean("lessons_on", on)?.apply() }
 
@@ -93,7 +107,13 @@ object SarahNotebook {
             return Op.Finding(o.optString("region"), label, o.optString("detail").trim().take(400), o.optString("status").ifBlank { null }, o.optBoolean("concern", false))
         }
         val kind = Kind.of(o.optString("add").ifBlank { o.optString("kind") }) ?: return null
-        val text = o.optString("text").trim().replace(Regex("\\s+"), " ").take(MAX_TEXT)
+        var text = o.optString("text").trim().replace(Regex("\\s+"), " ").take(MAX_TEXT)
+        if (kind == Kind.Word) {
+            // A word is a short name or term; what it was misheard as rides along for the record.
+            text = text.trim('.', ',', '"').take(40)
+            o.optString("heard").trim().takeIf { it.isNotEmpty() && !it.equals(text, true) }?.let { text += " (heard as ${it.take(40)})" }
+            return if (text.length < 2) null else Op.Add(kind, text)
+        }
         return if (text.length < 4) null else Op.Add(kind, text)
     }
 
@@ -116,10 +136,10 @@ object SarahNotebook {
                 is Op.Add -> {
                     val kind = if (op.kind == Kind.Lesson && !lessonsAllowed) Kind.Flag else op.kind
                     val text = if (kind != op.kind) "Lesson she'd like to use (lessons are off): ${op.text}" else op.text
-                    if (out.any { it.active && it.kind == kind && same(it.text, text) }) return@forEach
+                    if (out.any { it.active && it.kind == kind && same(key(kind, it.text), key(kind, text)) }) return@forEach
                     val e = Entry(newId(now, seq++), kind, text, now, by)
                     out += e; touched += e
-                    val cap = when (kind) { Kind.Lesson -> MAX_LESSONS; Kind.Fact -> MAX_FACTS; Kind.Flag -> Int.MAX_VALUE }
+                    val cap = when (kind) { Kind.Lesson -> MAX_LESSONS; Kind.Fact -> MAX_FACTS; Kind.Word -> MAX_WORDS; Kind.Flag -> Int.MAX_VALUE }
                     val live = out.filter { it.active && it.kind == kind }
                     if (live.size > cap) live.take(live.size - cap).forEach { old ->
                         val k = out.indexOf(old); out[k] = old.copy(retired = now)
@@ -133,6 +153,8 @@ object SarahNotebook {
     }
 
     private fun same(a: String, b: String) = norm(a) == norm(b)
+    /** A word is the same word whatever it was misheard as. */
+    private fun key(kind: Kind, text: String) = if (kind == Kind.Word) text.substringBefore(" (heard as") else text
     private fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9 ]"), "").replace(Regex("\\s+"), " ").trim()
     private fun newId(now: Long, seq: Int) = java.lang.Long.toString(now / 1000 % 2_000_000_000L, 36) + (if (seq > 0) "$seq" else "")
 
@@ -144,6 +166,7 @@ object SarahNotebook {
         if (touched.isEmpty()) return emptyList()
         _entries.value = next
         save()
+        teachEars()
         return touched
     }
 
@@ -156,6 +179,7 @@ object SarahNotebook {
     fun restore(id: String) {
         _entries.value = _entries.value.map { if (it.id == id) it.copy(retired = null) else it }
         save()
+        teachEars()
     }
 
     /** He adds a fact or a lesson himself, from the notebook screen. */
@@ -170,12 +194,14 @@ object SarahNotebook {
         val lessons = if (_lessonsOn.value) all.filter { it.kind == Kind.Lesson } else emptyList()
         val facts = all.filter { it.kind == Kind.Fact }
         val flags = all.filter { it.kind == Kind.Flag }.takeLast(15)
-        if (lessons.isEmpty() && facts.isEmpty() && flags.isEmpty()) return "your_notebook: empty so far."
+        val words = all.filter { it.kind == Kind.Word }
+        if (lessons.isEmpty() && facts.isEmpty() && flags.isEmpty() && words.isEmpty()) return "your_notebook: empty so far."
         fun list(l: List<Entry>) = JSONArray(l.map { JSONObject().put("id", it.id).put("text", it.text).put("by", if (it.by == "ben") "Ben" else "you") })
         return "your_notebook: " + JSONObject().apply {
             if (lessons.isNotEmpty()) put("lessons_you_follow", list(lessons))
             if (facts.isNotEmpty()) put("facts_about_his_world", list(facts))
             if (flags.isNotEmpty()) put("flags_already_filed", list(flags))
+            if (words.isNotEmpty()) put("words_his_speech_to_text_listens_for", JSONArray(words.map { it.text }))
             if (!_lessonsOn.value) put("note", "Ben has your lessons turned off for now: don't add new ones.")
         }.toString()
     }
@@ -204,6 +230,7 @@ object SarahNotebook {
 - lesson: guidance for yourself about how you talk, notice or monitor, learned from how things went (he corrected you, something you did landed badly, a pattern you keep missing). Write it as an instruction to yourself in one sentence. Lessons are words you read; they can't change the app's settings, alerts or safety, so never write one about those.
 - fact: something about Ben's world you got wrong or learned and should keep (his dogs, his gear, his routines, his body's normal). One sentence.
 - flag: something for the people building the app: a bug, a reading or count that can't be right, data you should have but don't, something he asked for that the app can't do. One sentence, specific, with what you saw.
+- word: a name or term his speech-to-text should hear right: when he corrects a mishearing ("there was no Power Geese, I said Howard Hughes"), or uses a name that matters in his world (a person, a pet, his car's name, a place, a show) that came through wrong or might. {"add":"word","text":"Howard Hughes","heard":"Power Geese"}; "heard" only when you know what it came out as. Just the word or name, two to four words at most. The app gives these to his transcriber so it hears them right next time.
 - finding: when he tells you about his body (a new mark, a bump, swelling, a change, how something healed), file it in his head-to-toe catalog: {"add":"finding","region":"<region key>","label":"a few words","detail":"one sentence in his words and yours","status":"new|changed|unchanged|resolved|baseline","concern":true only if it may need care}.
-To write, end your reply with a line starting NOTEBOOK: then JSON, one object or a list: {"add":"lesson|fact|flag","text":"..."}, a finding as above, or {"retire":"<id>"} to drop one of yours that's wrong or no longer fits. The line is never shown or read aloud; he sees a small note that you wrote something, and he can undo it. Don't mention the notebook in your reply unless he asks. Write only when there's a real reason (most replies have no NOTEBOOK line), never duplicate what's already there, and when he corrects a fact, write the fact."""
+To write, end your reply with a line starting NOTEBOOK: then JSON, one object or a list: {"add":"lesson|fact|flag|word","text":"..."}, a finding as above, or {"retire":"<id>"} to drop one of yours that's wrong or no longer fits. The line is never shown or read aloud; he sees a small note that you wrote something, and he can undo it. Don't mention the notebook in your reply unless he asks. Write only when there's a real reason (most replies have no NOTEBOOK line), never duplicate what's already there, and when he corrects a fact, write the fact."""
 }

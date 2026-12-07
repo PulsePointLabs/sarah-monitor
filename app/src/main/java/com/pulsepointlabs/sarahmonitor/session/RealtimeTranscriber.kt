@@ -142,6 +142,8 @@ class RealtimeTranscriber(private val context: android.content.Context) {
     private lateinit var onLevel: (Float) -> Unit
     private lateinit var onError: (String) -> Unit
     private var apiKey = ""
+    /** What was in the box before he started (the whole-recording pass replaces only what he said this time). */
+    private var existing = ""
 
     fun start(
         apiKey: String, existingText: String, onText: (String) -> Unit, onStatus: (String) -> Unit, onLevel: (Float) -> Unit, onError: (String) -> Unit,
@@ -149,6 +151,7 @@ class RealtimeTranscriber(private val context: android.content.Context) {
     ) {
         stop()
         this.apiKey = apiKey
+        this.existing = existingText
         this.onAutoStop = onAutoStop
         synchronized(speechStarts) { speechStarts.clear() }
         itemStart.clear(); lastSpeechEndAudioMs = null
@@ -175,7 +178,7 @@ class RealtimeTranscriber(private val context: android.content.Context) {
             .build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(sessionUpdate(model).toString())
+                webSocket.send(sessionUpdate(model, farField = route?.headset != true).toString())
                 onStatus("Listening…")
                 // If the server never confirms, start streaming anyway after 3 s.
                 scope.launch { kotlinx.coroutines.delay(3_000L); if (socket === webSocket) markReady(webSocket) }
@@ -233,7 +236,7 @@ class RealtimeTranscriber(private val context: android.content.Context) {
                 assembler.completed(id, event.optString("transcript"))
                 onText(VoiceTextNormalizer.normalize(assembler.text(), fixStrayCaps = false))
                 // The fallback model takes a text prompt: give it the words so far, so it knows a sentence is still going.
-                if (model == FALLBACK_MODEL) socket?.send(sessionUpdate(model, assembler.text().takeLast(300)).toString())
+                if (model == FALLBACK_MODEL) socket?.send(sessionUpdate(model, assembler.text().takeLast(300), route?.headset != true).toString())
                 onStatus("Listening…")
                 if (!active && !assembler.pending()) finished?.complete(Unit)
             }
@@ -256,7 +259,7 @@ class RealtimeTranscriber(private val context: android.content.Context) {
                 if (model == LIVE_MODEL && !gotText && (param.contains("transcription") || param.contains("turn_detection") || message.contains("model", true))) {
                     model = FALLBACK_MODEL
                     ready = false
-                    webSocket.send(sessionUpdate(model).toString())
+                    webSocket.send(sessionUpdate(model, farField = route?.headset != true).toString())
                     return
                 }
                 onStatus(lastProblem!!)
@@ -344,7 +347,10 @@ class RealtimeTranscriber(private val context: android.content.Context) {
         closeSocket()
         onLevel(0f)
         val live = VoiceTextNormalizer.normalize(assembler.text(), fixStrayCaps = false)
-        if (assembler.hasNewText()) return live
+        // 0.52: the live words arrive a phrase at a time, each heard with almost no context, so fast talk and names
+        // suffer ("Power Geese" for Howard Hughes). Once he stops, the whole recording is transcribed in one go, with
+        // his vocabulary, and that replaces the live draft unless it came back clearly short.
+        if (assembler.hasNewText()) return wholePass(live) ?: live
         // The live stream gave nothing back: transcribe the recording in one go so the words aren't lost.
         val pcm = synchronized(captured) { captured.toByteArray() }
         if (pcm.size < SAMPLE_RATE * 2 / 2) return live // under 0.5 s
@@ -360,6 +366,28 @@ class RealtimeTranscriber(private val context: android.content.Context) {
             .getOrNull()?.trim().orEmpty()
         if (text.isBlank()) return live
         return VoiceTextNormalizer.normalize(listOf(live, text).filter { it.isNotBlank() }.joinToString(" "), fixStrayCaps = false)
+    }
+
+    /**
+     * The whole recording, transcribed at once, in place of the live draft [live]. Null to keep the draft: too short to
+     * matter, no audio, a failure, or a result clearly missing words.
+     */
+    private fun wholePass(live: String): String? {
+        val pcm = synchronized(captured) { captured.toByteArray() }
+        val seconds = pcm.size / 2.0 / SAMPLE_RATE
+        if (seconds < WHOLE_PASS_MIN_S || peakDb < -55) return null
+        onStatus("Polishing the words…")
+        val wav = com.pulsepointlabs.sarahmonitor.audio.BeatSynth.wav(ShortArray(pcm.size / 2) { i -> ((pcm[2 * i + 1].toInt() shl 8) or (pcm[2 * i].toInt() and 0xff)).toShort() }, SAMPLE_RATE)
+        val heard = runCatching {
+            WhisperTranscriber.transcribe(
+                wav, apiKey, "dictation.wav", "audio/wav", FALLBACK_MODEL,
+                prompt = WhisperTranscriber.prompt(existing.takeLast(300)),
+                readTimeoutMs = (30_000 + seconds * 400).toInt()
+            )
+        }.getOrNull()?.trim().orEmpty()
+        val draft = live.removePrefix(existing.trim()).trim()
+        if (!wholePassFits(draft, heard)) return null
+        return VoiceTextNormalizer.normalize(listOf(existing.trim(), heard).filter { it.isNotBlank() }.joinToString(" "), fixStrayCaps = false)
     }
 
     fun stop() {
@@ -398,23 +426,39 @@ class RealtimeTranscriber(private val context: android.content.Context) {
         private const val CHUNK_MS = 100
         private const val CHUNK_BYTES = SAMPLE_RATE * 2 * CHUNK_MS / 1000
         const val LIVE_MODEL = "gpt-live-transcribe"
+        /** Shorter than this, the live words are as good as it gets: no second pass. */
+        const val WHOLE_PASS_MIN_S = 3.0
+
+        /**
+         * Whether the whole-recording text [whole] should replace the live [draft]: not blank, not junk, and not clearly
+         * missing words (at least 70% as many). Pure; unit-tested.
+         */
+        fun wholePassFits(draft: String, whole: String): Boolean {
+            if (whole.isBlank() || WhisperTranscriber.isJunk(whole)) return false
+            val d = draft.split(Regex("\\s+")).count { it.any(Char::isLetterOrDigit) }
+            val w = whole.split(Regex("\\s+")).count { it.any(Char::isLetterOrDigit) }
+            return w >= 2 && w >= d * 0.7
+        }
         const val FALLBACK_MODEL = "gpt-4o-transcribe"
         val KEYWORDS = listOf(
             "HR", "HRV", "RMSSD", "SDNN", "pNN50", "CIVET", "H10", "Omron", "BP", "glucose", "kegel", "pelvic floor",
             "arousal", "near-climax", "plateau", "orgasm", "ejaculation", "catheter", "enema"
         )
 
-        /** session.update for a transcription session (GA Realtime API). */
-        fun sessionUpdate(model: String, context: String = ""): JSONObject {
+        /**
+         * session.update for a transcription session (GA Realtime API). [farField]: the phone's own mic at arm's length
+         * or on a stand (a headset is near field).
+         */
+        fun sessionUpdate(model: String, context: String = "", farField: Boolean = false): JSONObject {
             val transcription = JSONObject().put("model", model)
             val input = JSONObject()
                 .put("format", JSONObject().put("type", "audio/pcm").put("rate", SAMPLE_RATE))
-                .put("noise_reduction", JSONObject().put("type", "near_field"))
+                .put("noise_reduction", JSONObject().put("type", if (farField) "far_field" else "near_field"))
             if (model == LIVE_MODEL) {
-                transcription.put("languages", JSONArray().put("en")).put("keywords", JSONArray(KEYWORDS))
+                transcription.put("languages", JSONArray().put("en")).put("keywords", JSONArray((KEYWORDS + SpeechVocab.words).distinct().take(100)))
                 input.put("turn_detection", JSONObject.NULL)
             } else {
-                transcription.put("language", "en").put("prompt", (WhisperTranscriber.PROMPT + if (context.isNotBlank()) " Continue from: $context" else "").take(900))
+                transcription.put("language", "en").put("prompt", WhisperTranscriber.prompt(context))
                 input.put("turn_detection", JSONObject().put("type", "server_vad").put("silence_duration_ms", 600))
             }
             input.put("transcription", transcription)
