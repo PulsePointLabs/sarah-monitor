@@ -36,6 +36,7 @@ class MonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lastText = "Monitoring sensors"
     private lateinit var overlays: OverlayManager
+    private var listening: com.pulsepointlabs.sarahmonitor.overlay.ListeningOverlay? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -50,6 +51,8 @@ class MonitorService : Service() {
             return
         }
         MonitorHub.connectRemembered()
+        // 0.53: the listening pill (bottom center) while he talks to Sarah by name.
+        listening = com.pulsepointlabs.sarahmonitor.overlay.ListeningOverlay(this, scope).also { it.start() }
         scope.launch {
             combine(OverlaySettings.showing, OverlaySettings.appInFront, OverlaySettings.previewing, OverlaySettings.lent) { _, _, _, _ -> Unit }.collect { overlays.sync() }
         }
@@ -142,6 +145,7 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         overlays.hideAll()
+        listening?.stop()
         scope.cancel()
         super.onDestroy()
     }

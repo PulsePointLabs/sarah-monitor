@@ -499,7 +499,7 @@ class HandsFree(
         if (!ears.active || handling || now - lastFollowUpAt < FOLLOW_UP_GAP_MS || !followUpAllowed()) return
         lastFollowUpAt = now
         scope.launch {
-            speak(question)
+            say(question)
             pending = kind to System.currentTimeMillis()
             ears.listenForAnswer(10_000L)
         }
@@ -583,6 +583,8 @@ class HandsFree(
      */
     private fun phrase(pcm: ShortArray, at: Long, offline: String, ambient: Boolean) {
         _status.value = _status.value.copy(message = "Writing it down…")
+        // 0.53: the pill says "got it", then shows she's working on it.
+        if (!ambient) scope.launch { delay(ListenState.HEARD_MS); ListenState.working() }
         letGo()
         val gen = synchronized(commitLock) { committed = false; ++noteGen }
         handling = true
@@ -590,7 +592,7 @@ class HandsFree(
         noteJob = scope.launch(NoteRun(gen)) {
             try { transcribeAndHandle(pcm, at, offline, ambient) } finally {
                 // A run he carried on from (superseded) leaves the new note's state alone.
-                if (gen == noteGen) { handling = false; quietCue = false; letGo() }
+                if (gen == noteGen) { handling = false; quietCue = false; letGo(); ListenState.done() }
             }
         }
     }
@@ -614,7 +616,7 @@ class HandsFree(
             if (answering != null && !command.isNullOrBlank() && answer(answering.first, command, at, text, if (heard != null) "cloud" else "offline")) return
             pending = null
             // Blank, or not said to her (a false wake): nothing is filed and she says nothing.
-            if (command.isNullOrBlank()) { endCue(); _status.value = _status.value.copy(message = idleMessage()); return }
+            if (command.isNullOrBlank()) { endCue(); ListenState.off(); _status.value = _status.value.copy(message = idleMessage()); return }
             handle(command, at, text, if (heard != null) "cloud" else "offline")
         }
     }
@@ -633,7 +635,7 @@ class HandsFree(
         commit()
         mark(at, event, raw, heardBy)
         endCue()
-        speak(event.confirm)
+        say(event.confirm)
         _status.value = _status.value.copy(message = idleMessage(), lastLogged = event.note)
         return true
     }
@@ -642,8 +644,8 @@ class HandsFree(
         if (VoiceCommand.endsSession(command)) {
             commit()
             endCue()
-            if (!recordingNow) { speak("Nothing's recording right now."); _status.value = _status.value.copy(message = idleMessage()); return }
-            speak("Okay. Ending the session.")
+            if (!recordingNow) { say("Nothing's recording right now."); _status.value = _status.value.copy(message = idleMessage()); return }
+            say("Okay. Ending the session.")
             _status.value = _status.value.copy(message = "Session ended by voice", lastLogged = VoiceCommand.verbatim(command))
             endSession()
             return
@@ -656,13 +658,13 @@ class HandsFree(
                 // In the chat as well, like everything said to her.
                 com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", VoiceCommand.tidy(command), "Setting", at, via = "voice")
                 com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", "Put it back. $back.")
-                speak("Put it back. $back.")
+                say("Put it back. $back.")
                 settingsChanged("Put back: $back")
                 _status.value = _status.value.copy(message = idleMessage(), lastLogged = "Put back: $back")
                 return
             }
             val what = undo()
-            speak(if (what != null) "Removed." else "Nothing to undo.")
+            say(if (what != null) "Removed." else "Nothing to undo.")
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = if (what != null) "Undone: $what" else _status.value.lastLogged)
             return
         }
@@ -680,7 +682,7 @@ class HandsFree(
             if (o.changed) settingsChanged(o.summary)
             com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", VoiceCommand.tidy(command), "Setting", at, via = "voice")
             com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", o.say)
-            speak(o.say)
+            say(o.say)
             if (o.restartMic) scope.launch { delay(400L); restart() }
             return
         }
@@ -694,7 +696,7 @@ class HandsFree(
             val said = VoiceCommand.tidy(command)
             com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", said, "Said", at, via = "voice")
             val reply = if (ProcedureLog.isQuestion(command)) answer(command) else chat(command, "", null)
-            speak(reply ?: "Sorry, I couldn't work that out just now.")
+            say(reply ?: "Sorry, I couldn't work that out just now.")
             reply?.let { com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", it) }
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = said)
             return
@@ -717,7 +719,7 @@ class HandsFree(
             _status.value = _status.value.copy(message = "Thinking about your question…")
             val reply = answer(command)
             commit()
-            speak(reply ?: "Sorry, I couldn't work that out just now.")
+            say(reply ?: "Sorry, I couldn't work that out just now.")
             val sorted = sorting.await()
             mark(at, sorted.copy(types = (sorted.types - "event") + "question", question = true, answer = reply), raw, heardBy)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
@@ -729,9 +731,9 @@ class HandsFree(
             val reply = chat(command, "", ProcedureLog.parseLocal(command).spoken().ifBlank { null })
             commit()
             endCue()
-            if (reply != null) speak(reply)
+            if (reply != null) say(reply)
             val sorted = sorting.await()
-            if (reply == null) speak(sorted.confirm)
+            if (reply == null) say(sorted.confirm)
             mark(at, sorted.copy(answer = reply), raw, heardBy)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             return
@@ -740,7 +742,7 @@ class HandsFree(
             commit()
             mark(at, sorted, raw, heardBy)
             endCue()
-            if (HandsFreeSettings.sayBack.value) speak(sorted.confirm)
+            if (HandsFreeSettings.sayBack.value) say(sorted.confirm)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             followUpFor(sorted)
         }
@@ -749,6 +751,9 @@ class HandsFree(
             sorting.cancel(); throw e
         }
     }
+
+    /** 0.53: everything she says about a note: the listening pill is done the moment she starts talking. */
+    private suspend fun say(text: String) { ListenState.done(); speak(text) }
 
     private companion object {
         const val HOLD = "hands-free"

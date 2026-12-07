@@ -12,7 +12,7 @@ import org.json.JSONObject
  *
  * - [Kind.Lesson]: her own guidance on how she talks, notices and monitors ("ask 'did you mean…?' when a line reads
  *   like the TV bled in"). Active lessons go into her instructions every time, so she changes her own behavior.
- * - [Kind.Fact]: something about his world she was corrected on or learned ("Hollie Berry: dark chocolate brown with
+ * - [Kind.Fact]: something about his world she was corrected on or learned ("the older dog: dark brown with
  *   a white blaze"). Always in front of her.
  * - [Kind.Flag]: a bug, a wrong count, a missing capability, an idea, for whoever builds the app next. It changes
  *   nothing on its own; it reaches the home base (records/sarah_notebook.json) where it can be picked up.

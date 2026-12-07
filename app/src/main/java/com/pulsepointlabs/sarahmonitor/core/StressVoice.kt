@@ -144,6 +144,9 @@ class StressVoice(
         if (r.score == null) { _status.value = "Waiting for heart data"; return }
         // Still saying (or writing) the last one: don't use up a change she can't say yet.
         if (busy) return
+        // 0.53: right after a back-and-forth in the chat she's just told him how he's doing: no stress line on top
+        // of it (they landed seconds apart, saying the same thing twice). The change waits rather than being used up.
+        if (justTalked(com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(6), System.currentTimeMillis())) { _status.value = "Waiting: you two were just talking"; return }
         _status.value = if (r.moving) "Paused while you're moving" else "Listening"
         val e = announcer.update(t, r, s.threshold.value, s.gapMin.value * 60_000L, reminders = s.relax.value) ?: return
         busy = true
@@ -151,6 +154,8 @@ class StressVoice(
             try {
                 val line = (if (s.relax.value) runCatching { withContext(Dispatchers.IO) { coachLine(e, r, s.announce.value) } }.getOrNull() else null)
                     ?: localLine(e, r, s.announce.value, s.relax.value, recent.toList())
+                // A chat reply landed while this was being written: drop it.
+                if (line != null && justTalked(com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(6), System.currentTimeMillis())) return@launch
                 if (line != null) {
                     _last.value = line
                     recent.addLast(line); while (recent.size > 6) recent.removeFirst()
@@ -177,6 +182,13 @@ class StressVoice(
     }
 
     companion object {
+        /** After a chat exchange, her stress lines wait this long (ms). */
+        const val JUST_TALKED_MS = 75_000L
+
+        /** He or she said something in the chat (not one of her stress lines) within [JUST_TALKED_MS]. Pure; unit-tested. */
+        fun justTalked(lines: List<com.pulsepointlabs.sarahmonitor.response.SarahMemory.Line>, now: Long): Boolean =
+            lines.any { it.tag != "Stress" && now - it.t in 0..JUST_TALKED_MS }
+
         private fun comp(r: StressReading, key: String) = r.components.firstOrNull { it.key == key }?.score
 
         private val BREATH = listOf(
@@ -248,7 +260,7 @@ class StressVoice(
         }
 
         val SYSTEM_PROMPT = """
-You are Sarah, Ben's companion, speaking softly through his earbuds while Sarah Monitor watches his stress during an ordinary, non-sexual stretch of his day. Ben is an adult paramedic and EMS educator with strong physiology knowledge; he has ADHD. The stress estimate (0-100) combines HRV suppression and heart rate above rest that movement doesn't explain (compared with his own rest in the same posture when posture_matched is true), breathing rate and muscle tension. Movement is not part of the number. activity (Still, Light, Active, Walking, Vigorous) and posture (Upright, Reclined, On back, Left side, Right side, Face down) come from the chest strap and are context: standing still on the porch reads Still and Upright. breathing_shallow means his chest is moving less than his usual in that posture (quick, shallow breathing often feels like not breathing at all); breath_held means the chest has gone still.
+You are Sarah, Ben's companion, speaking softly through his earbuds while Sarah Monitor watches his stress during an ordinary, non-sexual stretch of his day. Ben is an adult paramedic and EMS educator with strong physiology knowledge; he has ADHD. The stress estimate (0-100) combines HRV suppression and heart rate above rest that movement doesn't explain (compared with his own rest in the same posture when posture_matched is true), breathing rate and muscle tension. Movement is not part of the number. activity (Still, Light, Active, Walking, Vigorous) and posture (Upright, Reclined, On back, Left side, Right side, Face down) come from the chest strap and are context only: the posture is a guess that is often wrong, so never tell him how he's positioned from it. When you name a likely cause, look at what changed in the last few minutes (what he just said or wrote, what he's doing, moving about); something on board for hours (a joint, a drink, caffeine) doesn't explain a jump over a few minutes while he'd been calm, so don't blame it for one. breathing_shallow means his chest is moving less than his usual in that posture (quick, shallow breathing often feels like not breathing at all); breath_held means the chest has gone still.
 
 Each turn you get JSON: the change (rising, easing or still_high) with the numbers and what is driving it, plus context: the local time, the session (type, minutes in), his notes this session (what he's doing, how he feels, substances), your recent conversation with him, his_health (last night's sleep, glucose, blood pressure, weight), and recent_lines (your last stress check-ins). A short night or a low glucose can be part of the story; mention it only when it fits.
 

@@ -218,8 +218,9 @@ class LocalEars(
          * (a soft-spoken stretch still counts as talking). [wordlessMs] = time since the last new word at all, which
          * ends a note when steady noise keeps the mic "busy" but nobody's saying anything. Pure; unit-tested.
          */
-        fun phraseOver(quietMs: Int, wordlessMs: Int, heard: String, lengthMs: Long): Boolean {
-            val need = quietNeededMs(heard)
+        fun phraseOver(quietMs: Int, wordlessMs: Int, heard: String, lengthMs: Long, extraMs: Int = 0): Boolean {
+            // 0.53: [extraMs] = more time he asked for by tapping the listening pill.
+            val need = quietNeededMs(heard) + extraMs
             return quietMs >= need || wordlessMs >= need + WORDLESS_EXTRA_MS || lengthMs >= MAX_PHRASE_MS
         }
 
@@ -458,8 +459,13 @@ class LocalEars(
                 val words = wordCount(heardSoFar)
                 if (words > wordsSeen || heardChange) { wordsSeen = maxOf(words, wordsSeen); wordlessMs = 0; quietMs = 0 }
                 // A short answer with a number in it ("a four") is done after a brief pause.
+                // 0.53: the listening pill shows he's being heard and how long a pause she'll wait through.
+                if (!silent) ListenState.listening(
+                    wallAt(start + LEAD_IN), quietMs, quietNeededMs(heardSoFar) + ListenState.extraMs,
+                    ((db + 60) / 60).toFloat().coerceIn(0f, 1f), answering
+                )
                 val answered = answering && quietMs >= 1_200 && heardSoFar.split(Regex("\\s+")).any { it.lowercase() in NUMBER_WORDS || it.any { c -> c.isDigit() } }
-                if (answered || phraseOver(quietMs, wordlessMs, heardSoFar, lengthMs)) {
+                if (answered || phraseOver(quietMs, wordlessMs, heardSoFar, lengthMs, ListenState.extraMs)) {
                     answering = false
                     // Phrase over: everything up to a little after the last speech.
                     val end = ring.written - (quietMs - 300).coerceAtLeast(0) * RATE / 1000
@@ -467,17 +473,19 @@ class LocalEars(
                     recognizer.reset()
                     capturing = null; utteranceStart = null; partialNow = ""; lastPartial = ""
                     val wasSilent = silent; silent = false
-                    if (wakeOnly(heard) || heard.isBlank()) { if (!wasSilent) onNothing() }
+                    if (wakeOnly(heard) || heard.isBlank()) { if (!wasSilent) { ListenState.off(); onNothing() } }
                     // A quiet start that turned out to be no real words (a moan the recogniser half-heard): dropped here,
                     // nothing sent anywhere.
                     else if (wasSilent && contentWords(heard) < 2) Unit
                     else {
+                        if (!wasSilent) ListenState.heard()
                         ended = Ended(start, heard, wasSilent, System.currentTimeMillis(), noteLoud)
                         onPhrase(ring.slice(start, end), wallAt(start + LEAD_IN), heard, wasSilent)
                     }
                 }
             }
         } finally {
+            if (ListenState.state.value.phase == ListenState.Phase.Listening) ListenState.off()
             runCatching { rec.stop() }; rec.release()
             com.pulsepointlabs.sarahmonitor.audio.OtherAudio.ownRecording(ownId, false)
             recognizer.close()

@@ -756,16 +756,22 @@ fun ChatComposer(draft: PhotoDraft = remember { PhotoDraft() }, placeholder: Str
     LaunchedEffect(note) { if (note != null) { kotlinx.coroutines.delay(4_000L); note = null } }
     LaunchedEffect(voice.problem) { voice.problem?.let { note = it } }
     DisposableEffect(Unit) { onDispose { voice.release() } }
+    /**
+     * Which message is being written. Sending moves on to the next, so dictation that finishes after a send (the
+     * polish pass takes a few seconds) can't put the words that were just sent back in the box (0.53 fix).
+     */
+    var draftNo by remember { mutableStateOf(0) }
     /** Puts the finished words in the box with the cursor at the end, ready to fix a word or keep typing. */
-    fun took(t: String) { field = TextFieldValue(t, TextRange(t.length)) }
+    fun took(t: String, no: Int) { if (no == draftNo) field = TextFieldValue(t, TextRange(t.length)) }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!it) note = "Microphone permission needed to talk to type" }
     fun dictate() {
         if (voice.finishing) return
-        if (voice.listening) { scope.launch { voice.stop()?.let(::took) }; return }
+        val no = draftNo
+        if (voice.listening) { scope.launch { voice.stop()?.let { took(it, no) } }; return }
         if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             micPermission.launch(android.Manifest.permission.RECORD_AUDIO); return
         }
-        voice.start(field.text) { took(it) }
+        voice.start(field.text) { took(it, no) }
     }
     val canSend = field.text.isNotBlank() || draft.files.isNotEmpty() || (talking && voice.text.isNotBlank())
     fun send() {
@@ -774,11 +780,18 @@ fun ChatComposer(draft: PhotoDraft = remember { PhotoDraft() }, placeholder: Str
         val replyTo = replying?.t
         draft.files.clear(); draft.kind = SarahPhotos.Kind.General
         SarahThread.replyingTo.value = null
+        val typed = field.text
+        draftNo++
+        field = TextFieldValue("")
         onSent()
         scope.launch {
-            // Still talking: the last words and punctuation go with it.
-            val said = if (talking) voice.stop() ?: voice.text else field.text
-            field = TextFieldValue("")
+            // Still talking: the last words and punctuation go with it. Already finishing (it stopped by itself or he
+            // tapped stop): wait for the polished words rather than sending the rough draft.
+            val said = when {
+                voice.listening -> voice.stop() ?: voice.text
+                voice.finishing -> { kotlinx.coroutines.withTimeoutOrNull(30_000L) { while (voice.finishing) kotlinx.coroutines.delay(100L) }; voice.text }
+                else -> typed
+            }
             SarahThread.send(context, said, photos, kind, replyTo)
         }
     }
@@ -842,9 +855,15 @@ private fun LiveWords(voice: com.pulsepointlabs.sarahmonitor.session.LiveDictati
         }
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MicLevel(if (voice.listening) voice.level else 0f)
+            // 0.53: a pause counts down before it stops by itself, so a thinking pause never cuts him off by surprise.
+            val left = voice.stopsInMs
             Text(
-                if (voice.finishing) voice.status.ifBlank { "Finishing…" } else listOf("Listening", voice.mic).filter { it.isNotBlank() }.joinToString(" · "),
-                color = ClimaxPink, fontSize = 13.sp, maxLines = 1
+                when {
+                    voice.finishing -> voice.status.ifBlank { "Finishing…" }
+                    left != null -> "Still listening · stops in ${(left + 999) / 1000} s"
+                    else -> listOf("Listening", voice.mic).filter { it.isNotBlank() }.joinToString(" · ")
+                },
+                color = if (left != null && left < 1_500) MonitorColors.warn else ClimaxPink, fontSize = 13.sp, maxLines = 1
             )
         }
     }

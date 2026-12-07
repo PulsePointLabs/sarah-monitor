@@ -273,7 +273,8 @@ object MonitorHub {
                         chips = com.pulsepointlabs.sarahmonitor.ui.noticeChips(typeLabel, bucketChip, numbers),
                         reply = e.answer, event = true, voice = true
                     )
-                } else android.os.Handler(android.os.Looper.getMainLooper()).post {
+                } else if (!com.pulsepointlabs.sarahmonitor.session.ListenState.filed("Logged · $filed")) android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    // 0.53: the listening pill says what was filed when it's up; this toast only when it isn't.
                     android.widget.Toast.makeText(appContext, "✓ Sarah logged: $filed\n“${e.note}”$how", android.widget.Toast.LENGTH_LONG).show()
                 }
             },

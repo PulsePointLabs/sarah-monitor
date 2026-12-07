@@ -132,6 +132,7 @@ object SarahThread {
     private suspend fun answer(c: Context, t: Long) {
         val line = SarahMemory.all().lastOrNull { it.who == "ben" && it.t == t } ?: return
         _busy.value = true
+        thinking++
         try {
             val kind = if (line.tag?.contains("Anatomical") == true) "anatomical" else "general"
             val all = SarahMemory.all()
@@ -152,12 +153,22 @@ object SarahThread {
                     else SarahChat.reply(line.text, "chat", null, null, quoted)
                 } else SarahChat.reply(line.text, "chat", null, null, quoted)
             }
+            // 0.53: he sent more while she was thinking (the rest of a thought, or a paste right behind "here's what I
+            // wrote"): her reply to that one covers both, so this one is dropped instead of answering half of it.
+            if (newerFromHim(SarahMemory.all(), t)) return
             if (reply == null) { _failed.value = Failed(t, SarahChat.problem ?: "no reply"); return }
             // An earlier unanswered message stays marked until she answers something.
             _failed.value = null
             finish(reply, spoken = false)
-        } finally { _busy.value = false }
+        } finally { thinking--; _busy.value = thinking > 0 }
     }
+
+    /** Replies being worked on (two quick messages each start one). */
+    @Volatile private var thinking = 0
+
+    /** He's sent another chat message (text or photos) since [t]. Pure; unit-tested. */
+    fun newerFromHim(lines: List<SarahMemory.Line>, t: Long): Boolean =
+        lines.any { it.who == "ben" && it.t > t && it.via == "chat" }
 
     private suspend fun finish(reply: String, spoken: Boolean) {
         SarahMemory.add("sarah", reply)

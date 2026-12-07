@@ -102,6 +102,28 @@ class BoardShotTest {
         eventPanel()
     }
 
+    /** 0.53: the listening pill in each state, phone and DeX sizes. */
+    @Test fun listeningPill() {
+        MonitorHub.init(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        val t = System.currentTimeMillis() - 42_000L
+        val states = listOf(
+            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Listening, t, 0, 2_000, 0.7f),
+            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Listening, t, 900, 2_800, 0.05f),
+            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Listening, t, 2_200, 2_800, 0.02f),
+            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Listening, t, 0, 4_000, 0.4f, answering = true),
+            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Heard, t),
+            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Working, t),
+            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Done, t, doneText = "Logged · Activity + How I feel")
+        )
+        listOf(false to ("pill-phone" to (411 to 560)), true to ("pill-dex" to (900 to 640))).forEach { (big, n) ->
+            shot(n.first, n.second.first, n.second.second) {
+                androidx.compose.foundation.layout.Column(Modifier.fillMaxSize(), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                    states.forEach { com.pulsepointlabs.sarahmonitor.overlay.ListeningPill(it, "Thinking…", big, animate = false) }
+                }
+            }
+        }
+    }
+
     /** Two minutes of live history climbing then settling, so trends, colors and arrows show. */
     private fun feedHistory() {
         val now = System.currentTimeMillis() + 600_000L

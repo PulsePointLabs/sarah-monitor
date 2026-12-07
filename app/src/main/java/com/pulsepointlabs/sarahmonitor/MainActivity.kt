@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -181,6 +182,13 @@ class MainActivity : ComponentActivity() {
                     )
                     val notice by MonitorHub.notice.collectAsState()
                     com.pulsepointlabs.sarahmonitor.ui.NoticeHost(notice, MonitorHub::dismissNotice)
+                    // 0.53: the listening pill floats over every app; without that permission it shows in here instead.
+                    if (!com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings.canDraw(this@MainActivity)) {
+                        val wide = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600
+                        com.pulsepointlabs.sarahmonitor.overlay.ListeningPillHost(
+                            wide, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (wide) 32.dp else 96.dp)
+                        )
+                    }
                     // Picture-in-picture: the chosen cards on top; the app keeps running underneath (sets, sessions, state).
                     val pip by com.pulsepointlabs.sarahmonitor.ui.PipSettings.active.collectAsState()
                     if (pip) com.pulsepointlabs.sarahmonitor.ui.PipContent()

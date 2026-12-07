@@ -130,6 +130,8 @@ class RealtimeTranscriber(private val context: android.content.Context) {
     @Volatile private var peakDb = -120.0
     private var route: MicRoute.Route? = null
     private var onAutoStop: () -> Unit = {}
+    /** 0.53: ms left before it stops by itself during a pause (null while he's talking), for the countdown. */
+    private var onQuiet: (Int?) -> Unit = {}
     private var autoStopMs = 0
     /** Start of each spoken phrase (wall clock) and the silence before it, from our own voice detection. */
     private val speechStarts = ArrayDeque<Pair<Long, Long>>()
@@ -147,9 +149,10 @@ class RealtimeTranscriber(private val context: android.content.Context) {
 
     fun start(
         apiKey: String, existingText: String, onText: (String) -> Unit, onStatus: (String) -> Unit, onLevel: (Float) -> Unit, onError: (String) -> Unit,
-        onAutoStop: () -> Unit = {}
+        onAutoStop: () -> Unit = {}, onQuiet: (Int?) -> Unit = {}
     ) {
         stop()
+        this.onQuiet = onQuiet
         this.apiKey = apiKey
         this.existing = existingText
         this.onAutoStop = onAutoStop
@@ -311,7 +314,8 @@ class RealtimeTranscriber(private val context: android.content.Context) {
                 }
                 if (speaking) { spoke = true; everSpoke = true; quietMs = 0; silentMs = 0 } else { quietMs += CHUNK_MS; silentMs += CHUNK_MS }
                 // Optional: finish by itself once you've stopped talking for the set time.
-                if (autoStopMs > 0 && everSpoke && silentMs >= autoStopMs) { silentMs = Int.MIN_VALUE / 2; onAutoStop() }
+                if (autoStopMs > 0 && everSpoke && silentMs >= autoStopMs) { silentMs = Int.MIN_VALUE / 2; onQuiet(null); onAutoStop() }
+                else if (autoStopMs > 0 && everSpoke) onQuiet(if (silentMs >= 500) autoStopMs - silentMs else null)
                 // Our own turn detection for the live model (it has none): commit after 0.7 s of quiet.
                 // 1 s, so a thinking pause doesn't cut a sentence in two.
                 if (ready && model == LIVE_MODEL && spoke && quietMs >= 1_000) {

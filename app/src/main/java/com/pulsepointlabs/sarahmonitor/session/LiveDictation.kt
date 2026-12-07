@@ -40,6 +40,9 @@ class LiveDictation(private val context: Context, private val scope: CoroutineSc
     /** What went wrong last time (no speech, no mic), for a short note under the box. */
     var problem by mutableStateOf<String?>(null)
         private set
+    /** 0.53: during a pause, ms left before it stops by itself (null while he's talking or auto-stop is off). */
+    var stopsInMs by mutableStateOf<Int?>(null)
+        private set
     /** Which mic is in use, e.g. "Phone mic" or a headset name. */
     var mic by mutableStateOf("")
         private set
@@ -75,7 +78,8 @@ class LiveDictation(private val context: Context, private val scope: CoroutineSc
                 onStatus = { s -> ui { if (listening || finishing) status = s } },
                 onLevel = { l -> ui { level = l } },
                 onError = { s -> ui { if (listening) { problem = s; listening = false; level = 0f; realtime.stop(); hold(false); status = ""; onDone(text) } } },
-                onAutoStop = { ui { scope.launch { stop()?.let(onDone) } } }
+                onAutoStop = { ui { scope.launch { stop()?.let(onDone) } } },
+                onQuiet = { left -> ui { stopsInMs = if (listening) left else null } }
             )
             mic = realtime.micLabel
         } else {
@@ -97,7 +101,7 @@ class LiveDictation(private val context: Context, private val scope: CoroutineSc
      */
     suspend fun stop(): String? {
         if (!listening) return null
-        listening = false; level = 0f
+        listening = false; level = 0f; stopsInMs = null
         hold(false)
         if (live) {
             finishing = true; status = "Finishing…"
@@ -111,7 +115,7 @@ class LiveDictation(private val context: Context, private val scope: CoroutineSc
 
     /** Drops listening without waiting for anything (the box is closing). */
     fun cancel() {
-        listening = false; finishing = false; level = 0f
+        listening = false; finishing = false; level = 0f; stopsInMs = null
         tidyJob?.cancel()
         android.stop(); realtime.stop()
         hold(false)
