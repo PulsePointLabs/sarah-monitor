@@ -180,7 +180,7 @@ object SessionReports {
     private fun fieldLabel(k: String) = when (k) {
         "erection_ehs" -> "Erection (EHS 1–4)"; "erection" -> "Erection"; "erection_note" -> "Erection note"; "sensation" -> "Sensation"
         "stim_site" -> "Site"; "activity" -> "Activity"; "intensity" -> "Intensity"; "arousal_0_10" -> "Arousal"; "urge_0_10" -> "Urge"
-        "discomfort_0_10" -> "Discomfort"; "fullness_0_10" -> "Fullness"; "total_ml" -> "Total mL"; "added_ml" -> "Added mL"; "depth_cm" -> "Depth cm"
+        "discomfort_0_10" -> "Discomfort"; "fullness_0_10" -> "Fullness"; "total_ml" -> "Total mL"; "out_ml" -> "Out mL"; "added_ml" -> "Added mL"; "depth_cm" -> "Depth cm"
         else -> k.replace('_', ' ').replaceFirstChar { it.uppercase() }
     }
 

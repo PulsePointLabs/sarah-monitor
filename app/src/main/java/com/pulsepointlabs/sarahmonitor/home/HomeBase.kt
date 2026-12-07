@@ -201,7 +201,8 @@ object HomeBase {
 
     private fun pushRecords() {
         val p = prefs ?: return
-        for (name in listOf("bp_readings.json", "glucose_readings.json", "body_readings.json", "spo2_readings.json")) {
+        for (name in listOf("bp_readings.json", "glucose_readings.json", "body_readings.json", "spo2_readings.json",
+            com.pulsepointlabs.sarahmonitor.response.SarahNotebook.FILE, com.pulsepointlabs.sarahmonitor.response.AnatomyLog.FILE)) {
             val f = File(app.filesDir, name).takeIf { it.exists() } ?: continue
             val sha = HomeBundle.sha256(f)
             if (p.getString("rec_$name", null) == sha) continue

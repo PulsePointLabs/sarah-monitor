@@ -35,6 +35,9 @@ object SarahThread {
     /** The chat is showing (full screen over the app). */
     val open = MutableStateFlow(false)
 
+    /** Which of the chat's pages is showing (0.51: the thread, photos, her notebook, head to toe). */
+    val page = MutableStateFlow(ChatPage.Thread)
+
     private val _busy = MutableStateFlow(false)
     /** She's working on a reply to something typed or sent here. */
     val busy: StateFlow<Boolean> = _busy
@@ -137,7 +140,10 @@ object SarahThread {
             val reply = if (line.photos.isNotEmpty()) {
                 val jpegs = jpegs(c, line.photos, 1568)
                 if (jpegs.isEmpty()) { _failed.value = Failed(t, "the photos couldn't be opened"); return }
-                SarahChat.replyWithPhotos(jpegs, kind, line.text, replyingTo = quoted)
+                SarahChat.replyWithPhotos(jpegs, kind, line.text, replyingTo = quoted, names = line.photos, onBody = {
+                    // 0.51: a picture of his body sent as "general" is filed as anatomical.
+                    if (kind != "anatomical") SarahMemory.rewrite { all -> all.map { if (it.t == t && it.who == "ben") it.copy(tag = "Anatomical photo") else it } }
+                })
             } else {
                 val earlier = (if (quoted != null) photosOf(quoted, all) else null) ?: photosToRevisit(all.filter { it.t <= t }, t)
                 if (earlier != null) {

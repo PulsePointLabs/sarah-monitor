@@ -152,7 +152,7 @@ class LookBackPc(private val archive: Archive) {
         if (sessions.isEmpty() && talk.isEmpty() && bp.isEmpty() && glucose.isEmpty() && body.isEmpty() && spo2.isEmpty())
             return o.put("nothing_recorded", "No recordings, readings or conversation in this stretch.")
         if (detailed) {
-            o.put("sessions", JSONArray(sessions.map { sessionJson(it, withNotes = true) }))
+            o.put("sessions", JSONArray(sessions.mapIndexed { i, it -> sessionJson(it, withNotes = true, from, to, readings = i >= sessions.size - 4) }))
             if (glucose.isNotEmpty()) o.put("glucose_mg_dl", JSONArray(glucose.takeLast(24).map { "${at(it.getLong("t"), clock)} ${it.optDouble("mgdl").roundToInt()}" }))
             if (bp.isNotEmpty()) o.put("blood_pressure", JSONArray(bp.takeLast(16).map { "${at(it.getLong("t"), clock)} ${it.optInt("sys")}/${it.optInt("dia")}" + (if (it.isNull("pulse")) "" else " pulse ${it.optInt("pulse")}") }))
             if (body.isNotEmpty()) o.put("weigh_ins", JSONArray(body.map { "${at(it.getLong("t"), clock)} ${lb(it.optDouble("kg"))} lb" }))
@@ -185,7 +185,21 @@ class LookBackPc(private val archive: Archive) {
         return o
     }
 
-    private fun sessionJson(s: JSONObject, withNotes: Boolean): JSONObject {
+    /** A session's readings over [a]..[b] in rows of a few minutes, or null when there are none. */
+    private fun trend(f: java.io.File, a: Long, b: Long): Pair<Int, List<String>>? {
+        if (b <= a || !f.exists()) return null
+        val t = runCatching { Csv.table(f) }.getOrNull() ?: return null
+        val samples = t.rows.mapNotNull { r ->
+            val ts = t.l(r, "timestampMs") ?: return@mapNotNull null
+            if (ts !in a until b) return@mapNotNull null
+            com.pulsepointlabs.sarahmonitor.core.ReadingTrend.Sample(ts, t.d(r, "bpm")?.roundToInt(), t.d(r, "rmssdMs"), t.d(r, "stress")?.roundToInt(),
+                t.d(r, "breathsPerMin"), t.d(r, "motionMg"), t.b(r, "contact"))
+        }
+        val rows = com.pulsepointlabs.sarahmonitor.core.ReadingTrend.rows(com.pulsepointlabs.sarahmonitor.core.ReadingTrend.buckets(samples, a, b), { at(it, clock) })
+        return rows.takeIf { it.isNotEmpty() }?.let { com.pulsepointlabs.sarahmonitor.core.ReadingTrend.bucketMinutes(b - a) to it }
+    }
+
+    private fun sessionJson(s: JSONObject, withNotes: Boolean, from: Long = 0L, to: Long = 0L, readings: Boolean = false): JSONObject {
         val start = s.optLong("startTimeMs"); val end = s.optLong("endTimeMs", 0L).takeIf { it > 0 }
         val o = JSONObject().put("started", at(start, stamp)).put("ended", end?.let { at(it, clock) } ?: "still recording")
             .put("type", Views.category(s)).put("minutes", ((end ?: start) - start) / 60_000L)
@@ -195,6 +209,10 @@ class LookBackPc(private val archive: Archive) {
         s.optString("notes").takeIf { it.isNotBlank() }?.let { o.put("his_written_notes", it.take(400)) }
         val id = s.optString("id")
         archive.readJson(id, "report.json")?.optJSONObject("breathing")?.let { b -> if (!b.isNull("reReadAvg")) o.put("breathing_per_min", b.optDouble("reReadAvg")) }
+        // 0.51: how his readings went through the stretch, a few minutes at a time (the last four sessions in it).
+        if (withNotes && readings) archive.folder(id)?.let { trend(java.io.File(it, "hr.csv.gz"), maxOf(from, start), minOf(to, end ?: start)) }?.let { (min, rows) ->
+            o.put("readings_every_${min}_min", JSONArray(rows)); o.put("readings_key", com.pulsepointlabs.sarahmonitor.core.ReadingTrend.KEY)
+        }
         val markers = archive.readArray(id, "markers.json").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.sortedBy { it.optLong("timestampMs") }
         o.put("notes_count", markers.size)
         if (withNotes && markers.isNotEmpty()) {

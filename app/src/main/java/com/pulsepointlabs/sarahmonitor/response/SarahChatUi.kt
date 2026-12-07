@@ -58,7 +58,10 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -185,6 +188,15 @@ fun SarahChatScreen(onClose: () -> Unit) {
     // Her automatic stress check-ins stay out of the chat (she still knows she said them).
     val lines = remember(version) { SarahMemory.all().filter(SarahThread::inChat) }
     val thinking = busy || hf.message.startsWith("Thinking")
+    val page by SarahThread.page.collectAsState()
+    DisposableEffect(Unit) { onDispose { SarahThread.page.value = ChatPage.Thread } }
+    val back = { SarahThread.page.value = ChatPage.Thread }
+    when (page) {
+        ChatPage.Photos -> { Box(Modifier.fillMaxSize().background(MonitorColors.background).safeDrawingPadding()) { PhotosPage(back) }; return }
+        ChatPage.Notebook -> { Box(Modifier.fillMaxSize().background(MonitorColors.background).safeDrawingPadding()) { NotebookPage(back) }; return }
+        ChatPage.Body -> { Box(Modifier.fillMaxSize().background(MonitorColors.background).safeDrawingPadding()) { BodyAtlasPage(Modifier.fillMaxSize(), onBack = back) }; return }
+        ChatPage.Thread -> Unit
+    }
     Box(Modifier.fillMaxSize().background(MonitorColors.background).safeDrawingPadding()) {
         Column(Modifier.fillMaxSize()) {
             ChatHeader(onClose, thinking, hf.listening)
@@ -230,6 +242,17 @@ private fun ChatHeader(onClose: () -> Unit, thinking: Boolean, listening: Boolea
                 tint = if (readAloud) ClimaxPink else MonitorColors.label, modifier = Modifier.size(24.dp)
             )
         }
+        var more by remember { mutableStateOf(false) }
+        Box {
+            Box(Modifier.size(44.dp).clip(CircleShape).clickable { more = true }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.MoreVert, contentDescription = "Photos, head to toe, her notebook", tint = MonitorColors.text, modifier = Modifier.size(24.dp))
+            }
+            DropdownMenu(expanded = more, onDismissRequest = { more = false }, containerColor = MonitorColors.panel) {
+                DropdownMenuItem(text = { Text("Photos") }, leadingIcon = { Icon(Icons.Default.PhotoLibrary, null, tint = ClimaxPink) }, onClick = { more = false; SarahThread.page.value = ChatPage.Photos })
+                DropdownMenuItem(text = { Text("Head to toe") }, leadingIcon = { Icon(Icons.Default.Accessibility, null, tint = ClimaxPink) }, onClick = { more = false; SarahThread.page.value = ChatPage.Body })
+                DropdownMenuItem(text = { Text("Sarah's notebook") }, leadingIcon = { Icon(Icons.Default.EditNote, null, tint = ClimaxPink) }, onClick = { more = false; SarahThread.page.value = ChatPage.Notebook })
+            }
+        }
     }
     Box(Modifier.fillMaxWidth().height(1.dp).background(MonitorColors.panelBorder))
 }
@@ -239,11 +262,28 @@ private sealed interface Row_ {
     val key: String
     data class Day(val label: String, override val key: String) : Row_
     data class Msg(val line: SarahMemory.Line, val first: Boolean, val last: Boolean, override val key: String) : Row_
+    /** A quiet note that she wrote in her notebook or filed a finding (with Undo). */
+    data class Note(val text: String, val undone: Boolean, val undo: () -> Unit, val redo: () -> Unit, override val key: String) : Row_
 }
 
-private fun rows(lines: List<SarahMemory.Line>): List<Row_> {
+/** Her notebook entries and the findings she filed from the chat, as quiet notes in the thread. */
+private class NoteAt(val t: Long, val row: Row_.Note)
+
+private fun notesAt(entries: List<SarahNotebook.Entry>, findings: List<AnatomyLog.Finding>): List<NoteAt> =
+    entries.filter { it.by == "sarah" }.map { e ->
+        val what = when (e.kind) { SarahNotebook.Kind.Lesson -> "Sarah noted a lesson"; SarahNotebook.Kind.Fact -> "Sarah noted a fact"; SarahNotebook.Kind.Flag -> "Sarah flagged for the app" }
+        NoteAt(e.t, Row_.Note("$what: ${e.text}", !e.active, { SarahNotebook.retire(e.id) }, { SarahNotebook.restore(e.id) }, "n${e.id}"))
+    } + findings.filter { it.source != "photo" }.map { f ->
+        val where = AnatomyLog.region(f.region)?.label ?: "Skin"
+        NoteAt(f.t, Row_.Note("Filed under $where: ${f.label}", f.removed != null, { AnatomyLog.remove(f.id) }, { AnatomyLog.restore(f.id) }, "f${f.id}"))
+    }
+
+private fun rows(lines: List<SarahMemory.Line>, notes: List<NoteAt> = emptyList()): List<Row_> {
     val out = ArrayList<Row_>(lines.size + 16)
+    val pending = notes.filter { lines.isNotEmpty() && it.t >= lines.first().t }.sortedBy { it.t }.toMutableList()
     lines.forEachIndexed { i, l ->
+        // A note goes after the line it came with (her reply is saved a moment after it).
+        while (pending.isNotEmpty() && pending.first().t < l.t - 1_000L) out += pending.removeAt(0).row
         val prev = lines.getOrNull(i - 1)
         val next = lines.getOrNull(i + 1)
         if (SarahThread.newDay(prev?.t, l.t)) out += Row_.Day(SarahThread.dayLabel(l.t), "d${l.t}")
@@ -251,15 +291,18 @@ private fun rows(lines: List<SarahMemory.Line>): List<Row_> {
         val last = !SarahThread.sameGroup(l, next) || SarahThread.newDay(l.t, next?.t ?: l.t)
         out += Row_.Msg(l, first, last, "m${l.t}${l.who}$i")
     }
+    pending.forEach { out += it.row }
     return out
 }
 
 @Composable
 private fun ChatThread(lines: List<SarahMemory.Line>, thinking: Boolean, failed: SarahThread.Failed?, width: Dp) {
-    val rows = remember(lines) { rows(lines) }
+    val notebook by SarahNotebook.entries.collectAsState()
+    val findings by AnatomyLog.findings.collectAsState()
+    val rows = remember(lines, notebook, findings) { rows(lines, notesAt(notebook, findings)) }
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    var viewing by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
+    var viewing by remember { mutableStateOf<Pair<SarahMemory.Line, Int>?>(null) }
     val byTime = remember(lines) { lines.associateBy { it.t } }
     // The message a reply points at, lit up for a moment after tapping the quote.
     var lit by remember { mutableStateOf<Long?>(null) }
@@ -297,6 +340,7 @@ private fun ChatThread(lines: List<SarahMemory.Line>, thinking: Boolean, failed:
             items(reversed.size, key = { reversed[it].key }) { i ->
                 when (val r = reversed[i]) {
                     is Row_.Day -> DayChip(r.label)
+                    is Row_.Note -> NoteChip(r)
                     is Row_.Msg -> Bubble(
                         r.line, r.first, r.last, bubbleMax,
                         failed = failed?.takeIf { it.t == r.line.t && r.line.who == "ben" },
@@ -306,7 +350,7 @@ private fun ChatThread(lines: List<SarahMemory.Line>, thinking: Boolean, failed:
                             val at = reversed.indexOfFirst { it is Row_.Msg && it.line.t == q.t }
                             if (at >= 0) scope.launch { state.animateScrollToItem(at + if (thinking) 1 else 0); lit = q.t }
                         },
-                        onPhoto = { idx -> viewing = r.line.photos to idx }
+                        onPhoto = { idx -> viewing = r.line to idx }
                     )
                 }
             }
@@ -319,7 +363,39 @@ private fun ChatThread(lines: List<SarahMemory.Line>, thinking: Boolean, failed:
             ) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Newest messages", tint = MonitorColors.text, modifier = Modifier.size(26.dp)) }
         }
     }
-    viewing?.let { (names, start) -> PhotoViewer(names, start) { viewing = null } }
+    viewing?.let { (line, start) -> AnnotatedViewer(viewerPhotos(line), start) { viewing = null } }
+}
+
+/** A message's photos, for the viewer. */
+private fun viewerPhotos(l: SarahMemory.Line): List<ViewerPhoto> {
+    // Same rule as the Photos page: with findings on some of the pictures, only those are anatomical.
+    val pinned = AnatomyLog.findings.value.filter { it.removed == null && it.pin != null }.map { it.pin!!.photo }.toSet()
+    val body = l.tag?.contains("Anatomical") == true
+    val anyPinned = l.photos.any { it in pinned }
+    return l.photos.map { ViewerPhoto(it, l.t, l.text, body && (!anyPinned || it in pinned)) }
+}
+
+/** Her quiet note: what she wrote down, with Undo (or Undone, with Redo). Never spoken. */
+@Composable
+private fun NoteChip(n: Row_.Note) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.widthIn(max = 560.dp).clip(RoundedCornerShape(12.dp)).background(MonitorColors.panel)
+                .border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(12.dp)).padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.EditNote, contentDescription = null, tint = if (n.undone) MonitorColors.dim else ClimaxPink, modifier = Modifier.size(18.dp))
+            Text(
+                n.text, color = if (n.undone) MonitorColors.dim else MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).padding(horizontal = 8.dp, vertical = 6.dp)
+            )
+            Text(
+                if (n.undone) "Undone · Redo" else "Undo", color = if (n.undone) MonitorColors.dim else ClimaxPink, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { if (n.undone) n.redo() else n.undo() }.padding(horizontal = 10.dp, vertical = 10.dp)
+            )
+        }
+    }
 }
 
 @Composable
@@ -388,18 +464,21 @@ private fun Bubble(
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!mine) { if (last) SarahAvatar(30.dp) else Spacer(Modifier.width(30.dp)) }
                 Box {
-                    Column(
-                        Modifier.widthIn(max = maxWidth).clip(shape)
-                            // Photos on their own sit without a bubble behind them.
-                            .background(if (l.text.isBlank() && l.photos.isNotEmpty() && quoted == null) Color.Transparent else if (mine) HisBubble else HerBubble)
-                            .combinedClickable(onClick = {}, onLongClick = { menu = true }),
-                    ) {
-                        quoted?.let { q -> Quote(q, onDark = !mine, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp).clickable { onQuote(q) }) }
-                        if (l.photos.isNotEmpty()) PhotoGrid(l.photos, maxWidth, onPhoto)
-                        if (l.text.isNotBlank()) Text(
-                            l.text, color = if (mine) MonitorColors.background else MonitorColors.text, fontSize = 16.sp, lineHeight = 22.sp,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-                        )
+                    // 0.51: photos sit on their own, outside the bubble (a bubble sized to the words left a wide empty
+                    // pink band beside small pictures), with her findings' legend right under them; then the words.
+                    Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (l.photos.isNotEmpty()) Box(Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true })) { PhotoBlock(l, maxWidth, onPhoto) }
+                        if (l.text.isNotBlank() || quoted != null) Column(
+                            Modifier.widthIn(max = maxWidth).clip(shape).background(if (mine) HisBubble else HerBubble)
+                                .combinedClickable(onClick = {}, onLongClick = { menu = true }),
+                        ) {
+                            quoted?.let { q -> Quote(q, onDark = !mine, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp).clickable { onQuote(q) }) }
+                            if (l.text.isNotBlank()) Text(
+                                l.text, color = if (mine) MonitorColors.background else MonitorColors.text, fontSize = 16.sp, lineHeight = 22.sp,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                            )
+                            else Spacer(Modifier.height(6.dp))
+                        }
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MonitorColors.panel) {
                         DropdownMenuItem(text = { Text("Reply") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null, tint = ClimaxPink) }, onClick = { menu = false; reply() })
@@ -474,36 +553,52 @@ private fun ReplyBar(q: SarahMemory.Line) {
     }
 }
 
+/**
+ * A message's photos with her findings circled on them, and the legend under them (0.51). One photo shows whole at
+ * its own shape; several sit in a tidy grid of rounded tiles.
+ */
+@Composable
+private fun PhotoBlock(l: SarahMemory.Line, maxWidth: Dp, onPhoto: (Int) -> Unit) {
+    val all by AnatomyLog.findings.collectAsState()
+    val byPhoto = remember(all, l.photos) { l.photos.mapIndexed { i, n -> i to all.filter { it.removed == null && it.pin?.photo == n }.sortedBy { it.n ?: 99 } } }
+    val w = maxWidth.coerceAtMost(340.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        PhotoGrid(l.photos, w, byPhoto.associate { l.photos[it.first] to it.second }, onPhoto)
+        PhotoLegend(byPhoto, w, onPhoto)
+    }
+}
+
 /** One photo large; several in a grid of two (the fourth shows "+n" when there are more). */
 @Composable
-private fun PhotoGrid(names: List<String>, maxWidth: Dp, onPhoto: (Int) -> Unit) {
-    val w = maxWidth.coerceAtMost(320.dp)
+private fun PhotoGrid(names: List<String>, w: Dp, pins: Map<String, List<AnatomyLog.Finding>>, onPhoto: (Int) -> Unit) {
+    val corner = RoundedCornerShape(14.dp)
     if (names.size == 1) {
-        val img = rememberPhoto(names[0], 900)
-        Box(Modifier.width(w).heightIn(min = 120.dp, max = 360.dp).background(Color.Black.copy(alpha = 0.25f)).clickable { onPhoto(0) }) {
-            img?.let { Image(it, contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio((it.width.toFloat() / it.height).coerceIn(0.6f, 1.8f))) }
+        val img = rememberPhoto(names[0], 1000)
+        val ratio = img?.let { (it.width.toFloat() / it.height).coerceIn(0.62f, 1.7f) } ?: 1f
+        Box(Modifier.width(w).aspectRatio(ratio).clip(corner).background(MonitorColors.panel).clickable { onPhoto(0) }) {
+            img?.let { AnnotatedImage(it, pins[names[0]].orEmpty(), Modifier.fillMaxSize(), crop = true) }
         }
         return
     }
     // Three: one wide, two below. Four or more: two by two, the last showing how many more there are.
     val shown = names.take(4)
     val wide = shown.size == 3
-    Column(Modifier.width(w), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(Modifier.width(w).clip(corner), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (wide) {
             val img = rememberPhoto(shown[0], 700)
-            Box(Modifier.fillMaxWidth().aspectRatio(1.6f).background(Color.Black.copy(alpha = 0.25f)).clickable { onPhoto(0) }) {
-                img?.let { Image(it, contentDescription = "Photo 1", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+            Box(Modifier.fillMaxWidth().aspectRatio(1.6f).background(MonitorColors.panel).clickable { onPhoto(0) }) {
+                img?.let { AnnotatedImage(it, pins[shown[0]].orEmpty(), Modifier.fillMaxSize(), crop = true) }
             }
         }
         val rest = if (wide) shown.drop(1) else shown
         val offset = if (wide) 1 else 0
         rest.chunked(2).forEachIndexed { r, pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 pair.forEachIndexed { c, n ->
                     val idx = offset + r * 2 + c
                     val img = rememberPhoto(n, 420)
-                    Box(Modifier.weight(1f).aspectRatio(1f).background(Color.Black.copy(alpha = 0.25f)).clickable { onPhoto(idx) }, contentAlignment = Alignment.Center) {
-                        img?.let { Image(it, contentDescription = "Photo ${idx + 1}", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+                    Box(Modifier.weight(1f).aspectRatio(1f).background(MonitorColors.panel).clickable { onPhoto(idx) }, contentAlignment = Alignment.Center) {
+                        img?.let { AnnotatedImage(it, pins[n].orEmpty(), Modifier.fillMaxSize(), crop = true) }
                         if (idx == 3 && names.size > 4) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
                             Text("+${names.size - 4}", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                         }
@@ -518,7 +613,7 @@ private val photoCache = android.util.LruCache<String, ImageBitmap>(48)
 
 /** A kept photo, decoded off the main thread and cached. */
 @Composable
-private fun rememberPhoto(name: String, px: Int): ImageBitmap? {
+internal fun rememberPhoto(name: String, px: Int): ImageBitmap? {
     val context = LocalContext.current
     val key = "$name@$px"
     val img by produceState(photoCache.get(key), key) {
@@ -527,55 +622,6 @@ private fun rememberPhoto(name: String, px: Int): ImageBitmap? {
         }
     }
     return img
-}
-
-/** Full screen, swipe between a message's photos, pinch to zoom. */
-@Composable
-private fun PhotoViewer(names: List<String>, start: Int, onClose: () -> Unit) {
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val pager = rememberPagerState(initialPage = start) { names.size }
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
-                var scale by remember { mutableFloatStateOf(1f) }
-                var dx by remember { mutableFloatStateOf(0f) }
-                var dy by remember { mutableFloatStateOf(0f) }
-                val img = rememberPhoto(names[page], 2000)
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    img?.let {
-                        Image(
-                            it, contentDescription = "Photo ${page + 1} of ${names.size}", contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                                // Two fingers zoom; one finger pans only once zoomed (otherwise it swipes to the next photo).
-                                .pointerInput(Unit) {
-                                    awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false)
-                                        do {
-                                            val event = awaitPointerEvent()
-                                            if (event.changes.size > 1 || scale > 1f) {
-                                                scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
-                                                val pan = event.calculatePan()
-                                                if (scale > 1f) { dx += pan.x; dy += pan.y } else { dx = 0f; dy = 0f }
-                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                            }
-                                        } while (event.changes.any { it.pressed })
-                                    }
-                                }
-                                .pointerInput(Unit) { detectTapGestures(onDoubleTap = { if (scale > 1f) { scale = 1f; dx = 0f; dy = 0f } else scale = 2.5f }) }
-                                .graphicsLayer(scaleX = scale, scaleY = scale, translationX = dx, translationY = dy)
-                        )
-                    }
-                }
-            }
-            Row(Modifier.fillMaxWidth().safeDrawingPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.5f)).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(26.dp))
-                }
-                Spacer(Modifier.weight(1f))
-                if (names.size > 1) Text("${pager.currentPage + 1} of ${names.size}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 5.dp))
-            }
-        }
-    }
 }
 
 @Composable
@@ -836,7 +882,7 @@ fun MiniThread(sinceT: Long, modifier: Modifier = Modifier) {
     val lines = remember(version) { SarahMemory.all().filter { it.t >= sinceT && SarahThread.inChat(it) } }
     val rows = remember(lines) { rows(lines).filterIsInstance<Row_.Msg>() }
     val state = rememberLazyListState()
-    var viewing by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
+    var viewing by remember { mutableStateOf<Pair<SarahMemory.Line, Int>?>(null) }
     LaunchedEffect(rows.size, busy) { state.animateScrollToItem(0) }
     BoxWithConstraints(modifier) {
         val w = maxWidth
@@ -845,9 +891,9 @@ fun MiniThread(sinceT: Long, modifier: Modifier = Modifier) {
             val r = rows.asReversed()
             items(r.size, key = { r[it].key }) { i ->
                 val m = r[i]
-                Bubble(m.line, m.first, m.last, (w * 0.82f), failed?.takeIf { it.t == m.line.t && m.line.who == "ben" }, quoted = m.line.replyTo?.let { r -> lines.lastOrNull { it.t == r } }) { idx -> viewing = m.line.photos to idx }
+                Bubble(m.line, m.first, m.last, (w * 0.82f), failed?.takeIf { it.t == m.line.t && m.line.who == "ben" }, quoted = m.line.replyTo?.let { r -> lines.lastOrNull { it.t == r } }) { idx -> viewing = m.line to idx }
             }
         }
     }
-    viewing?.let { (names, start) -> PhotoViewer(names, start) { viewing = null } }
+    viewing?.let { (line, start) -> AnnotatedViewer(viewerPhotos(line), start) { viewing = null } }
 }

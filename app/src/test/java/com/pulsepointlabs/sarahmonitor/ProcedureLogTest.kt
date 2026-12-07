@@ -117,4 +117,19 @@ class ProcedureLogTest {
         assertFalse(ProcedureLog.isQuestion("Was relaxing on the porch, heading back in"))
         assertFalse(ProcedureLog.isQuestion("I'm beginning to feel mild to moderate feelings of being relaxed from Indica THCA."))
     }
+
+    @Test fun whatCameOutIsNeverCountedAsIn() {
+        // 0.51: a 400 cc void was filed as "13.5 oz in".
+        ProcedureLog.parseLocal("I just voided about 400 cc").let { assertEquals(400, it.outMl); assertNull(it.totalMl); assertNull(it.addedMl) }
+        ProcedureLog.parseLocal("drained 12 ounces from the bag").let { assertEquals(355, it.outMl); assertNull(it.totalMl) }
+        ProcedureLog.parseLocal("about 16 oz came back out").let { assertEquals(473, it.outMl) }
+        ProcedureLog.parseLocal("released the clamp and 500 cc went in").let { assertEquals(500, it.totalMl); assertNull(it.outMl) }
+        val log = listOf(
+            com.pulsepointlabs.sarahmonitor.session.LoggedEvent(0L, setOf("instill"), "", measures = com.pulsepointlabs.sarahmonitor.session.Measures(totalMl = 1000)),
+            com.pulsepointlabs.sarahmonitor.session.LoggedEvent(60_000L, setOf("release"), "", measures = com.pulsepointlabs.sarahmonitor.session.Measures(outMl = 400))
+        )
+        val st = ProcedureLog.state(log, 120_000L)
+        assertEquals(1000, st.getInt("instilled_total_cc"))
+        assertEquals(400, st.getInt("out_total_cc"))
+    }
 }

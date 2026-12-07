@@ -42,8 +42,14 @@ object LookBack {
         val body: List<BodyEntry> = emptyList(),
         val spo2: List<SpO2Entry> = emptyList(),
         val talk: List<SarahMemory.Line> = emptyList(),
-        val pounds: Boolean = true
+        val pounds: Boolean = true,
+        /** 0.51: each session's readings (heart rate, HRV, stress, breathing), for the sessions loaded in full. */
+        val readings: Map<String, List<ReadingTrend.Sample>> = emptyMap()
     )
+
+    /** A stored reading, for [ReadingTrend]. */
+    fun sample(h: com.pulsepointlabs.sarahmonitor.session.HrSampleEntity) =
+        ReadingTrend.Sample(h.timestampMs, h.bpm, h.rmssdMs, h.stress, h.breathsPerMin, h.motionMg, h.contact)
 
     const val DETAIL_MAX_MS = 36 * 3_600_000L
     const val FULL_MAX_MS = 7 * 86_400_000L
@@ -104,6 +110,12 @@ object LookBack {
                 put("flagged", JSONArray(fl.sortedBy { it.startMs }.take(15).map { f ->
                     "${at(f.startMs, clock)} ${f.kind.title}" + (f.detail.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")
                 }))
+            }
+            // 0.51: how his readings went through the stretch, a few minutes at a time (not just the session's average).
+            if (withNotes) input.readings[s.id]?.let { r ->
+                val a = maxOf(from, s.startTimeMs); val b = minOf(to, end)
+                val rows = ReadingTrend.rows(ReadingTrend.buckets(r, a, b), { at(it, clock) })
+                if (rows.isNotEmpty()) { put("readings_every_${ReadingTrend.bucketMinutes(b - a)}_min", JSONArray(rows)); put("readings_key", ReadingTrend.KEY) }
             }
             val ms = input.markers[s.id].orEmpty().filter { it.timestampMs in from..to }.sortedBy { it.timestampMs }
             put("notes_count", if (input.markers.containsKey(s.id)) ms.size else s.markerCount)
@@ -199,6 +211,10 @@ object LookBack {
         val markers = sessions.associate { it.id to runCatching { dao.getMarkers(it.id) }.getOrDefault(emptyList()) }
         val flags = mutableMapOf<String, List<SessionFlag>>()
         val summaries = mutableMapOf<String, List<String>>()
+        val readings = mutableMapOf<String, List<ReadingTrend.Sample>>()
+        if (detailed) sessions.sortedByDescending { it.startTimeMs }.take(4).forEach { s ->
+            runCatching { dao.getHr(s.id) }.getOrNull()?.let { rows -> readings[s.id] = rows.map(::sample) }
+        }
         if (detailed) sessions.sortedByDescending { it.startTimeMs }.take(4).forEach { s ->
             runCatching { com.pulsepointlabs.sarahmonitor.session.SessionRepository.load(dao, s.id) }.getOrNull()?.let { data ->
                 runCatching { flags[s.id] = com.pulsepointlabs.sarahmonitor.session.SessionFlags.detect(data) }
@@ -209,7 +225,7 @@ object LookBack {
             sessions, markers, flags, summaries,
             MonitorHub.sleepStore.nights.value, MonitorHub.glucose.items.value, MonitorHub.bp.items.value,
             MonitorHub.body.items.value, MonitorHub.spo2.items.value, SarahMemory.between(from, to),
-            com.pulsepointlabs.sarahmonitor.vitals.BodyProfile.pounds.value
+            com.pulsepointlabs.sarahmonitor.vitals.BodyProfile.pounds.value, readings
         ))
     }
 }

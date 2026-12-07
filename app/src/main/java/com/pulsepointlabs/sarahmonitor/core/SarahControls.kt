@@ -261,15 +261,24 @@ object SarahControls {
         }
 
         if (dir == null) return null
+        // Switches, several in one breath ("turn off stress announcements and relaxation coaching"). The specific ones
+        // are checked first and their words used up, so "relaxation coaching" isn't also read as "coaching" (0.51:
+        // that turned off her live feedback instead, and the stress announcements were never reached).
+        val found = mutableListOf<Change>()
+        var rest = c
+        val words = c.split(' ').size
+        fun take(r: Regex, id: String, maxWords: Int = 12) {
+            if (words <= maxWords && r.containsMatchIn(rest)) { found += Change(id, onOff(dir)); rest = r.replace(rest, " ") }
+        }
+        take(Regex("\\bstress (?:announcements?|updates?|alerts?|voice|call-? ?outs?|check-? ?ins?|readouts?)\\b|\\b(?:the )?announcements?\\b"), "stress_announce")
+        take(Regex("\\brelax\\w* (?:cues?|coaching|tips?|prompts?|reminders?|suggestions?)\\b|\\bbreathing (?:cues?|coaching|prompts?|reminders?)\\b"), "stress_relax")
         // Alerts and the beep: "mute the alerts", "turn off the alerts", "alerts back on", "turn the beep off".
-        if (Regex("\\b(?:alerts|alarms)\\b").containsMatchIn(c) && c.split(' ').size <= 7)
-            return listOf(Change("alerts", onOff(dir)))
-        if (Regex("\\b(?:the |my )?(?:heart ?beat )?(?:beep|beeps|beeping|heart ?beat sound)\\b").containsMatchIn(c) && c.split(' ').size <= 7)
-            return listOf(Change("heartbeat_beep", onOff(dir)))
-        if (Regex("\\balways[- ](?:on )?listening\\b").containsMatchIn(c)) return listOf(Change("always_listening", onOff(dir)))
-        if (Regex("\\bpop-? ?ups?\\b").containsMatchIn(c)) return listOf(Change("popups", onOff(dir)))
-        if (Regex("\\b(?:live )?feedback\\b|\\bcheck-? ?ins\\b|\\bcoaching\\b").containsMatchIn(c)) return listOf(Change("live_feedback", onOff(dir)))
-        return null
+        take(Regex("\\b(?:alerts|alarms)\\b"), "alerts", maxWords = 9)
+        take(Regex("\\b(?:the |my )?(?:heart ?beat )?(?:beep|beeps|beeping|heart ?beat sound)\\b"), "heartbeat_beep", maxWords = 9)
+        take(Regex("\\balways[- ](?:on )?listening\\b"), "always_listening")
+        take(Regex("\\bpop-? ?ups?\\b"), "popups")
+        take(Regex("\\b(?:live )?feedback\\b|\\bcheck-? ?ins\\b|\\bcoaching\\b"), "live_feedback")
+        return found.distinctBy { it.id }.ifEmpty { null }
     }
 
     /**

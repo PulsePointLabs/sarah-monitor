@@ -79,4 +79,11 @@ class SarahControlsTest {
         assertTrue(no.first.isEmpty())
         assertEquals("I can't change that one yet.", no.second)
     }
+
+    @Test fun severalSwitchesInOneBreath() {
+        // 0.51: only the last one used to take ("…and relaxation coaching" turned off live feedback instead).
+        assertEquals(listOf(Change("stress_announce", "off"), Change("stress_relax", "off")),
+            parse("turn off stress announcements and relaxation coaching"))
+        assertEquals(listOf(Change("alerts", "off"), Change("heartbeat_beep", "off")), parse("mute the alerts and the beep"))
+    }
 }

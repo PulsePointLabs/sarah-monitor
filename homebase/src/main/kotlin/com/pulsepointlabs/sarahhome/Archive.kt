@@ -159,7 +159,8 @@ class Archive(val root: File) {
     fun readArray(id: String, name: String): JSONArray = index[id]?.let { File(it, name) }?.takeIf { it.exists() }?.let { runCatching { JSONArray(it.readText()) }.getOrNull() } ?: JSONArray()
 
     companion object {
-        val RECORDS = setOf("bp_readings.json", "glucose_readings.json", "body_readings.json", "spo2_readings.json")
+        /** Health records, and (0.51) Sarah's notebook and his head-to-toe findings (words only, no photos). */
+        val RECORDS = setOf("bp_readings.json", "glucose_readings.json", "body_readings.json", "spo2_readings.json", "sarah_notebook.json", "anatomy_findings.json")
         private val ID = Regex("^[A-Za-z0-9_-]{4,80}$")
         private val NAME = Regex("^[a-z0-9_]{1,40}\\.(json|csv\\.gz|bin\\.gz)$")
         fun requireId(id: String) = require(ID.matches(id)) { "bad session id" }

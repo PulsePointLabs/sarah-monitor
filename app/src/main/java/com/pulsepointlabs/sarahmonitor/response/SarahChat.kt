@@ -138,8 +138,10 @@ object SarahChat {
         val ctx = context(said, kind, filedAs, numbers, replyingTo)
         // His health beyond this moment: weight and composition, sleep, glucose, BP, SpO2, and his recent sessions.
         ctx.put("his_health", com.pulsepointlabs.sarahmonitor.core.HealthContext.withSessions())
+        anatomyOnFile()?.let { ctx.put("anatomy_on_file", it) }
         // After a while apart: what happened since they last talked, so "what did I miss" has an answer right away.
         sinceLastTalked(now)?.let { ctx.put("since_you_last_talked", it) }
+        liveTrend(now)?.let { ctx.put("this_recording_readings", it) }
         var lookedBack = false
         // On the home base when it's there (her whole memory and every session on record); the phone's own call when not.
         val home = com.pulsepointlabs.sarahmonitor.home.HomeBase.sarahChat(system(), ctx.toString(), ResponseSettings.model.value.id, 900L)
@@ -149,7 +151,7 @@ object SarahChat {
             run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else "Unknown tool." },
             maxTokens = 900, model = ResponseSettings.model.value.id
         ) ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
-        val text = out.trim().trim('"').replace(Regex("\\s+"), " ")
+        val text = keepNotebook(out, if (kind == "note") "mark" else "chat").trim().trim('"').replace(Regex("\\s+"), " ")
         if (text.isBlank() || text.equals("QUIET", ignoreCase = true)) { problem = "she chose to stay quiet"; return null }
         problem = null
         // Notes get a short acknowledgment; questions room for a real answer, and a look back over a stretch of time
@@ -162,7 +164,10 @@ object SarahChat {
      * minutes ago when he's following up on them ([earlierAt] when they were sent). [kind] "general" or "anatomical",
      * [note] what he said. Always the phone's own call (the home base doesn't take pictures yet), with her usual context.
      */
-    suspend fun replyWithPhotos(jpegs: List<ByteArray>, kind: String, note: String, earlierAt: Long? = null, replyingTo: SarahMemory.Line? = null): String? {
+    suspend fun replyWithPhotos(
+        jpegs: List<ByteArray>, kind: String, note: String, earlierAt: Long? = null, replyingTo: SarahMemory.Line? = null,
+        names: List<String> = emptyList(), onBody: (() -> Unit)? = null
+    ): String? {
         if (!ClaudeText.available) { problem = "no Anthropic key saved"; return null }
         val n = jpegs.size
         val ago = earlierAt?.let { com.pulsepointlabs.sarahmonitor.core.LookBack.span((System.currentTimeMillis() - it).coerceAtLeast(60_000L)) }
@@ -173,13 +178,61 @@ object SarahChat {
             .put("photo_kind", kind)
             .put("photo_count", n)
             .put("his_health", com.pulsepointlabs.sarahmonitor.core.HealthContext.withSessions())
-        val out = ClaudeText.askWithImages(system(), ctx.toString(), jpegs, ResponseSettings.model.value.id, maxTokens = 1_500L)
+        // 0.51: new photos come back with what she found on them, circled, and whether they show his body at all.
+        val mapping = earlierAt == null && names.size == jpegs.size
+        if (mapping) ctx.put("anatomy_on_file", AnatomyLog.forSarah(System.currentTimeMillis())).put("answer_format", PHOTO_JSON)
+        val out = ClaudeText.askWithImages(system(), ctx.toString(), jpegs, ResponseSettings.model.value.id, maxTokens = if (mapping) 2_600L else 1_500L)
             ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
-        val text = out.trim().trim('"').replace(Regex("\\s+"), " ")
+        val said = if (mapping) photoAnswer(out, names, onBody) else keepNotebook(out, "chat")
+        val text = said.trim().trim('"').replace(Regex("\\s+"), " ")
         if (text.isBlank()) { problem = "no reply"; return null }
         problem = null
         return fitWords(SarahPersonality.cleanAddress(text), replyWords(if (earlierAt == null) "photo" else "chat", false, false))
     }
+
+    /** Her notebook changes and body findings off the end of a reply, saved; the rest is what's shown and said. */
+    private fun keepNotebook(out: String, source: String): String {
+        val (shown, ops) = SarahNotebook.take(out)
+        SarahNotebook.record(ops)
+        val now = System.currentTimeMillis()
+        AnatomyLog.add(ops.filterIsInstance<SarahNotebook.Op.Finding>().mapIndexed { i, f ->
+            AnatomyLog.Finding(
+                id = java.lang.Long.toString(now, 36) + "-c$i", t = now,
+                region = (AnatomyLog.region(f.region) ?: AnatomyLog.regionFor(f.region) ?: AnatomyLog.regionFor(f.label) ?: AnatomyLog.region("skin")!!).key,
+                label = f.label, detail = f.detail, status = AnatomyLog.Status.of(f.status) ?: AnatomyLog.Status.New,
+                concern = f.concern, source = source
+            )
+        })
+        return shown
+    }
+
+    /** Her JSON answer about new photos: the reply, the findings (saved, pinned to the photos) and whether it's his body. */
+    private fun photoAnswer(out: String, names: List<String>, onBody: (() -> Unit)?): String {
+        val o = parseJsonObject(out) ?: return keepNotebook(out, "chat")
+        val now = System.currentTimeMillis()
+        AnatomyLog.add(AnatomyLog.parse(o.optJSONArray("findings"), names, now))
+        if (o.optBoolean("body_photo", false)) onBody?.invoke()
+        o.optJSONArray("notebook")?.let { nb -> keepNotebook("x NOTEBOOK: $nb", "chat") }
+        return keepNotebook(o.optString("reply"), "chat")
+    }
+
+    /** The JSON object in a reply (code fences and stray words around it ignored), or null. Pure; unit-tested. */
+    fun parseJsonObject(text: String): JSONObject? {
+        val a = text.indexOf('{'); val b = text.lastIndexOf('}')
+        if (a < 0 || b <= a) return null
+        return runCatching { JSONObject(text.substring(a, b + 1)) }.getOrNull()?.takeIf { it.has("reply") }
+    }
+
+    /** What's on file about his body, for chat replies (left out when it's empty or too long to be worth it). */
+    private fun anatomyOnFile(): JSONObject? {
+        if (AnatomyLog.live().isEmpty()) return null
+        return AnatomyLog.forSarah(System.currentTimeMillis()).takeIf { it.toString().length < 8_000 }
+    }
+
+    /** How she answers new photos. */
+    private val PHOTO_JSON = """Answer with JSON only, no code fences: {"reply": what you say to him (exactly as you'd normally answer, written for text-to-speech), "body_photo": true if any picture shows part of his body, "findings": [...], "notebook": [optional notebook entries, same objects as a NOTEBOOK line]}.
+findings: only for pictures of his body, else []. Document what a careful examiner would note on these pictures, 1 to 8 items, most notable first, normal anatomy included when it belongs in his baseline (rugae, foreskin coverage, a scar, a mole, hair pattern, skin color, symmetry). Each: {"photo": which picture (1 = first), "x", "y": the center of that structure as fractions of the picture's width and height (0,0 = top left), "r": a radius, as a fraction of the picture's shorter side, that circles it snugly (0.04 to 0.25), "region": one region key, "label": 2 to 5 words, "detail": one plain sentence, "status": compared with anatomy_on_file: baseline (first time it's documented), unchanged, changed, new or resolved, "concern": true only when it may need care}.
+Put each circle on the actual structure. If you can't place one accurately, leave x and y out (it's still documented, just not circled). Number nothing yourself: the app numbers the circles and shows a small legend beside the photo."""
 
     /** How many words a reply may run. Pure; unit-tested. */
     fun replyWords(kind: String, lookedBack: Boolean, catchUp: Boolean): Int = when {
@@ -194,6 +247,24 @@ object SarahChat {
     /** At least this long since they last talked before she's handed a catch-up. */
     const val CATCH_UP_AFTER_MS = 20 * 60_000L
     private const val CATCH_UP_MAX_MS = 14 * 86_400_000L
+
+    /**
+     * 0.51: the recording so far, a few minutes at a time (its last two hours), so "how did that last half hour go"
+     * has real numbers: she used to see only the session's average and the heart rate this second.
+     */
+    private suspend fun liveTrend(now: Long): JSONObject? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val s = MonitorHub.recorder.active.value ?: return@withContext null
+        val from = maxOf(s.startTimeMs, now - 2 * 3_600_000L)
+        if (now - from < 3 * 60_000L) return@withContext null
+        val rows = runCatching { MonitorHub.recorder.dao.getHr(s.id) }.getOrNull()?.filter { it.timestampMs >= from } ?: return@withContext null
+        val minutes = if (now - from <= 45 * 60_000L) 1 else 2
+        val b = com.pulsepointlabs.sarahmonitor.core.ReadingTrend.buckets(rows.map(com.pulsepointlabs.sarahmonitor.core.LookBack::sample), from, now, minutes)
+        if (b.isEmpty()) return@withContext null
+        val fmt = DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US)
+        JSONObject().put("every_minutes", minutes)
+            .put("rows", JSONArray(com.pulsepointlabs.sarahmonitor.core.ReadingTrend.rows(b, { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(fmt) })))
+            .put("key", com.pulsepointlabs.sarahmonitor.core.ReadingTrend.KEY)
+    }
 
     private suspend fun sinceLastTalked(now: Long): JSONObject? {
         val last = SarahMemory.lastAt() ?: return null
@@ -242,7 +313,8 @@ object SarahChat {
      */
     private fun system(): String = SYSTEM + "\n\n" + SarahPersonality.voiceBlock() +
         "\n\nhis_gear_catalog (what he owns: names, measurements, where it sits): " +
-        com.pulsepointlabs.sarahmonitor.gear.GearCatalog.forSarah().toString()
+        com.pulsepointlabs.sarahmonitor.gear.GearCatalog.forSarah().toString() +
+        "\n\n" + SarahNotebook.RULES + "\n" + AnatomyLog.RULES + "\n\n" + SarahNotebook.forSarah()
 
     /** Why the last [reply] came back empty, in plain words (shown instead of guessing at the key). */
     @Volatile var problem: String? = null
@@ -361,7 +433,7 @@ Looking back over time: you can see any stretch of his life in the app, not just
 - Be honest about gaps: if nothing was recorded, say so plainly ("you didn't record anything yesterday"). Never fill a gap with guesses.
 - Follow his voice settings for tone and length: brief settings get the short version.
 
-You can change the app's settings when he asks out loud (overlays shown or hidden and their opacity, your voice volume, alerts, the heartbeat beep, feedback, listening, the mic); the app does that itself before anything reaches you, so what you get isn't such a request. If he asks how, tell him to just say it ("Sarah, hide the overlays", "louder", "mute the alerts"); never tell him you can't change settings.
+You can change the app's settings when he asks out loud (overlays shown or hidden and their opacity, your voice volume, alerts, the heartbeat beep, stress announcements, relaxation coaching, feedback, listening, the mic); the app does that itself before anything reaches you, so what you get isn't such a request. If he asks how, tell him to just say it ("Sarah, hide the overlays", "louder", "mute the alerts"). If he asks for a change the app can't make yet, say so in a few words and file a flag in your notebook (then it really is flagged; never promise to flag something without writing it).
 If kind is photo: he sent you one or more pictures (photo_count; when there are several, take them together and say which one you mean when it matters); photo_kind says whether it's general (anything: a place, food, gear, a view, the dogs) or anatomical (part of his body), and he_said is what he said with it, if anything. Look at it carefully and answer like someone who actually sees it, in about 30 to 90 words (up to about 130 for several pictures): name what you notice that matters, specifically, then connect it to what he said, the session or his day when that fits, and answer his question if he asked one. For anatomical photos, be the clinically literate partner: the area, color, swelling, skin and any irritation, marks or changes, in accurate anatomical words, warm and matter-of-fact, never crude or graphic. Be honest about what a photo can and can't show and don't diagnose with false certainty; if something looks like it could need care (spreading redness, broken skin, bleeding, dusky or pale color, marked swelling), say so plainly and calmly. If the picture is too dark or blurry to tell, say that.
 
 If kind is chat: he typed this to you in your text conversation in the app (a message thread like texting; your answer shows there and is read aloud). Answer the newest message like texting someone you know well: direct and natural, usually 15 to 80 words, more only when he asks for detail or a rundown. Pick up the thread from recent_conversation (if you asked him something, this is likely his answer). A follow-up question is fine when you genuinely want to know, never every time. photos_from_earlier, when present, means the attached pictures are ones he sent earlier. replying_to, when present, is the earlier message he picked to reply to (like swiping to reply in a messaging app): what he says is about that message, so answer it in that light even if the conversation has moved on since.
@@ -369,6 +441,8 @@ If kind is chat: he typed this to you in your text conversation in the app (a me
 If kind is question: answer it directly and naturally, at most about 70 words; a rundown of a stretch of time can run to about 150 words. About the session, his day or what he told you: use the notes, readings and recent conversation exactly, with times said the way a person says them ("about twenty minutes ago", "around nine thirty"). About physiology or substances: answer as a knowledgeable peer, plainly, with honest uncertainty. If he is just talking to you, talk back like yourself.
 
 Ground rules:
+- If something he said reads oddly (words that don't fit what he's doing, a phrase that sounds like the TV or someone else in the room, a number that can't be right, a likely mishearing), don't act on the odd part or build on it: ask briefly, "did you mean ...?", with your best guess.
+- When you see something in the app's data that can't be right (a count that's far too high, a reading that's impossible, a volume filed the wrong way, something missing you should have), say so plainly when it matters to him and file a flag.
 - Never invent facts, readings, sensations or memories. If it isn't in the snapshot or the conversation, say you don't have it, or ask. Distinguish what he told you from what the sensors measured.
 - His word about his own body and experience wins. If what he says differs from the records or from something said earlier (he says he never got to finish, the log shows a climax), believe him and don't correct, reinterpret or argue with it; records can be wrong (app bugs, false detections).
 - his_health and recent_sessions are background you know, like someone who's been around for weeks: use them when they genuinely help (a trend he'd care about, a comparison with an earlier session, context for how he feels, a low glucose before a long session). Never recite them, never use them to contradict him, and don't bring them up in every reply.

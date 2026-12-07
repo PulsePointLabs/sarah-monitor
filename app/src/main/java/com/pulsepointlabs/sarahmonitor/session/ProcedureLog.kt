@@ -44,7 +44,12 @@ data class Measures(
     /** Hegar dilator size in mm. */
     val hegarMm: Int? = null,
     /** Where a cramp is ("left lower quadrant"). */
-    val crampSite: String? = null
+    val crampSite: String? = null,
+    /**
+     * 0.51: an amount that came OUT (voided, drained through the catheter, the enema's return). Never counted as
+     * instilled (a 400 cc void used to be filed as "13.5 oz in").
+     */
+    val outMl: Int? = null
 ) {
     val empty: Boolean get() = this == Measures()
 
@@ -69,12 +74,14 @@ data class Measures(
         resistance?.let { put("resistance_0_10", it) }
         hegarMm?.let { put("hegar_mm", it) }
         crampSite?.let { put("cramp_site", it) }
+        outMl?.let { put("out_ml", it) }
     }
 
     /** In Ben's units (US): "+8 oz · depth 4.5 in · urge 6/10". Stored values stay in mL and cm. */
     fun short(): String = buildList {
         totalMl?.let { add("${UsUnits.volume(it)} in") }
         addedMl?.let { add("+${UsUnits.volume(it)}") }
+        outMl?.let { add("${UsUnits.volume(it)} out") }
         depthCm?.let { add("depth ${UsUnits.depth(it)}") }
         urge?.let { add("urge $it/10") }
         discomfort?.let { add("discomfort $it/10") }
@@ -95,6 +102,7 @@ data class Measures(
     fun spoken(): String = buildList {
         totalMl?.let { add("${UsUnits.spokenVolume(it)} in") }
         addedMl?.let { add("${UsUnits.spokenVolume(it)} more") }
+        outMl?.let { add("${UsUnits.spokenVolume(it)} out") }
         depthCm?.let { add("depth ${Measures.fmt(UsUnits.inches(it))} inches") }
         urge?.let { add("urge $it out of 10") }
         discomfort?.let { add("discomfort $it out of 10") }
@@ -113,6 +121,7 @@ data class Measures(
     fun toUsJson(): JSONObject = JSONObject().apply {
         totalMl?.let { put("total", UsUnits.volumeBoth(it)) }
         addedMl?.let { put("added", UsUnits.volumeBoth(it)) }
+        outMl?.let { put("out", UsUnits.volumeBoth(it)) }
         depthCm?.let { put("depth_in", UsUnits.inches(it)) }
         urge?.let { put("urge_0_10", it) }
         discomfort?.let { put("discomfort_0_10", it) }
@@ -136,13 +145,14 @@ data class Measures(
     /** Fill gaps from [other] (Claude's read first, keyword read for anything it left out). */
     fun orElse(other: Measures): Measures {
         // Volume comes as a pair: Claude's total-vs-added call wins whole, never mixed with the keyword guess.
-        val hasVolume = totalMl != null || addedMl != null
+        val hasVolume = totalMl != null || addedMl != null || outMl != null
         return Measures(
         if (hasVolume) totalMl else other.totalMl, if (hasVolume) addedMl else other.addedMl, depthCm ?: other.depthCm,
         urge ?: other.urge, discomfort ?: other.discomfort, arousal ?: other.arousal, fullness ?: other.fullness, erection ?: other.erection,
         substance ?: other.substance, substanceDetail ?: other.substanceDetail, effect ?: other.effect,
         erectionEhs ?: other.erectionEhs, sensation ?: other.sensation, stimSite ?: other.stimSite, stimMethod ?: other.stimMethod,
-        activity ?: other.activity, landmark ?: other.landmark, resistance ?: other.resistance, hegarMm ?: other.hegarMm, crampSite ?: other.crampSite
+        activity ?: other.activity, landmark ?: other.landmark, resistance ?: other.resistance, hegarMm ?: other.hegarMm, crampSite ?: other.crampSite,
+        if (hasVolume) outMl else other.outMl
         )
     }
 
@@ -165,7 +175,8 @@ data class Measures(
                 score("effect_0_10"),
                 int("erection_ehs")?.takeIf { it in 1..4 },
                 str(o, "sensation"), str(o, "stim_site"), str(o, "stim_method"), str(o, "activity"), str(o, "landmark"),
-                score("resistance_0_10"), int("hegar_mm")?.takeIf { it in 4..40 }, str(o, "cramp_site")
+                score("resistance_0_10"), int("hegar_mm")?.takeIf { it in 4..40 }, str(o, "cramp_site"),
+                int("out_ml")?.takeIf { it in 1..5_000 }
             )
         }
     }
@@ -220,6 +231,9 @@ object ProcedureLog {
         when { m.groupValues[1].isNotBlank() -> 0.5; m.groupValues[3].isNotBlank() -> 1.0; else -> num(m.groupValues[2]) }
     }
     private val ADDED = Regex("\\b(another|more|additional|added|adding|extra|plus)\\b")
+    /** An amount that came out: a void, a drained bag, the enema's return. */
+    private val OUT = Regex("\\b(void(?:ed|ing)?|urinated|peed|pissed|drained|draining|output|emptied|expelled|evacuated|returned|came (?:back )?out|got (?:back )?out|in the urinal|in the bag|in the toilet|released)\\b|(?:cc|ml|milliliters?|mls|oz|ounces?|quarts?|pints?|cups?)\\s+(?:came\\s+)?(?:back\\s+)?out\\b")
+    private val INTO = Regex("\\b(?:going|went|goes) in\\b|\\bin so far\\b")
     private val TOTAL = Regex("\\b(total|so far|altogether|in all|all together)\\b")
     private val CM = Regex("\\b$N\\s*(?:cm|centimeters?|centimetres?)\\b")
     private val INCH = Regex("\\b$N\\s*(?:inches|inch|in\\.)\\b")
@@ -297,7 +311,14 @@ object ProcedureLog {
             ?: unitAmount(PINTS, t)?.times(473.176)
             ?: unitAmount(CUPS, t)?.times(236.588)
             ?: LITRES.find(t)?.let { m -> when { m.groupValues[1].isNotBlank() -> 0.5; m.groupValues[3].isNotBlank() -> 1.0; else -> num(m.groupValues[2]) }?.times(1000) }
-        ml?.roundToInt()?.takeIf { it in 1..5_000 }?.let { v -> if (ADDED.containsMatchIn(t) && !TOTAL.containsMatchIn(t)) added = v else total = v }
+        var out: Int? = null
+        ml?.roundToInt()?.takeIf { it in 1..5_000 }?.let { v ->
+            when {
+                OUT.containsMatchIn(t) && !INTO.containsMatchIn(t) -> out = v
+                ADDED.containsMatchIn(t) && !TOTAL.containsMatchIn(t) -> added = v
+                else -> total = v
+            }
+        }
         // "another two fifty in": a bare amount being added is mL.
         if (total == null && added == null) BARE_ADDED.find(t)?.let { num(it.groupValues[1]) }?.roundToInt()?.takeIf { it in 20..3_000 }?.let { added = it }
         val depth = CM.find(t)?.let { num(it.groupValues[1]) } ?: INCH.find(t)?.let { num(it.groupValues[1])?.times(UsUnits.CM_PER_IN) }
@@ -313,7 +334,8 @@ object ProcedureLog {
             landmark = landmarkIn(t),
             resistance = resistance,
             hegarMm = hegar,
-            crampSite = if (Regex("\\bcramp").containsMatchIn(t)) CRAMP_SITE.firstOrNull { it.first.containsMatchIn(t) }?.second else null
+            crampSite = if (Regex("\\bcramp").containsMatchIn(t)) CRAMP_SITE.firstOrNull { it.first.containsMatchIn(t) }?.second else null,
+            outMl = out
         )
     }
 
@@ -322,7 +344,9 @@ object ProcedureLog {
         val sorted = events.sortedBy { it.timestampMs }
         fun ago(t: Long) = ((now - t) / 6_000L) / 10.0
         var total = 0; var anyVolume = false
+        var out = 0; var anyOut = false
         sorted.forEach { e ->
+            e.measures.outMl?.let { out += it; anyOut = true }
             e.measures.totalMl?.let { total = it; anyVolume = true }
             e.measures.addedMl?.let { total += it; anyVolume = true }
         }
@@ -332,6 +356,7 @@ object ProcedureLog {
         }
         val o = JSONObject()
         if (anyVolume) { o.put("instilled_total_oz", UsUnits.oz(total)); o.put("instilled_total_cc", total) }
+        if (anyOut) { o.put("out_total_oz", UsUnits.oz(out)); o.put("out_total_cc", out) }
         last("instill")?.let { o.put("instillation_started_minutes_ago", ago(it.timestampMs)) }
         last("instill_end")?.let { o.put("instillation_ended_minutes_ago", ago(it.timestampMs)) }
         val release = last("release")

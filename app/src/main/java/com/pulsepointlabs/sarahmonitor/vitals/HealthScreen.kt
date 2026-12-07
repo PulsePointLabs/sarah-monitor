@@ -55,7 +55,7 @@ import com.pulsepointlabs.sarahmonitor.ui.TrendChart
 val SpO2Color = Color(0xFF60A5FA)
 val BodyColor = Color(0xFFA3E635)
 
-private enum class HealthPage(val label: String) { Body("Body"), SpO2("SpO2"), Sleep("Sleep") }
+private enum class HealthPage(val label: String) { Body("Body"), HeadToToe("Head to toe"), SpO2("SpO2"), Sleep("Sleep") }
 
 @Composable
 private fun Panel(title: String, color: Color, modifier: Modifier = Modifier, trailing: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
@@ -82,6 +82,7 @@ fun HealthScreen(onCsvImport: () -> Unit, onHealthConnect: () -> Unit, modifier:
         ChoiceRow { HealthPage.entries.forEach { p -> ChoiceChip(p.label, p == page, BodyColor) { page = p } } }
         when (page) {
             HealthPage.Body -> BodyPage(onHealthConnect, Modifier.fillMaxSize())
+            HealthPage.HeadToToe -> com.pulsepointlabs.sarahmonitor.response.BodyAtlasPage(Modifier.fillMaxSize())
             HealthPage.SpO2 -> SpO2Page(onCsvImport, onHealthConnect, Modifier.fillMaxSize())
             HealthPage.Sleep -> sleep(Modifier.fillMaxSize())
         }
