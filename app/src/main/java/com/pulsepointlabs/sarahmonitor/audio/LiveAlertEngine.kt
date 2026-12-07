@@ -83,11 +83,17 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                 latched += AlertKind.SignalLost
                 fire(out, AlertKind.SignalLost, t, FlagSeverity.Info, "Heart strap has lost skin contact.", "H10 contact lost")
             }
+            // 0.53.1: off the chest, whatever heart rate the strap still sends isn't his. It never feeds the heart-rate
+            // alerts ("climbed and held", surge, high), and the trend starts over once it's back on skin.
+            clearTrend()
+            return out
         } else {
             noContactSince = null
             if (bpm != null) latched -= AlertKind.SignalLost
         }
         if (bpm == null || bpm !in 25..250) return out
+        // Back after a gap (strap off, out of range): the minute before the gap isn't compared with now.
+        lastHrAt?.let { if (t - it > 20_000L) clearTrend() }
         lastHrAt = t
         hr.addLast(t to bpm)
         while (hr.isNotEmpty() && t - hr.first().first > 15_000L) hr.removeFirst()
@@ -198,6 +204,11 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
         }
         if (ectopic) fire(out, AlertKind.IrregularBeat, t, FlagSeverity.Info, "Irregular beat on the heart strap.", "Irregular beat")
         return out
+    }
+
+    /** The short-term heart-rate history the change alerts compare against. */
+    private fun clearTrend() {
+        hr.clear(); smooth.clear(); shift.reset(); highSince = null; lowSince = null
     }
 
     /** Call every few seconds: catches HR data stopping altogether. */

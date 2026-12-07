@@ -354,7 +354,11 @@ class LocalEars(
                 if (n <= 0) continue
                 // The body-sound tracker gets the raw audio (before the gain below). It's told whether real words are
                 // being heard right now, so speech isn't counted as moans or breathing.
-                com.pulsepointlabs.sarahmonitor.session.BodySounds.feed(pcm, n, contentWords(partialNow.ifBlank { lastPartial }) >= 1, System.currentTimeMillis())
+                // 0.53.1: only in a sexual or exploration recording; otherwise the mic's sound isn't analyzed at all.
+                if (com.pulsepointlabs.sarahmonitor.core.MonitorHub.bodySoundsWanted()) {
+                    if (!BodySounds.state.value.active) BodySounds.begin(com.pulsepointlabs.sarahmonitor.core.MonitorHub.session.value?.startTimeMs)
+                    BodySounds.feed(pcm, n, contentWords(partialNow.ifBlank { lastPartial }) >= 1, System.currentTimeMillis())
+                } else if (BodySounds.state.value.active) BodySounds.stop()
                 // Voice activity: clearly above the room's noise floor.
                 var sum = 0.0
                 for (i in 0 until n) { val s = pcm[i] / 32768.0; sum += s * s }

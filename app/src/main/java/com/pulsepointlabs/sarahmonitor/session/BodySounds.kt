@@ -108,6 +108,9 @@ object BodySounds {
 
     private class Candidate(val start: Long, val end: Long, val ms: Int, val dbAbove: Int)
 
+    /** Only sexual, masturbation, exploration and hybrid sessions (or one with sexual activity in it). Pure; unit-tested. */
+    fun wanted(category: SessionCategory?, sexualActivity: Boolean): Boolean = category != null && (category.sexual || sexualActivity)
+
     /** Listening started: a new session's tallies start fresh; a restart mid-session keeps them. */
     @Synchronized
     fun begin(sessionStartMs: Long?) {

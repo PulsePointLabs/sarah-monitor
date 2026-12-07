@@ -516,11 +516,9 @@ class HandsFree(
     /** Start/stop to match: enabled, recording, not paused for dictation, mic allowed, model ready. */
     @Synchronized
     fun sync(recording: Boolean) {
-        val started = recording && !recordingNow
         recordingNow = recording
         wanted = HandsFreeSettings.enabled.value && (recording || HandsFreeSettings.anytime.value)
         // Already listening between recordings when this one starts: the breath and moan tallies start fresh with it.
-        if (started && ears.active) com.pulsepointlabs.sarahmonitor.session.BodySounds.begin(com.pulsepointlabs.sarahmonitor.core.MonitorHub.session.value?.startTimeMs)
         if (ears.active) _status.value = _status.value.copy(message = if (handling) _status.value.message else idleMessage())
         val mic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         when {
@@ -554,7 +552,6 @@ class HandsFree(
                     ears.start(model)
                 }
                 _status.value = _status.value.copy(listening = true, message = idleMessage())
-                com.pulsepointlabs.sarahmonitor.session.BodySounds.begin(com.pulsepointlabs.sarahmonitor.core.MonitorHub.session.value?.startTimeMs)
             } catch (e: Exception) {
                 _status.value = _status.value.copy(listening = false, message = "Couldn't get the offline ears: ${e.message ?: "network"}. Retrying…")
                 restart?.cancel()

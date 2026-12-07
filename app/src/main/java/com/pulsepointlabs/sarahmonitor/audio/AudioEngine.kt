@@ -144,12 +144,16 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         if (list.isEmpty()) return
         if (!AudioSettings.alertsEnabled.value) return
         if (AudioSettings.alertsOnlyRecording.value && !isRecording()) return
-        list.filter { AudioSettings.mode(it.kind) != AlertMode.Off || it.kind in AudioSettings.vibrate.value }
+        // 0.53.1: a stopped session is stopped: nothing about the strap or his heart rate between recordings,
+        // whatever the setting (only new BP and glucose readings he takes himself can still speak up).
+        list.filter { isRecording() || it.kind !in LIVE_ONLY }.filter { AudioSettings.mode(it.kind) != AlertMode.Off || it.kind in AudioSettings.vibrate.value }
             .sortedByDescending { it.severity }
             .forEach { queue.trySend(it) }
     }
 
     private suspend fun deliver(alert: LiveAlert) {
+        // Queued while recording, but the session's been stopped since: dropped.
+        if (alert.kind in LIVE_ONLY && !isRecording()) return
         // Stale by the time its turn came (a backlog): only high-severity ones still get said.
         if (System.currentTimeMillis() - alert.atMs > 30_000L && alert.severity != FlagSeverity.High) return
         // A call or voice chat going on: a buzz only (if set), never a sound over it.
@@ -313,4 +317,14 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         if (Build.VERSION.SDK_INT >= 26) vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
         else @Suppress("DEPRECATION") vibrator.vibrate(pattern, -1)
     }
+
+    companion object {
+        /** Alerts about the strap and his heart that only make sense while a session is recording. */
+        val LIVE_ONLY = setOf(
+            AlertKind.HighHr, AlertKind.LowHr, AlertKind.HrSurge, AlertKind.HrDrop, AlertKind.HrShift, AlertKind.HrvDrop,
+            AlertKind.HighLoad, AlertKind.IrregularBeat, AlertKind.LongHold, AlertKind.StrongContraction,
+            AlertKind.ContractionBurst, AlertKind.SignalLost
+        )
+    }
+
 }

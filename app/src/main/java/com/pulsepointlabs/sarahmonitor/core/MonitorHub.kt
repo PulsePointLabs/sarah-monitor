@@ -87,6 +87,16 @@ object MonitorHub {
      */
     private fun liveOrArmed() = recorder.active.value != null || pendingSetup.value != null
     /** The running session's kind, or the prepared one's while waiting for OBS. */
+    /**
+     * 0.53.1: moans and breathing are listened for only while a sexual, masturbation, body exploration or hybrid
+     * session is recording (or a general one with sexual activity in it). Any other time the mic's sound isn't
+     * analyzed at all.
+     */
+    fun bodySoundsWanted(): Boolean {
+        val c = currentCategory() ?: return false
+        return com.pulsepointlabs.sarahmonitor.session.BodySounds.wanted(c, com.pulsepointlabs.sarahmonitor.session.Activity.climaxLogic(c, _sessionDetails.value))
+    }
+
     fun currentCategory() = com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(recorder.active.value?.category)
         ?: pendingSetup.value?.category
     private fun liveCategory() = currentCategory() ?: com.pulsepointlabs.sarahmonitor.session.SessionCategory.Hybrid
@@ -823,6 +833,8 @@ object MonitorHub {
      */
     private fun stressQuietReason(category: com.pulsepointlabs.sarahmonitor.session.SessionCategory?, resp: com.pulsepointlabs.sarahmonitor.response.ResponseState): String? {
         if (!liveOrArmed() && StressVoiceSettings.onlyRecording.value) return "Waiting for a recording"
+        // 0.53.1: strap off the chest: no reading of his to talk about.
+        if (_heart.value.contact == false) return "The strap isn't on skin"
         // Masturbation or sex is part of this session (whatever its type): arousal reads as stress, so she stays out of it.
         if (category != null && com.pulsepointlabs.sarahmonitor.session.Activity.climaxLogic(category, _sessionDetails.value)) return "Quiet in sexual sessions"
         return when (category) {
