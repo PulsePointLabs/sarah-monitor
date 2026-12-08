@@ -147,6 +147,34 @@ class Archive(val root: File) {
         f.delete(); tmp.renameTo(f)
     }
 
+    /** 0.54: the phone's strap log for one day (records/strap/2026-12-07.csv), replaced whole each time it changes. */
+    fun putStrap(day: String, body: ByteArray) {
+        require(DAY.matches(day)) { "bad day: $day" }
+        val text = String(body)
+        require(text.startsWith(com.pulsepointlabs.sarahmonitor.core.ReadingTrend.MINUTE_HEADER)) { "not a strap log" }
+        val dir = File(recordsDir, "strap").apply { mkdirs() }
+        val tmp = File(dir, "$day.csv.tmp"); tmp.writeBytes(body)
+        val f = File(dir, "$day.csv"); f.delete(); tmp.renameTo(f)
+    }
+
+    /** Strap-log minutes from [from] to [to]. */
+    fun strap(from: Long, to: Long): List<com.pulsepointlabs.sarahmonitor.core.ReadingTrend.Minute> {
+        val z = ZoneId.systemDefault()
+        val dir = File(recordsDir, "strap")
+        val out = mutableListOf<com.pulsepointlabs.sarahmonitor.core.ReadingTrend.Minute>()
+        var day = Instant.ofEpochMilli(from).atZone(z).toLocalDate()
+        val last = Instant.ofEpochMilli(to).atZone(z).toLocalDate()
+        while (!day.isAfter(last)) {
+            File(dir, "$day.csv").takeIf { it.exists() }?.useLines { ls ->
+                ls.mapNotNull(com.pulsepointlabs.sarahmonitor.core.ReadingTrend::parseMinute).filter { it.t in from..to }.forEach { out += it }
+            }
+            day = day.plusDays(1)
+        }
+        return out.sortedBy { it.t }
+    }
+
+    fun strapDays(): Int = File(recordsDir, "strap").listFiles { f -> f.name.endsWith(".csv") }?.size ?: 0
+
     fun record(name: String): JSONArray = File(recordsDir, name).takeIf { it.exists() }?.let { runCatching { JSONArray(it.readText()) }.getOrNull() } ?: JSONArray()
 
     fun putLog(device: String, name: String, body: ByteArray) {
@@ -161,6 +189,7 @@ class Archive(val root: File) {
     companion object {
         /** Health records, and (0.51) Sarah's notebook and his head-to-toe findings (words only, no photos). */
         val RECORDS = setOf("bp_readings.json", "glucose_readings.json", "body_readings.json", "spo2_readings.json", "sarah_notebook.json", "anatomy_findings.json")
+        private val DAY = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
         private val ID = Regex("^[A-Za-z0-9_-]{4,80}$")
         private val NAME = Regex("^[a-z0-9_]{1,40}\\.(json|csv\\.gz|bin\\.gz)$")
         fun requireId(id: String) = require(ID.matches(id)) { "bad session id" }

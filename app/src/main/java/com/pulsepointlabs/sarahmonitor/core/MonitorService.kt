@@ -146,6 +146,7 @@ class MonitorService : Service() {
     override fun onDestroy() {
         overlays.hideAll()
         listening?.stop()
+        com.pulsepointlabs.sarahmonitor.core.StrapLog.write()
         scope.cancel()
         super.onDestroy()
     }

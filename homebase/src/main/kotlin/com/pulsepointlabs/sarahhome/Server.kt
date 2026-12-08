@@ -98,6 +98,7 @@ class Server(val archive: Archive, val devices: Devices, val brain: Brain, val v
                 send(ex, 200, JSONObject().put("added", added).put("total", archive.memory.size()).put("lastT", archive.memory.last()?.t ?: 0))
             }
             p.size == 2 && p[0] == "records" && method == "PUT" -> { archive.putRecord(p[1], ex.requestBody.readBytes()); send(ex, 200, JSONObject().put("ok", true)) }
+            p.size == 2 && p[0] == "strap" && method == "PUT" -> { archive.putStrap(p[1], ex.requestBody.readBytes()); send(ex, 200, JSONObject().put("ok", true)) }
             p.size == 2 && p[0] == "logs" && method == "PUT" -> { archive.putLog(device.name, p[1], ex.requestBody.readBytes()); send(ex, 200, JSONObject().put("ok", true)) }
             p == listOf("key") && method == "POST" -> {
                 val k = json(ex).optString("key")
@@ -249,4 +250,5 @@ object Views {
             .put("lastChatAt", s.brain.lastChatAt ?: JSONObject.NULL).put("lastProblem", s.brain.lastProblem ?: JSONObject.NULL))
         .put("memoryLines", s.archive.memory.size())
         .put("records", JSONObject().apply { Archive.RECORDS.forEach { put(it.substringBefore("_"), s.archive.record(it).length()) } })
+        .put("strapDays", s.archive.strapDays())
 }

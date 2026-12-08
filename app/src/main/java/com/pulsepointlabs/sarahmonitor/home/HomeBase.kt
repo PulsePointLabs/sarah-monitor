@@ -154,6 +154,7 @@ object HomeBase {
                 }
                 pushMemory()
                 pushRecords()
+                pushStrap()
                 pushCrash()
                 lastSyncAt.value = System.currentTimeMillis(); p.edit().putLong("last_sync", lastSyncAt.value!!).apply()
                 status.value = when {
@@ -211,6 +212,18 @@ object HomeBase {
         }
     }
 
+    /** 0.54: the strap log, a file a day, each sent again whenever it has grown. */
+    private fun pushStrap(recentOnly: Boolean = false) {
+        val p = prefs ?: return
+        val files = com.pulsepointlabs.sarahmonitor.core.StrapLog.folder()?.listFiles { f -> f.name.endsWith(".csv") }?.sortedBy { it.name } ?: return
+        for (f in if (recentOnly) files.takeLast(2) else files) {
+            val sha = HomeBundle.sha256(f)
+            if (p.getString("strap_${f.name}", null) == sha) continue
+            runCatching { call(Request.Builder().url(base() + "/v1/strap/${f.name.removeSuffix(".csv")}").put(f.asRequestBody(BYTES))) }
+                .onSuccess { p.edit().putString("strap_${f.name}", sha).apply() }
+        }
+    }
+
     private fun pushCrash() {
         val p = prefs ?: return
         val text = com.pulsepointlabs.sarahmonitor.core.CrashLog.pending(app) ?: return
@@ -228,6 +241,8 @@ object HomeBase {
         if (!paired || !brainOn.value) return@withContext null
         // The newest lines first, so her look back on the PC includes what was just said.
         runCatching { pushMemory() }
+        // Today's and yesterday's strap log, so her look back on the PC has this evening even if nothing was recorded.
+        runCatching { pushStrap(recentOnly = true) }
         val r = runCatching {
             JSONObject(post("/v1/sarah/chat", JSONObject().put("system", system).put("user", user).put("model", model).put("maxTokens", maxTokens)))
         }.getOrElse { lastBrain.value = "Phone (home base not reachable)"; return@withContext null }

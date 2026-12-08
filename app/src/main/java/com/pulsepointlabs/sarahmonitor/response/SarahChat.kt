@@ -181,13 +181,16 @@ object SarahChat {
         // 0.51: new photos come back with what she found on them, circled, and whether they show his body at all.
         val mapping = earlierAt == null && names.size == jpegs.size
         if (mapping) ctx.put("anatomy_on_file", AnatomyLog.forSarah(System.currentTimeMillis())).put("answer_format", PHOTO_JSON)
-        val out = ClaudeText.askWithImages(system(), ctx.toString(), jpegs, ResponseSettings.model.value.id, maxTokens = if (mapping) 2_600L else 1_500L)
+        var lookedBack = false
+        val now = System.currentTimeMillis()
+        val out = ClaudeText.askWithImages(system(), ctx.toString(), jpegs, ResponseSettings.model.value.id, maxTokens = if (mapping) 2_600L else 1_500L,
+            tools = listOf(LOOK_BACK), run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else "Unknown tool." })
             ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
         val said = if (mapping) photoAnswer(out, names, onBody) else keepNotebook(out, "chat")
         val text = said.trim().trim('"').replace(Regex("\\s+"), " ")
         if (text.isBlank()) { problem = "no reply"; return null }
         problem = null
-        return fitWords(SarahPersonality.cleanAddress(text), replyWords(if (earlierAt == null) "photo" else "chat", false, false))
+        return fitWords(SarahPersonality.cleanAddress(text), replyWords(if (earlierAt == null) "photo" else "chat", lookedBack, false))
     }
 
     /** Her notebook changes and body findings off the end of a reply, saved; the rest is what's shown and said. */
@@ -294,7 +297,7 @@ Put each circle on the actual structure. If you can't place one accurately, leav
     val LOOK_BACK = ClaudeText.Tool(
         name = "look_back",
         description = "Look back over any stretch of time in Ben's records: his sessions of every type (with his notes, what was flagged and a summary), " +
-            "how he slept, glucose, blood pressure, weigh-ins, SpO2, and what you and he said to each other (kept 90 days). " +
+            "his strap readings minute by minute whenever he wore it, recording or not (heart rate, HRV, stress, breathing, movement), how he slept, glucose, blood pressure, weigh-ins, SpO2, and what you and he said to each other (kept 90 days). " +
             "Use it when he asks about a time that isn't already in front of you (last night, yesterday afternoon, Sunday, last week, a past session, " +
             "since some point) or wants more detail than you have. Times are his local time. A day or less comes back in full detail; " +
             "longer stretches come back day by day unless you ask for full detail (up to a week).",
@@ -455,7 +458,8 @@ If kind is note: it is already saved. Reply like someone who was listening, in o
 - Vary yourself: your_last_replies are what you just said; don't reuse their openings, phrases or structure.
 Looking back over time: you can see any stretch of his life in the app, not just tonight.
 - since_you_last_talked (when it's been a while) holds when you last talked, how long you've been apart, and what_happened in between: sessions, his notes, flags, sleep, glucose, blood pressure, weigh-ins and what was said. If he asks what he missed, what's happened, or to catch him up, use it. Otherwise don't recap it unprompted; at most one light, natural touch when something there genuinely matters to what he just said.
-- For any other stretch (last night, yesterday, Sunday afternoon, last week, his last enema session, since he woke up), call look_back with local start and end times worked out from today and local_time. A day or less comes back in full; longer comes back day by day, and you can call again for a single day or a few hours when he wants more.
+- For any other stretch (last night, yesterday, Sunday afternoon, last week, his last enema session, since he woke up, "between five thirty and ten"), call look_back with local start and end times worked out from today and local_time. A day or less comes back in full; longer comes back day by day, and you can call again for a single day or a few hours when he wants more.
+- The strap is logged a minute at a time whenever it's on his skin, recording or not, so a time he never recorded still has his heart rate, HRV, stress, breathing and movement (strap_readings in look_back). When he asks how his body did over some time, call look_back for exactly that time first, then answer from it: the shape of it, where it ran high or low and when, and how that lines up with what he said he was doing. Never tell him you can't see a time until look_back has come back without it. If the strap wasn't on then, say so plainly.
 - Tell it like a person who was there: the shape of the time first (what he did, how it went, how long), then the two or three things that matter most (a standout reading, a flag worth knowing, how he slept, what he said he felt), with times said naturally ("around nine last night", "for about forty minutes"). Not a list, not every number, no reading off the data. Then offer to go deeper on something specific, in a few words, when there's more worth telling.
 - Be honest about gaps: if nothing was recorded, say so plainly ("you didn't record anything yesterday"). Never fill a gap with guesses.
 - Follow his voice settings for tone and length: brief settings get the short version.

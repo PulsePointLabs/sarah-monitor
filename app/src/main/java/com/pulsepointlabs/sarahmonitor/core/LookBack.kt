@@ -44,7 +44,9 @@ object LookBack {
         val talk: List<SarahMemory.Line> = emptyList(),
         val pounds: Boolean = true,
         /** 0.51: each session's readings (heart rate, HRV, stress, breathing), for the sessions loaded in full. */
-        val readings: Map<String, List<ReadingTrend.Sample>> = emptyMap()
+        val readings: Map<String, List<ReadingTrend.Sample>> = emptyMap(),
+        /** 0.54: the strap log, a minute at a time, whenever the strap was on his skin (recording or not). */
+        val strap: List<ReadingTrend.Minute> = emptyList()
     )
 
     /** A stored reading, for [ReadingTrend]. */
@@ -95,6 +97,7 @@ object LookBack {
         val body = input.body.filter { it.timestampMs in from..to }.sortedBy { it.timestampMs }
         val spo2 = input.spo2.filter { it.timestampMs in from..to }
         val talk = input.talk.filter { it.t in from..to }.sortedBy { it.t }
+        val strap = input.strap.filter { it.t in from..to }.sortedBy { it.t }
 
         fun sessionJson(s: SessionEntity, withNotes: Boolean) = JSONObject().apply {
             val end = s.endTimeMs ?: nowMs
@@ -139,6 +142,7 @@ object LookBack {
         o.put("level", if (detailed) "full detail" else "day by day")
         if (detailed) {
             o.put("sessions", JSONArray(sessions.map { sessionJson(it, withNotes = true) }))
+            strapJson(strap, from, to)?.let { o.put("strap_readings", it) }
             if (nights.isNotEmpty()) o.put("sleep", JSONArray(nights.map { n ->
                 JSONObject().put("night_of", at(n.startMs, dayFmt)).put("in_bed", "${at(n.startMs, clock)} to ${at(n.endMs, clock)}")
                     .put("asleep", span(n.asleepMin * 60_000L)).put("score_0_100", n.score).put("efficiency_pct", n.efficiency)
@@ -186,6 +190,7 @@ object LookBack {
                 }
                 bp.filter { it.timestampMs in a..b }.takeIf { it.isNotEmpty() }?.let { l -> d.put("blood_pressure", JSONArray(l.takeLast(4).map { "${it.systolic}/${it.diastolic}" })) }
                 body.filter { it.timestampMs in a..b }.lastOrNull()?.let { w -> d.put("weight_$unit", mass(w.weightKg)) }
+                ReadingTrend.wornSummary(strap.filter { it.t in a..b })?.let { d.put("strap", it) }
                 talk.filter { it.t in a..b }.let { t -> if (t.isNotEmpty()) d.put("talked_with_you", "${t.size} lines, ${at(t.first().t, clock)} to ${at(t.last().t, clock)}") }
                 if (d.length() == 1) d.put("nothing_recorded", true)
                 days.put(d)
@@ -194,9 +199,26 @@ object LookBack {
             o.put("days", days)
             o.put("for_more", "Look at a single day or a few hours with look_back for every note, flag, reading and what you two said.")
         }
-        if (sessions.isEmpty() && nights.isEmpty() && glucose.isEmpty() && bp.isEmpty() && body.isEmpty() && spo2.isEmpty() && talk.isEmpty())
-            o.put("nothing_recorded", "No recordings, readings or conversation in this stretch.")
+        if (sessions.isEmpty() && nights.isEmpty() && glucose.isEmpty() && bp.isEmpty() && body.isEmpty() && spo2.isEmpty() && talk.isEmpty() && strap.isEmpty())
+            o.put("nothing_recorded", "No recordings, readings or conversation in this stretch, and the strap wasn't on.")
+        else if (strap.isEmpty()) o.put("strap", "The strap wasn't on his skin in this stretch (or this was before the strap log began in 0.54), so there are no heart readings outside any recordings above.")
         return o
+    }
+
+    /**
+     * 0.54: the strap log over the stretch, a few minutes a row, recording or not: how long it was on, the evening's
+     * average, and where it ran high and low. Null when the strap wasn't on. Pure.
+     */
+    fun strapJson(strap: List<ReadingTrend.Minute>, from: Long, to: Long): JSONObject? {
+        if (strap.isEmpty()) return null
+        val first = strap.first().t; val last = strap.last().t + 60_000L
+        val buckets = ReadingTrend.minuteBuckets(strap, from, to)
+        if (buckets.isEmpty()) return null
+        return JSONObject()
+            .put("worn", "${at(first, clock)} to ${at(last, clock)}, on his skin ${span(strap.size * 60_000L)} of it")
+            .put("whole_stretch", ReadingTrend.wornSummary(strap))
+            .put("every_${buckets.first().minutes}_min", JSONArray(ReadingTrend.rows(buckets, { at(it, clock) }, maxRows = 72)))
+            .put("key", ReadingTrend.KEY + " Rows are left out where the strap was off.")
     }
 
     /** Loads what the stretch needs and builds the digest. Full detail loads each session's data for flags (up to 4). */
@@ -225,7 +247,8 @@ object LookBack {
             sessions, markers, flags, summaries,
             MonitorHub.sleepStore.nights.value, MonitorHub.glucose.items.value, MonitorHub.bp.items.value,
             MonitorHub.body.items.value, MonitorHub.spo2.items.value, SarahMemory.between(from, to),
-            com.pulsepointlabs.sarahmonitor.vitals.BodyProfile.pounds.value, readings
+            com.pulsepointlabs.sarahmonitor.vitals.BodyProfile.pounds.value, readings,
+            runCatching { StrapLog.read(from, to) }.getOrDefault(emptyList())
         ))
     }
 }

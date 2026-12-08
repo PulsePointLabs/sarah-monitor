@@ -90,6 +90,69 @@ object ReadingTrend {
         }
     }
 
+    /**
+     * 0.54: one minute of the strap log, kept whenever the strap is on his skin, recording or not, so Sarah can look
+     * back at an evening he never recorded. [seconds] = how many good readings went into it (about one a second).
+     */
+    class Minute(
+        val t: Long, val bpm: Double, val low: Int, val high: Int,
+        val rmssd: Double? = null, val stress: Double? = null, val breaths: Double? = null, val motionMg: Double? = null,
+        val seconds: Int = 60
+    )
+
+    const val MINUTE_HEADER = "t,bpm,low,high,rmssd,stress,breaths,motion,seconds"
+
+    /** One strap-log line. Pure. */
+    fun minuteLine(m: Minute): String {
+        fun d(v: Double?) = v?.let { (it * 10).roundToInt() / 10.0 }?.toString() ?: ""
+        return "${m.t},${d(m.bpm)},${m.low},${m.high},${d(m.rmssd)},${d(m.stress)},${d(m.breaths)},${d(m.motionMg)},${m.seconds}"
+    }
+
+    /** A strap-log line back, or null (the header, a torn last line). Pure. */
+    fun parseMinute(line: String): Minute? {
+        val f = line.trim().split(',')
+        if (f.size < 9) return null
+        fun d(i: Int) = f[i].toDoubleOrNull()
+        return runCatching {
+            Minute(f[0].toLong(), f[1].toDouble(), f[2].toInt(), f[3].toInt(), d(4), d(5), d(6), d(7), f[8].toInt())
+        }.getOrNull()
+    }
+
+    /** Strap-log minutes from [from] to [to] in buckets of [minutes] (by [bucketMinutes] when null), like [buckets]. */
+    fun minuteBuckets(rows: List<Minute>, from: Long, to: Long, minutes: Int? = null): List<Bucket> {
+        if (to <= from) return emptyList()
+        val size = (minutes ?: bucketMinutes(to - from)).coerceAtLeast(1)
+        val ms = size * 60_000L
+        return rows.filter { it.t in from until to && it.seconds > 0 }.groupBy { (it.t - from) / ms }.toSortedMap().map { (i, g) ->
+            val n = g.sumOf { it.seconds }.toDouble()
+            fun w(pick: (Minute) -> Double?): Double? {
+                val have = g.filter { pick(it) != null }
+                val wn = have.sumOf { it.seconds }
+                return if (wn == 0) null else have.sumOf { pick(it)!! * it.seconds } / wn
+            }
+            Bucket(
+                start = from + i * ms, minutes = size,
+                hrAvg = (g.sumOf { it.bpm * it.seconds } / n).roundToInt(), hrLow = g.minOf { it.low }, hrHigh = g.maxOf { it.high },
+                rmssd = w { it.rmssd }?.roundToInt(), stress = w { it.stress }?.roundToInt(),
+                breaths = w { it.breaths }?.let { (it * 10).roundToInt() / 10.0 }, motionMg = w { it.motionMg }?.roundToInt(),
+                coverage = (100.0 * n / (ms / 1000.0)).roundToInt().coerceIn(0, 100)
+            )
+        }
+    }
+
+    /** "worn 6 h 10 min, hr avg 88 (62-131), rmssd 31, stress 24" for a day's strap-log minutes, or null. Pure. */
+    fun wornSummary(rows: List<Minute>): String? {
+        if (rows.isEmpty()) return null
+        val b = minuteBuckets(rows, rows.minOf { it.t }, rows.maxOf { it.t } + 60_000L, Int.MAX_VALUE / 120_000).firstOrNull() ?: return null
+        val min = rows.size
+        val worn = if (min >= 60) "${min / 60} h" + (if (min % 60 > 0) " ${min % 60} min" else "") else "$min min"
+        return buildString {
+            append("worn ").append(worn).append(", hr avg ").append(b.hrAvg).append(" (").append(b.hrLow).append('-').append(b.hrHigh).append(')')
+            b.rmssd?.let { append(", rmssd ").append(it) }
+            b.stress?.let { append(", stress ").append(it) }
+        }
+    }
+
     /** What the row fields mean, once per answer. */
     const val KEY = "Each row: start time, heart rate average (low-high) bpm, rmssd = HRV in ms, stress 0-100, " +
         "br = breaths a minute, move = chest movement in milli-g (higher is more moving; movement isn't a problem), " +

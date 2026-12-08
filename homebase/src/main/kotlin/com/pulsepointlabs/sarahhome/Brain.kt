@@ -110,7 +110,7 @@ class Brain(private val archive: Archive, private val keyFile: File) {
         /** Same name and shape as the phone's tool, so her instructions read the same either way. */
         val LOOK_BACK: BetaTool = BetaTool.builder().name("look_back")
             .description("Look back over any stretch of time in Ben's records, all the way back to his first session: his sessions of every type " +
-                "(with his notes), glucose, blood pressure, weigh-ins, SpO2, and everything you and he have said to each other. Use it when he asks " +
+                "(with his notes), his strap readings minute by minute whenever he wore it (recording or not), glucose, blood pressure, weigh-ins, SpO2, and everything you and he have said to each other. Use it when he asks " +
                 "about a time that isn't already in front of you (last night, Sunday, last week, last month, a past session) or wants more detail. " +
                 "Times are his local time. A day and a half or less comes back in full detail; longer stretches day by day unless you ask for full detail (up to a week).")
             .inputSchema(BetaTool.InputSchema.builder()
@@ -147,12 +147,15 @@ class LookBackPc(private val archive: Archive) {
         val glucose = rows(archive.record("glucose_readings.json"), from, to)
         val body = rows(archive.record("body_readings.json"), from, to)
         val spo2 = rows(archive.record("spo2_readings.json"), from, to)
+        val strap = runCatching { archive.strap(from, to) }.getOrDefault(emptyList())
         val o = JSONObject().put("from", at(from, stamp)).put("to", at(to, stamp)).put("length", span(to - from))
             .put("level", if (detailed) "full detail" else "day by day")
-        if (sessions.isEmpty() && talk.isEmpty() && bp.isEmpty() && glucose.isEmpty() && body.isEmpty() && spo2.isEmpty())
-            return o.put("nothing_recorded", "No recordings, readings or conversation in this stretch.")
+        if (sessions.isEmpty() && talk.isEmpty() && bp.isEmpty() && glucose.isEmpty() && body.isEmpty() && spo2.isEmpty() && strap.isEmpty())
+            return o.put("nothing_recorded", "No recordings, readings or conversation in this stretch, and the strap wasn't on.")
+        if (strap.isEmpty()) o.put("strap", "The strap wasn't on his skin in this stretch (or this was before the strap log began in 0.54), so there are no heart readings outside any recordings.")
         if (detailed) {
             o.put("sessions", JSONArray(sessions.mapIndexed { i, it -> sessionJson(it, withNotes = true, from, to, readings = i >= sessions.size - 4) }))
+            strapJson(strap, from, to)?.let { o.put("strap_readings", it) }
             if (glucose.isNotEmpty()) o.put("glucose_mg_dl", JSONArray(glucose.takeLast(24).map { "${at(it.getLong("t"), clock)} ${it.optDouble("mgdl").roundToInt()}" }))
             if (bp.isNotEmpty()) o.put("blood_pressure", JSONArray(bp.takeLast(16).map { "${at(it.getLong("t"), clock)} ${it.optInt("sys")}/${it.optInt("dia")}" + (if (it.isNull("pulse")) "" else " pulse ${it.optInt("pulse")}") }))
             if (body.isNotEmpty()) o.put("weigh_ins", JSONArray(body.map { "${at(it.getLong("t"), clock)} ${lb(it.optDouble("kg"))} lb" }))
@@ -174,6 +177,7 @@ class LookBackPc(private val archive: Archive) {
                 }
                 bp.filter { it.getLong("t") in a..b }.takeIf { it.isNotEmpty() }?.let { l -> d.put("blood_pressure", JSONArray(l.takeLast(4).map { "${it.optInt("sys")}/${it.optInt("dia")}" })) }
                 body.lastOrNull { it.getLong("t") in a..b }?.let { w -> d.put("weight_lb", lb(w.optDouble("kg"))) }
+                com.pulsepointlabs.sarahmonitor.core.ReadingTrend.wornSummary(strap.filter { it.t in a..b })?.let { d.put("strap", it) }
                 talk.filter { it.t in a..b }.let { t -> if (t.isNotEmpty()) d.put("talked_with_you", "${t.size} lines, ${at(t.first().t, clock)} to ${at(t.last().t, clock)}") }
                 if (d.length() == 1) d.put("nothing_recorded", true)
                 days.put(d)
@@ -227,6 +231,19 @@ class LookBackPc(private val archive: Archive) {
             o.put("some_of_his_notes", JSONArray(markers.filter { it.optString("note").isNotBlank() }.take(2).map { "${at(it.optLong("timestampMs"), clock)} ${it.optString("note").take(140)}" }))
         }
         return o
+    }
+
+    /** 0.54: the strap log over the stretch, the same shape the phone gives. */
+    private fun strapJson(strap: List<com.pulsepointlabs.sarahmonitor.core.ReadingTrend.Minute>, from: Long, to: Long): JSONObject? {
+        if (strap.isEmpty()) return null
+        val rt = com.pulsepointlabs.sarahmonitor.core.ReadingTrend
+        val buckets = rt.minuteBuckets(strap, from, to).takeIf { it.isNotEmpty() } ?: return null
+        val m = strap.size
+        return JSONObject()
+            .put("worn", "${at(strap.first().t, clock)} to ${at(strap.last().t + 60_000L, clock)}, on his skin " + (if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min") + " of it")
+            .put("whole_stretch", rt.wornSummary(strap))
+            .put("every_${buckets.first().minutes}_min", JSONArray(rt.rows(buckets, { at(it, clock) }, maxRows = 72)))
+            .put("key", rt.KEY + " Rows are left out where the strap was off.")
     }
 
     private fun rows(a: JSONArray, from: Long, to: Long) = (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optLong("t") in from..to }.sortedBy { it.getLong("t") }

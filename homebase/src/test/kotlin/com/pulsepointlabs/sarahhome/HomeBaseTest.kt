@@ -198,6 +198,20 @@ class HomeBaseTest {
         assertTrue(lb.getJSONArray("you_and_him").length() == 2)
         // A month comes back day by day.
         assertEquals("day by day", LookBackPc(archive).gather(t0 - 30 * 86_400_000L, t0, false).getString("level"))
+
+        // 0.54: the strap log, a day at a time: an evening he never recorded still has his readings.
+        val m0 = t0 + 2 * 3_600_000L - Math.floorMod(t0, 60_000L)
+        val nl = 10.toChar().toString()
+        val log = com.pulsepointlabs.sarahmonitor.core.ReadingTrend.MINUTE_HEADER + nl + (0 until 120).joinToString(nl) { i ->
+            com.pulsepointlabs.sarahmonitor.core.ReadingTrend.minuteLine(com.pulsepointlabs.sarahmonitor.core.ReadingTrend.Minute(m0 + i * 60_000L, 88.0, 80, 97, 30.0, 25.0, 14.0, 10.0, 59))
+        } + nl
+        val day = java.time.Instant.ofEpochMilli(m0).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+        assertEquals(200, req("/v1/strap/$day", "PUT", log.toByteArray(), token).statusCode())
+        assertEquals(400, req("/v1/strap/not-a-day", "PUT", log.toByteArray(), token).statusCode())
+        assertEquals(400, req("/v1/strap/$day", "PUT", "hello".toByteArray(), token).statusCode())
+        val evening = LookBackPc(archive).gather(m0, m0 + 120 * 60_000L, false)
+        assertFalse(evening.has("nothing_recorded"))
+        assertEquals(40, evening.getJSONObject("strap_readings").getJSONArray("every_3_min").length())
     }
 
     @Test fun noKeyMeansNoReplyNotAGuess() {

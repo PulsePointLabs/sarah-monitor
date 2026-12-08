@@ -444,6 +444,7 @@ object MonitorHub {
         }
         com.pulsepointlabs.sarahmonitor.howl.Howl.start(scope)
         ResponseSettings.load(app)
+        StrapLog.init(app)
         arousal.setProfile(ResponseSettings.profile.value)
         scope.launch { ResponseSettings.profile.collect { arousal.setProfile(it) } }
         coach = SarahCoach({ _response.value }, { liveOrArmed() }, { audio.say(it) }, scope)
@@ -491,6 +492,8 @@ object MonitorHub {
                 recorder.onHeart(snapshot, heartEngine.lastRr, st.score, resp.breathsPerMin,
                     SessionRecorder.BodyRead(resp.motionMg, resp.strokesPerMin, resp.stroking, resp.breathHold.takeIf { resp.breathSource != null }, resp.breathSource,
                         mo?.posture?.name, mo?.inclineDeg, _chest.value?.depthPct))
+                // 0.54: every minute on his skin is kept, recording or not, so Sarah can look back at any evening.
+                StrapLog.add(reading.timestampMs, snapshot.heartRate, snapshot.contact, snapshot.rmssdMs, st.score, resp.breathsPerMin, resp.motionMg)
                 val t = reading.timestampMs
                 recentRecorder.add(Metric.Hr, t, snapshot.heartRate?.toDouble())
                 recentRecorder.add(Metric.Rmssd, t, snapshot.rmssdMs)

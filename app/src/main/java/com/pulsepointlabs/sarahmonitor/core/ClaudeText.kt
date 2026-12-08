@@ -132,7 +132,11 @@ object ClaudeText {
      * One turn with photos: [images] are JPEG bytes (already downscaled), sent before [text]. Uses [model] (Sarah's own
      * brain, for looking at gear). Returns the text, or null (see [lastProblem]).
      */
-    suspend fun askWithImages(system: String, text: String, images: List<ByteArray>, model: String, maxTokens: Long = 2_000L): String? = withContext(Dispatchers.IO) {
+    suspend fun askWithImages(
+        system: String, text: String, images: List<ByteArray>, model: String, maxTokens: Long = 2_000L,
+        // 0.54: photo replies can look back too ("here's my evening, how did my body do from five thirty to ten?").
+        tools: List<Tool> = emptyList(), run: (suspend (String, org.json.JSONObject) -> String)? = null, maxRounds: Int = 3
+    ): String? = withContext(Dispatchers.IO) {
         val key = ResponseSettings.apiKey.value
         if (key.isBlank()) { lastProblem = "no Anthropic key"; return@withContext null }
         runCatching {
@@ -146,18 +150,36 @@ object ClaudeText {
                     ).build()
                 )
             } + com.anthropic.models.beta.messages.BetaContentBlockParam.ofText(text)
-            val params = MessageCreateParams.builder()
+            val b = MessageCreateParams.builder()
                 .model(model)
                 .maxTokens(maxTokens)
                 .systemOfBetaTextBlockParams(listOf(BetaTextBlockParam.builder().text(system).build()))
                 .addUserMessageOfContentBlockParams(blocks)
                 .apply { noThinking(model) }
-                .build()
-            val response = AnthropicOkHttpClient.builder().apiKey(key).timeout(Duration.ofSeconds(60)).maxRetries(1).build()
-                .beta().messages().create(params)
-            if (response.stopReason().orElse(null) == BetaStopReason.REFUSAL) { lastProblem = "declined"; return@runCatching null }
-            response.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString("").trim().ifBlank { null }
-                .also { lastProblem = if (it == null) "empty reply" else null }
+            if (run != null) tools.forEach { b.addTool(betaTool(it)) }
+            val client = AnthropicOkHttpClient.builder().apiKey(key).timeout(Duration.ofSeconds(60)).maxRetries(1).build()
+            var round = 0
+            while (true) {
+                if (run != null && tools.isNotEmpty() && round == maxRounds) b.toolChoice(com.anthropic.models.beta.messages.BetaToolChoiceNone.builder().build())
+                val response = client.beta().messages().create(b.build())
+                if (response.stopReason().orElse(null) == BetaStopReason.REFUSAL) { lastProblem = "declined"; return@runCatching null }
+                val uses = response.content().filter { it.isToolUse() }.map { it.asToolUse() }
+                if (uses.isEmpty() || run == null || round == maxRounds) {
+                    return@runCatching response.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString("").trim().ifBlank { null }
+                        .also { lastProblem = if (it == null) "empty reply" else null }
+                }
+                b.addMessage(response)
+                b.addUserMessageOfContentBlockParams(uses.map { u ->
+                    @Suppress("UNCHECKED_CAST")
+                    val input = runCatching { org.json.JSONObject(u._input().convert(Map::class.java) as Map<String, Any?>) }.getOrDefault(org.json.JSONObject())
+                    val result = runCatching { run(u.name(), input) }.getOrElse { "Couldn't read that: ${it.message?.take(80)}" }
+                    com.anthropic.models.beta.messages.BetaContentBlockParam.ofToolResult(
+                        com.anthropic.models.beta.messages.BetaToolResultBlockParam.builder().toolUseId(u.id()).content(result).build()
+                    )
+                })
+                round++
+            }
+            @Suppress("UNREACHABLE_CODE") null
         }.onFailure { lastProblem = it.message?.take(120) ?: it.javaClass.simpleName }.getOrNull()
     }
 }
