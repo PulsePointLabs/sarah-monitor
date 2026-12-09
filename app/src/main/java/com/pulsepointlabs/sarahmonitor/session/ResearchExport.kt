@@ -78,7 +78,8 @@ object ResearchExport {
         data.pelvic.forEachIndexed { i, p ->
             val rest = p.aboveRestKpa?.let { p.pressureKpa - it }
             val src = when {
-                quality[i] == com.pulsepointlabs.sarahmonitor.core.PressureQuality.ReportedProblem && p.quality != quality[i].name -> "annotation"
+                (quality[i] == com.pulsepointlabs.sarahmonitor.core.PressureQuality.ReportedProblem || quality[i] == com.pulsepointlabs.sarahmonitor.core.PressureQuality.Placement) && p.quality != quality[i].name -> "annotation"
+                p.quality != null && p.quality != quality[i].name -> "review"
                 p.quality == null -> "replayed"
                 else -> "live"
             }
@@ -173,9 +174,11 @@ UNITS AND DEFINITIONS
 - above_rest_kpa = pressure_kpa - rest_kpa. above_rest_mmhg = the same in mmHg (1 kPa = 7.5006 mmHg), the unit the app shows.
 - holding: the live detector's hold state (threshold max(0.3 kPa, 5x rest noise), release below half the threshold for 0.2 s).
 - quality: Valid (logging on, no fault), Preview (logging off), Calibrating, Stabilizing (5 s after a gap of 3 s or more),
-  SuspectedDisplacement, BaselineShift, ReportedProblem (a "Sensor problem" event), Unknown (recorded before 0.25).
+  SuspectedDisplacement, BaselineShift, ReportedProblem (a "Sensor problem" event), Placement (the sensor being put in or
+  taken out, as planned: a "Sensor in / out" event; not analyzed, not a fault), Unknown (recorded before 0.25).
   quality_source: live = stored when recorded; replayed = recomputed now from the raw samples (older recordings);
-  annotation = overridden by a "Sensor problem" event. usable = 1 when the sample may be analyzed.
+  annotation = overridden by a "Sensor problem" or "Sensor in / out" event; review = a live stop re-opened in review
+  (a placement note filed as a problem before 0.55). usable = 1 when the sample may be analyzed.
 - Contraction: a hold of 0.2 to ${PelvicProcessor.MAX_CONTRACTION_S.toInt()} s on usable samples. Longer holds are "sustained elevation", origin unknown.
 - HRV (hr.csv): RMSSD/SDNN/pNN50 over a rolling 2-minute window of accepted normal-to-normal intervals. Short-window values are
   exploratory and not equivalent to standard 5-minute recordings. Whole-session values (summary.md) use all accepted NN intervals.

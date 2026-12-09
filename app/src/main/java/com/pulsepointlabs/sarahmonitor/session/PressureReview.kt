@@ -15,7 +15,8 @@ data class QualitySpan(val quality: PressureQuality, val startMs: Long, val endM
  *   was in force (`pressure - above rest`). Without the live latch, a problem is marked while its condition lasts
  *   plus [REPLAY_TAIL_MS]; everything else is [PressureQuality.Unknown] (usable, as before). No retroactive
  *   "stabilizing" after gaps: that is a live rule from 0.25 on.
- * - Either way, "Sensor problem" events exclude their range (or [POINT_EXCLUSION_MS] after a single moment).
+ * - Either way, "Sensor problem" events exclude their range (or [POINT_EXCLUSION_MS] after a single moment), and
+ *   putting the sensor in or taking it out ([SensorPlacement]) marks those moments as placement: not analysed, no fault.
  *
  * Original samples are never changed: this is computed on the fly, so a better algorithm can re-read old sessions.
  */
@@ -51,12 +52,41 @@ object PressureReview {
     fun qualities(samples: List<PelvicSampleEntity>, markers: List<MarkerEntity> = emptyList()): Array<PressureQuality> {
         val out = Array(samples.size) { i -> PressureQuality.of(samples[i].quality) ?: PressureQuality.Unknown }
         if (samples.any { it.quality == null }) replayLegacy(samples, out)
-        val excluded = markers.filter { "sensor_issue" in MarkerTypes.split(it.types) }
+        val marks = SensorPlacement.normalize(markers)
+        // Putting the sensor in or taking it out (planned): not analysed, but not a problem. Before 0.55 a placement
+        // note filed as "Sensor problem" also stopped live analysis until a resume or recapture; that stop is undone
+        // once the sensor was in place (the signal was fine, the note was misfiled).
+        val endMs = samples.lastOrNull()?.timestampMs ?: 0L
+        val placing = SensorPlacement.windows(marks, endMs)
+        if (placing.isNotEmpty()) {
+            reopenMisfiledStops(samples, out, placing)
+            samples.forEachIndexed { i, s ->
+                if (placing.any { s.timestampMs in it.startMs..it.endMs } && out[i] != PressureQuality.Preview && out[i] != PressureQuality.Calibrating)
+                    out[i] = PressureQuality.Placement
+            }
+        }
+        val excluded = marks.filter { "sensor_issue" in MarkerTypes.split(it.types) }
             .map { it.timestampMs..(it.endTimeMs?.takeIf { e -> e > it.timestampMs } ?: (it.timestampMs + POINT_EXCLUSION_MS)) }
         if (excluded.isNotEmpty()) samples.forEachIndexed { i, s ->
             if (excluded.any { s.timestampMs in it }) out[i] = PressureQuality.ReportedProblem
         }
         return out
+    }
+
+    /** A live "problem reported" stop that began at a placement note: the samples after placement are analysed again. */
+    private fun reopenMisfiledStops(samples: List<PelvicSampleEntity>, out: Array<PressureQuality>, placing: List<SensorPlacement.Window>) {
+        val notes = placing.flatMap { it.markerMs }
+        var i = 0
+        while (i < samples.size) {
+            if (samples[i].quality != PressureQuality.ReportedProblem.name) { i++; continue }
+            var j = i
+            while (j + 1 < samples.size && samples[j + 1].quality == PressureQuality.ReportedProblem.name) j++
+            val began = samples[i].timestampMs
+            if (notes.any { began in (it - 2_000L)..(it + 5_000L) }) {
+                for (k in i..j) if (samples[k].aboveRestKpa != null) out[k] = PressureQuality.Valid
+            }
+            i = j + 1
+        }
     }
 
     private fun replayLegacy(samples: List<PelvicSampleEntity>, out: Array<PressureQuality>) {

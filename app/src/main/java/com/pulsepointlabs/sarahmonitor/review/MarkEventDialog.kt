@@ -140,6 +140,7 @@ private fun TimingChip(label: String, on: Boolean, color: Color, onClick: () -> 
 fun markerColor(types: String): Color = when (MarkerTypes.split(types).firstOrNull()) {
     "symptom" -> MonitorColors.warn
     "sensor_issue" -> MonitorColors.alarm
+    "sensor_placement" -> MonitorColors.label
     "activity" -> MonitorColors.sdnn
     "position" -> Color(0xFF7DD3FC)
     "intake" -> MonitorColors.glucose

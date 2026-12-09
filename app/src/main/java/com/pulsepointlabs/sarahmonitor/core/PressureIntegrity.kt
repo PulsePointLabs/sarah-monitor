@@ -27,6 +27,8 @@ enum class PressureQuality(val label: String, val usable: Boolean, val fault: Bo
     Rebased("Logging (rest re-based)", true),
     /** The user said the sensor had a problem (slipped, re-seated, re-inflated). */
     ReportedProblem("Sensor problem reported", false, true),
+    /** The sensor was being put in or taken out, as planned (review only): not analysed, and not a problem either. */
+    Placement("Sensor being placed", false),
     /** Recorded before quality states existed (0.24 and earlier). */
     Unknown("Quality unknown (older recording)", true);
 

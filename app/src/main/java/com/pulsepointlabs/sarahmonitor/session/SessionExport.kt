@@ -22,7 +22,8 @@ object SessionRepository {
         val rr = dao.getRr(id)
         // Stretches an older version stopped analysing as "rest shifted" are re-based and analysed (raw untouched).
         val pelvic = PressureReview.rebase(dao.getPelvic(id))
-        val markers = dao.getMarkers(id)
+        // Older notes about putting the sensor in or out were filed as "Sensor problem": read them as placement.
+        val markers = SensorPlacement.normalize(dao.getMarkers(id))
         // A session that's still recording has no saved totals yet; work them out from what's recorded so far.
         val session = if (stored.active) SessionAnalysis.summarize(stored, hr, rr, pelvic, markers.size, markers) else stored
         return SessionData(

@@ -47,6 +47,11 @@ data class ProcedureReport(
     val indwellingOpen: Boolean = false
 ) {
     val empty: Boolean get() = landmarks.isEmpty() && hegar.isEmpty() && enema.isEmpty() && stimulation.isEmpty()
+    /**
+     * A real procedure happened (landmarks, a Hegar ladder, enema rounds, a catheter in place): only then does the
+     * report get a Procedure tab. Stimulation stretches alone belong with the builds.
+     */
+    val hasProcedure: Boolean get() = landmarks.isNotEmpty() || hegar.isNotEmpty() || enema.isNotEmpty() || indwellingS != null
     val enemaTotalMl: Int get() = enema.sumOf { it.totalMl }
     val maxResistance: Int? get() = (landmarks.mapNotNull { it.resistance } + hegar.mapNotNull { it.resistance }).maxOrNull()
     val deepest: String? get() = landmarks.maxByOrNull { l -> ProcedureLog.LANDMARKS.indexOfFirst { it.first == l.name } }?.name
@@ -63,6 +68,16 @@ object ProcedureReports {
     )
 
     private val NOT_FLUID = setOf("balloon", "prep", "insert")
+
+    /** Urethral work: the only sessions where meatus … bladder landmarks mean anything. */
+    private val URETHRAL = setOf(Activity.Foley, Activity.StraightCath, Activity.Sounding)
+
+    /** Getting ready (lube, prep, putting the sensor in or out): never the start of a stimulation stretch. */
+    private val PREP_TYPES = setOf("prep", "sensor_placement", "sensor_issue", "insert", "seated", "balloon", "remove", "adjust")
+    private val PREP_WORDS = Regex("\\b(lube|lubric\\w*|lubing|prep\\w*|clean\\w*|probe|sensor|civet|inflat\\w*|deflat\\w*|insert\\w*)\\b")
+    private val STROKE_WORDS = Regex("\\b(strok\\w*|jerk\\w*|masturbat\\w*|rubbing|start(?:ing|ed)? (?:to )?(?:stroke|play|touch|rub)|touching myself|playing with)\\b")
+    private fun gettingReady(n: Note): Boolean =
+        (n.types.any { it in PREP_TYPES } || PREP_WORDS.containsMatchIn(n.words)) && !STROKE_WORDS.containsMatchIn(n.words)
     private const val MIN_TONE_KPA = 0.2
 
     private data class Note(val m: MarkerEntity, val types: Set<String>, val measures: Measures, val words: String)
@@ -97,10 +112,14 @@ object ProcedureReports {
         fun rmssd(from: Long, to: Long) = d.hr.filter { it.timestampMs in from..to }.mapNotNull { it.rmssdMs }.takeIf { it.isNotEmpty() }?.average()
         fun ehsBy(t: Long) = ns.lastOrNull { it.m.timestampMs <= t && it.measures.erectionEhs != null }?.measures?.erectionEhs
 
-        // Landmarks, each once (the first time it's reached), in the order reached.
+        // Landmarks, each once (the first time it's reached), in the order reached. Only in urethral work (catheter,
+        // sounding) or when he filed the note as a landmark himself: in a masturbation session "the tip", "the shaft"
+        // and "the sphincter" are not the meatus, the penile urethra and the external sphincter.
+        val urethral = Activity.of(SessionCategory.of(d.session.category), SessionDetails.parse(d.session.details)).any { it in URETHRAL }
         val landmarks = mutableListOf<LandmarkPass>()
         val since = ns.firstOrNull { "insert" in it.types || "prep" in it.types }?.m?.timestampMs
         ns.forEach { n ->
+            if (!urethral && "landmark" !in n.types) return@forEach
             val l = n.measures.landmark ?: return@forEach
             if (landmarks.any { it.name == l }) return@forEach
             val t = n.m.timestampMs
@@ -151,6 +170,7 @@ object ProcedureReports {
         // Stimulation timeline: method changes from what he said, and the Howl turning on/off.
         val changes = mutableListOf<Triple<Long, String, String?>>()
         ns.forEach { n ->
+            if (gettingReady(n)) return@forEach
             val method = n.measures.stimMethod?.lowercase() ?: METHOD_WORDS.firstOrNull { it.second.containsMatchIn(n.words) }?.first?.takeIf { "stimulation" in n.types || Regex("\\b(switch|switching|using|with the|now|start|starting)\\b").containsMatchIn(n.words) }
             if (method != null) changes += Triple(n.m.timestampMs, method, n.measures.stimSite)
             if ("pause" in n.types) changes += Triple(n.m.timestampMs, "pause", null)

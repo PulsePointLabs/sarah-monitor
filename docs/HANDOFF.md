@@ -478,6 +478,30 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
 - Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
 
+## 0.55.0 (masturbation session report rebuilt; Sarah's full summary)
+
+- Sensor in / out is not a problem: `session/SensorPlacement.kt` reads "inserting / removing / inflated the sensor"
+  notes as a `sensor_placement` event (new type), and only slipped / moved / lost air / re-seated as `sensor_issue`.
+  Old recordings are fixed on load (`SensorPlacement.normalize` in `SessionRepository.load` and Trends). Placement
+  windows (20 s after the last in-note, everything after an out-note) are `PressureQuality.Placement`: left out of
+  the analysis but never counted as a fault, and a live "Sensor problem" stop that a placement note caused reopens.
+- No urethral landmarks outside catheter / sounding work: `ProcedureLog.NOT_URETHRA` (anal, probe, sensor, finger,
+  lube...) and `ProcedureReport.hasProcedure` (landmarks, Hegar, enema or indwelling) decide the Procedure tab.
+  Prep and lube notes are "getting ready", never a "hand" stretch.
+- Expulsion: `PelvicSignal.expulsions` finds every non-overlapping train and needs a first gap of 0.45 to 1.6 s,
+  widening gaps, falling tone after a tone peak, and pulses that stand out from the stroking ripple. The climax is
+  placed on the strongest train near when he said it (`SessionReports.climaxPlace`), else back on his words.
+- Phases: `smoothPhases` adds "Getting ready" before stimulation and folds spans under 20 s into a neighbor.
+- Report UI (`review/SessionReportUi.kt`, `review/ReportKit.kt`): facts are chips (`FactChip`, `ChipRow`,
+  `LabelValueRows`), every chart is Telemetry's `ReviewChart` in a `ReportChartStack` (zoom, tap, back, whole
+  session, open in Telemetry), the phase ribbon has a time axis and label lanes, and chart labels sit on a backing.
+- Times: `session/ReportWords.kt` is the one place for durations ("1 min 23 s", never "83 s") and clocks; `forSpeech`
+  rewrites a text for TTS (minutes and seconds, units in words, no symbols).
+- Sarah's summary: `session/SessionStory.kt` builds the facts (all times already in words), asks for eight titled
+  sections as JSON, and saves them as a `report` / `sarah_summary` sensor event. Read aloud one section at a time.
+- Tested: SessionReportRebuildTest (19) plus the existing report, procedure, pelvic and flag tests in a JVM harness.
+  Not tested: his real Dec 7 data (needs a Research ZIP) and the screens on the phone.
+
 ## 0.42.1 (Sarah can look back over any stretch of time)
 
 - `core/LookBack.kt`: a digest of any stretch (sessions of every type with his notes, flags and summary, sleep,

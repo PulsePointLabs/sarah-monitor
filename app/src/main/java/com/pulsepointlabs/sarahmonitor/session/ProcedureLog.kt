@@ -258,10 +258,19 @@ object ProcedureLog {
         "bladder neck" to Regex("\\bbladder neck\\b"),
         "bladder" to Regex("\\b(in the bladder|into the bladder|urine'?s? (?:is )?back|urine (?:coming|came) back|flashback)\\b")
     )
+    /**
+     * The anal sphincter and the CIVET in the rectum are not the urethra: "my sphincter clamped on the probe" is no
+     * external (urethral) sphincter, and "the tip of the sensor" is no meatus.
+     */
+    private val NOT_URETHRA = Regex("\\b(anal|anus|rectal|rectum|butt|ass|bum|finger|fingers|lube|lidocaine|probe|sensor|civet|plug|dilator|prostate (?:toy|massager)|aneros)\\b")
+
     fun landmarkIn(t: String): String? {
         val neck = LANDMARKS.first { it.first == "bladder neck" }
         if (neck.second.containsMatchIn(t)) return "bladder neck"
-        return LANDMARKS.firstOrNull { it.second.containsMatchIn(t) }?.first
+        val elsewhere = NOT_URETHRA.containsMatchIn(t)
+        return LANDMARKS.firstOrNull { (name, r) ->
+            r.containsMatchIn(t) && !(elsewhere && name in setOf("meatus", "external sphincter", "prostatic urethra", "penile urethra"))
+        }?.first
     }
     private val HEGAR = Regex("\\b(?:up to|moving to|move to|going to|went to|switching to|next is|now (?:a|at)|size)\\s+(?:a\\s+|an\\s+)?$N\\b")
     private val BARE_ADDED = Regex("\\b(?:another|plus|added|adding)\\s+$N\\s+(?:in|more|going in)\\b")

@@ -112,16 +112,8 @@ data class SessionData(
         if (idx.size < 50) emptyList() else {
             val t = idx.map { pelvic[it].timestampMs }.toLongArray(); val v = idx.map { pelvic[it].aboveRestKpa!! }.toDoubleArray()
             val tone = com.pulsepointlabs.sarahmonitor.core.PelvicSignal.tone(t, v)
-            // One per climax: look in windows around each tone peak with pulses after it.
-            val out = mutableListOf<com.pulsepointlabs.sarahmonitor.core.ExpulsionTrain>()
-            var from = 0
-            while (from < pelvicPeaks.size) {
-                val rest = pelvicPeaks.subList(from, pelvicPeaks.size)
-                val e = com.pulsepointlabs.sarahmonitor.core.PelvicSignal.expulsion(t, tone, rest) ?: break
-                out += e
-                from += rest.indexOfFirst { it.peakMs > e.lastPulseMs }.let { if (it < 0) rest.size else it }
-            }
-            out
+            // One per climax, every one in the session (the old loop took the strongest and skipped all before it).
+            com.pulsepointlabs.sarahmonitor.core.PelvicSignal.expulsions(t, tone, pelvicPeaks)
         }
     }
 

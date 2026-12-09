@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -506,10 +507,13 @@ private fun DrawScope.drawChart(
     // Grid + y labels (drawn inside the plot so stacked charts share the same x scale exactly).
     // As many ticks as fit without labels touching (about one per 1.8 label heights).
     val tickCount = ((bottom - top) / (labelPx * 1.8f)).toInt().coerceIn(1, 4)
+    // Axis and reference labels are drawn last, on a dark backing, so a line never runs through them (0.55).
+    val tags = mutableListOf<() -> Unit>()
     niceTicks(lo, hi, tickCount).forEach { v ->
         val y = yFor(v)
         drawLine(MonitorColors.trendGrid, Offset(left, y), Offset(right, y), strokeWidth = 1f)
-        drawLabel(com.pulsepointlabs.sarahmonitor.session.SessionAnalysis.num(v, if (span < 4 && decimals > 0) 1 else 0), left + 3f * density, y - 3f * density, MonitorColors.dim.toArgb(), labelSp)
+        val text = com.pulsepointlabs.sarahmonitor.session.SessionAnalysis.num(v, if (span < 4 && decimals > 0) 1 else 0)
+        tags += { drawTag(text, left + 3f * density, y - 3f * density, MonitorColors.label.toArgb(), labelSp) }
     }
     if (showTimeAxis) {
         timeTicks(vp.startMs, vp.endMs).forEach { t ->
@@ -525,7 +529,7 @@ private fun DrawScope.drawChart(
         if (v !in lo..hi) return@forEach
         val y = yFor(v)
         drawLine(MonitorColors.label.copy(alpha = 0.6f), Offset(left, y), Offset(right, y), strokeWidth = 1.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)))
-        drawLabel(label, right - 4f * density, y - 3f * density, MonitorColors.label.toArgb(), labelSp, alignRight = true)
+        tags += { drawTag(label, right - 4f * density, y - 3f * density, MonitorColors.label.toArgb(), labelSp, alignRight = true) }
     }
     // Events: a soft band (as wide as the event lasted, at least a few dp so it can be seen and tapped), a thin line
     // where it starts and a dot on top. The picked one is stronger.
@@ -542,6 +546,7 @@ private fun DrawScope.drawChart(
         drawCircle(m.color.copy(alpha = if (m.selected) 1f else 0.85f), radius = (if (m.selected) 5f else 3.2f) * density, center = Offset(x0, top + 3f * density))
     }
     series.forEach { s -> drawSeries(s, vp, ::xFor, ::yFor, bottom, right - left) }
+    tags.forEach { it() }
     // A stretch being dragged out to zoom into.
     selecting?.let { (a, b) ->
         val x0 = minOf(a, b); val x1 = maxOf(a, b)
@@ -555,6 +560,21 @@ private fun DrawScope.drawChart(
             s.valueAt(t, max(s.gapMs, vp.spanMs / 200))?.let { v -> drawCircle(s.color, radius = 4f * density, center = Offset(x, yFor(v))) }
         }
     }
+}
+
+/** A chart label on a dark rounded backing (drawn over the lines, never under them). */
+private fun DrawScope.drawTag(text: String, x: Float, y: Float, color: Int, sizeSp: Float, alignRight: Boolean = false) {
+    val paint = android.graphics.Paint().apply {
+        isAntiAlias = true; this.color = color; textSize = sizeSp * density * fontScale; typeface = android.graphics.Typeface.MONOSPACE
+    }
+    val w = paint.measureText(text)
+    val x0 = if (alignRight) x - w else x
+    val pad = 3f * density
+    drawRoundRect(
+        MonitorColors.panel.copy(alpha = 0.85f), Offset(x0 - pad, y + paint.ascent() - pad / 2), Size(w + pad * 2, paint.descent() - paint.ascent() + pad),
+        cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f * density)
+    )
+    drawContext.canvas.nativeCanvas.drawText(text, x0, y, paint)
 }
 
 /** Draws a series, reducing dense data to a min/max envelope per pixel column so long sessions stay fast. */

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.ExpandLess
@@ -93,7 +94,7 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 import kotlin.math.max
 
-private class ReviewSeriesSet(data: SessionData) {
+internal class ReviewSeriesSet(data: SessionData) {
     val hrTs = data.hr.map { it.timestampMs }.toLongArray()
     val hr = ReviewSeries("HR", MonitorColors.hr, hrTs, data.hr.map { it.bpm.toDouble() }.toDoubleArray())
     val rmssd = ReviewSeries("RMSSD", MonitorColors.rmssd, hrTs, data.hr.map { it.rmssdMs ?: Double.NaN }.toDoubleArray())
@@ -237,7 +238,7 @@ fun ReviewScreen(
     val procedure by androidx.compose.runtime.produceState<com.pulsepointlabs.sarahmonitor.session.ProcedureReport?>(null, d.session.id, d.hr.size / 60, d.markers.size, reportLane) {
         value = if (!reportLane) null else withContext(Dispatchers.Default) { runCatching { com.pulsepointlabs.sarahmonitor.session.ProcedureReports.compute(d) }.getOrNull() }
     }
-    val tabs = ReportTab.forSession(climaxLogic, procedure?.empty == false)
+    val tabs = ReportTab.forSession(climaxLogic, procedure?.hasProcedure == true)
     val report by androidx.compose.runtime.produceState<com.pulsepointlabs.sarahmonitor.session.SessionReport?>(null, d.session.id, d.hr.size / 60, d.markers.size, d.sensorEvents.size, reportLane) {
         value = if (!reportLane) null else withContext(Dispatchers.Default) {
             runCatching { com.pulsepointlabs.sarahmonitor.session.SessionReports.compute(d, com.pulsepointlabs.sarahmonitor.response.ResponseSettings.profile.value) }.getOrNull()
@@ -255,7 +256,7 @@ fun ReviewScreen(
                 val others = dao.observeSessions().first()
                     .filter { it.id != d.session.id && it.endTimeMs != null && com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(it.category)?.sexual == true }
                     .take(TRENDS_SESSIONS - 1)
-                    .map { s -> SessionData(s, dao.getHr(s.id), emptyList(), emptyList(), dao.getMarkers(s.id), emptyList(), emptyList(), false, sensorEvents = dao.getSensorEvents(s.id)) }
+                    .map { s -> SessionData(s, dao.getHr(s.id), emptyList(), emptyList(), com.pulsepointlabs.sarahmonitor.session.SensorPlacement.normalize(dao.getMarkers(s.id)), emptyList(), emptyList(), false, sensorEvents = dao.getSensorEvents(s.id)) }
                 withContext(Dispatchers.Default) { com.pulsepointlabs.sarahmonitor.session.Trends.compute(others + d, current = d) }
             }.getOrNull()
         }
@@ -506,9 +507,9 @@ fun ReviewScreen(
                     // Each tab keeps its own scroll position (they shared one, so a tab could open scrolled past its top).
                     else -> androidx.compose.runtime.key(shownTab) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         when (shownTab) {
-                            ReportTab.Summary -> SummaryTab(r, d, jump) { reload++ }
-                            ReportTab.Builds -> BuildsTab(r, d)
-                            ReportTab.Climax -> ClimaxTab(r, d)
+                            ReportTab.Summary -> SummaryTab(r, d, procedure, jump) { reload++ }
+                            ReportTab.Builds -> BuildsTab(r, d, procedure, jump)
+                            ReportTab.Climax -> ClimaxTab(r, d, jump)
                             ReportTab.Moments -> MomentsTab(r, d, jump, phases = climaxLogic)
                             else -> Unit
                         }
@@ -630,22 +631,41 @@ private fun ReviewHeader(d: SessionData, onBack: () -> Unit, onRename: () -> Uni
                 }
                 if (!narrow) Actions(onAskAi, onCsv, onResearch, onDelete, onResume, onJoin)
             }
-            if (narrow) Box(Modifier.padding(start = 12.dp, top = 4.dp)) { Actions(onAskAi, onCsv, onResearch, onDelete, onResume, onJoin) }
+            // On a phone: one row under the title, buttons sharing the width (the delete icon never wraps onto a line of its own).
+            if (narrow) Actions(onAskAi, onCsv, onResearch, onDelete, onResume, onJoin, compact = true, modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 4.dp))
         }
     }
 }
 
 @Composable
-private fun Actions(onAskAi: () -> Unit, onCsv: () -> Unit, onResearch: () -> Unit, onDelete: () -> Unit, onResume: (() -> Unit)?, onJoin: (() -> Unit)? = null) {
-    // Colored by what they do: green carries on, teal asks Sarah, gray exports, red deletes (an icon, so the row stays one line on a phone).
-    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (onResume != null) com.pulsepointlabs.sarahmonitor.ui.ActionButton("↻ Continue", com.pulsepointlabs.sarahmonitor.ui.Intent.Go, filled = true, onClick = onResume)
-        if (onJoin != null) com.pulsepointlabs.sarahmonitor.ui.ActionButton("⇤ Join previous", com.pulsepointlabs.sarahmonitor.ui.Intent.Caution, onClick = onJoin)
-        com.pulsepointlabs.sarahmonitor.ui.ActionButton("✦ Ask AI", com.pulsepointlabs.sarahmonitor.ui.Intent.Primary, onClick = onAskAi)
+private fun Actions(
+    onAskAi: () -> Unit, onCsv: () -> Unit, onResearch: () -> Unit, onDelete: () -> Unit, onResume: (() -> Unit)?, onJoin: (() -> Unit)? = null,
+    compact: Boolean = false, modifier: Modifier = Modifier
+) {
+    // Colored by what they do: green carries on, yellow joins, teal asks Sarah, gray exports, red deletes.
+    @Composable
+    fun button(label: String, short: String, intent: com.pulsepointlabs.sarahmonitor.ui.Intent, m: Modifier, filled: Boolean = false, onClick: () -> Unit) {
+        if (!compact) com.pulsepointlabs.sarahmonitor.ui.ActionButton(label, intent, m, filled = filled, onClick = onClick)
+        else {
+            val c = intent.color
+            Text(
+                short, color = if (filled) MonitorColors.background else c, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                modifier = m.height(38.dp).background(if (filled) c else c.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
+                    .border(1.dp, c.copy(alpha = if (filled) 1f else 0.7f), RoundedCornerShape(10.dp))
+                    .clickable(onClick = onClick).wrapContentHeight(Alignment.CenterVertically).padding(horizontal = 6.dp)
+            )
+        }
+    }
+    @Composable
+    fun buttons(m: () -> Modifier) {
+        if (onResume != null) button("↻ Continue", "↻ Continue", com.pulsepointlabs.sarahmonitor.ui.Intent.Go, m(), filled = true, onClick = onResume)
+        if (onJoin != null) button("⇤ Join previous", "⇤ Join", com.pulsepointlabs.sarahmonitor.ui.Intent.Caution, m(), onClick = onJoin)
+        button("✦ Ask AI", "✦ Ask AI", com.pulsepointlabs.sarahmonitor.ui.Intent.Primary, m(), onClick = onAskAi)
         // One button, two exports.
-        Box {
+        Box(m()) {
             var open by remember { mutableStateOf(false) }
-            com.pulsepointlabs.sarahmonitor.ui.ActionButton("Export ▾", com.pulsepointlabs.sarahmonitor.ui.Intent.Quiet, onClick = { open = true })
+            button("Export ▾", "Export ▾", com.pulsepointlabs.sarahmonitor.ui.Intent.Quiet, if (compact) Modifier.fillMaxWidth() else Modifier, onClick = { open = true })
             androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 androidx.compose.material3.DropdownMenuItem(
                     text = { Column { Text("CSV", fontSize = 15.sp, fontWeight = FontWeight.Bold); Text("One row per second", fontSize = 13.sp, color = MonitorColors.label) } },
@@ -663,6 +683,8 @@ private fun Actions(onAskAi: () -> Unit, onCsv: () -> Unit, onResearch: () -> Un
             contentAlignment = Alignment.Center
         ) { Icon(Icons.Default.Delete, contentDescription = "Delete session", tint = MonitorColors.alarm, modifier = Modifier.size(20.dp)) }
     }
+    if (compact) Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { buttons { Modifier.weight(1f) } }
+    else androidx.compose.foundation.layout.FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { buttons { Modifier } }
 }
 
 @Composable
@@ -687,8 +709,53 @@ private fun SummaryCard(d: SessionData, flags: List<SessionFlag>) {
     val pelvic = remember(d) { SessionAnalysis.pelvic(d.pelvic) }
     val loads = d.hr.mapNotNull { it.load }
     Section("Summary") {
-        SessionAnalysis.plainSummary(d).forEach { Text(it, color = MonitorColors.text, fontSize = 14.sp) }
-        SessionFlags.describeCounts(flags)?.let { Text("Flagged automatically: $it.", color = MonitorColors.warn, fontSize = 14.sp) }
+        // Facts as chips and labeled rows, not sentences (the sentences, plainSummary, stay for the exports).
+        ChipRow {
+            FactChip("Length", com.pulsepointlabs.sarahmonitor.session.ReportWords.dur(d.endMs - s.startTimeMs), MonitorColors.text)
+            FactChip("Events", "${d.markers.size}", MonitorColors.text)
+            if (s.active) FactChip(null, "Recording, updates live", MonitorColors.alarm)
+            if (s.averageHr == null) FactChip("Heart rate", if (s.active) "Waiting for the H10" else "Not recorded", MonitorColors.label)
+            s.hrvQuality?.takeIf { s.rmssdMs != null }?.let { FactChip("HRV quality", it, MonitorColors.rmssd) }
+        }
+        if (d.pelvic.isNotEmpty()) {
+            val p = d.pelvicSummary
+            val placements = remember(d) { com.pulsepointlabs.sarahmonitor.session.SensorPlacement.windows(d.markers, d.endMs).size }
+            SubHeading("Pelvic pressure", MonitorColors.pelvic)
+            ChipRow {
+                when {
+                    p.loggedCount == 0 -> FactChip(null, "Previewed only, never logged", MonitorColors.label)
+                    p.maxKpa == null -> FactChip(null, "No rest level set", MonitorColors.warn)
+                    else -> {
+                        p.usableFraction?.let { FactChip("Usable", "${(it * 100).toInt()}%", if (it >= 0.9) MonitorColors.good else MonitorColors.warn) }
+                        p.faults.groupingBy { it.quality }.eachCount().forEach { (q, n) -> FactChip(q.label, "$n", MonitorColors.warn) }
+                        if (placements > 0) FactChip("Sensor in / out", "$placements, set aside", MonitorColors.label)
+                        if (p.sustained.isNotEmpty()) FactChip("Sustained rises", "${p.sustained.size}", MonitorColors.pelvic)
+                    }
+                }
+            }
+            if (p.faults.any { it.replayed }) Text("Problems found by re-checking an older recording (it has no live quality data).", color = MonitorColors.label, fontSize = 12.sp)
+        }
+        val flagCounts = flags.filter { it.kind != com.pulsepointlabs.sarahmonitor.session.FlagKind.HrSignalGap }.groupingBy { it.kind }.eachCount()
+        if (flagCounts.isNotEmpty()) {
+            SubHeading("Flagged automatically", MonitorColors.warn)
+            ChipRow { flagCounts.entries.sortedByDescending { it.value }.forEach { (k, n) -> FactChip(k.title, "$n", MonitorColors.warn) } }
+        }
+        if (d.bp.isNotEmpty()) {
+            SubHeading("Blood pressure", MonitorColors.bp)
+            ChipRow {
+                d.bp.forEach { b ->
+                    val whenText = SessionAnalysis.bpTiming(b.timestampMs, d) ?: clockLabel(b.timestampMs)
+                    FactChip(listOfNotNull(whenText, b.positionLabel?.replace(" · ", ", ")).joinToString(", "), "${b.systolic}/${b.diastolic} mmHg", bpColor(b.systolic, b.diastolic))
+                }
+            }
+        }
+        SessionAnalysis.glucoseStats(d.glucose, s.startTimeMs, d.endMs)?.takeIf { it.count > 1 || it.before > 0 }?.let { g ->
+            ChipRow {
+                FactChip("Glucose readings", "${g.count}", MonitorColors.glucose)
+                if (g.before > 0) FactChip("Before the session", "${g.before}", MonitorColors.glucose)
+                if (g.outOfRange > 0) FactChip("Outside 70 to 180", "${g.outOfRange}", MonitorColors.warn)
+            }
+        }
         BalancedTiles(buildList {
             add(TileSpec("Avg HR", fmt(s.averageHr), "bpm", MonitorColors.hr))
             add(TileSpec("Min HR", s.minHr?.toString() ?: "--", "bpm", MonitorColors.sdnn))

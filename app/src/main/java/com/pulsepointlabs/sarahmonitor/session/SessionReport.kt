@@ -14,8 +14,16 @@ import com.pulsepointlabs.sarahmonitor.response.TimelinePoint
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** A stretch of one response phase, for the ribbon. */
-data class PhaseSpan(val phase: ResponsePhase, val startMs: Long, val endMs: Long)
+/**
+ * A stretch of one response phase, for the ribbon. [ready] = getting ready before any stimulation (sensor in, lube,
+ * settling): the engine's read there is just him moving around, so it is shown as "Getting ready".
+ */
+data class PhaseSpan(val phase: ResponsePhase, val startMs: Long, val endMs: Long, val ready: Boolean = false) {
+    val label: String get() = if (ready) READY_LABEL else phase.label
+    val durationMs: Long get() = endMs - startMs
+
+    companion object { const val READY_LABEL = "Getting ready" }
+}
 
 /** One stage of the climax: plateau → point of no return / emission → expulsion → aftershocks → resolution. */
 data class ClimaxStage(val name: String, val startMs: Long, val endMs: Long) {
@@ -63,7 +71,9 @@ data class Moment(
     val fields: List<Pair<String, String>>,
     val hrAt: Double?,
     val hrChange60: Double?,
-    val toneAt: Double?
+    val toneAt: Double?,
+    /** The ribbon's name for the phase then ("Getting ready" before stimulation). */
+    val phaseLabel: String? = phase?.label
 )
 
 /** Everything the session report shows, computed from the recording. */
@@ -112,6 +122,11 @@ object SessionReports {
         val peaks = d.pelvicPeaks
         val trains = d.expulsions
         val markers = d.markers.sortedBy { it.timestampMs }
+        // The climax goes to the engine where the body shows it (re-read now, not where an older version anchored it).
+        val climaxMark = climaxMarker(markers)
+        val climaxFix = climaxMark?.let { m -> climaxPlace(m, trains).first.takeIf { it != m.timestampMs }?.let { m.id to it } }
+        val engineMarkers = if (climaxFix == null) markers
+            else markers.map { if (it.id == climaxFix.first) it.copy(timestampMs = climaxFix.second) else it }.sortedBy { it.timestampMs }
         // Tone at each pelvic sample (usable only), for the engine and the moments.
         val usable = d.pelvic.indices.filter { quality[it].usable && d.pelvic[it].aboveRestKpa != null }
         val tT = usable.map { d.pelvic[it].timestampMs }.toLongArray()
@@ -139,8 +154,8 @@ object SessionReports {
             engine.onPelvicSignal(t, toneAt(t), recent, train, false)
             h.breathsPerMin?.let { engine.onBreath(t, BreathRead(it, h.breathHold == true, h.breathSource ?: "rr")) }
             h.stroking?.let { engine.onStroke(t, StrokeRead(it, h.strokesPerMin, h.motionMg ?: 0.0, 0.0)) }
-            while (mIdx < markers.size && markers[mIdx].timestampMs <= t) {
-                val m = markers[mIdx]
+            while (mIdx < engineMarkers.size && engineMarkers[mIdx].timestampMs <= t) {
+                val m = engineMarkers[mIdx]
                 val types = MarkerTypes.split(m.types).let { tt -> if (SessionRecorder.climaxCounts(m.snapshot)) tt else tt - setOf("orgasm", "ejaculation") }
                 engine.onMarker(m.timestampMs, types); mIdx++
             }
@@ -148,26 +163,30 @@ object SessionReports {
         }
         val st = engine.current()
         val timeline = st.timeline
-        val phases = mutableListOf<PhaseSpan>()
+        val rawPhases = mutableListOf<PhaseSpan>()
         timeline.forEach { p ->
-            val last = phases.lastOrNull()
-            if (last != null && last.phase == p.phase) phases[phases.lastIndex] = last.copy(endMs = p.timestampMs + 5_000L)
-            else phases += PhaseSpan(p.phase, p.timestampMs, p.timestampMs + 5_000L)
+            val last = rawPhases.lastOrNull()
+            if (last != null && last.phase == p.phase) rawPhases[rawPhases.lastIndex] = last.copy(endMs = p.timestampMs + 5_000L)
+            else rawPhases += PhaseSpan(p.phase, p.timestampMs, p.timestampMs + 5_000L)
         }
+        val phases = smoothPhases(rawPhases, stimulationStart(d, markers))
         val restHr = timeline.mapNotNull { it.baseline }.minOrNull()
         val climax = climax(d, markers, trains, peaks, restHr, ::toneAt)
-        fun phaseAt(t: Long) = phases.lastOrNull { t >= it.startMs }?.phase
+        fun spanAt(t: Long) = phases.lastOrNull { t >= it.startMs }
         fun hrNear(t: Long) = d.hr.minByOrNull { abs(it.timestampMs - t) }?.takeIf { abs(it.timestampMs - t) <= 10_000L }?.bpm?.toDouble()
+        val urethral = Activity.of(SessionCategory.of(d.session.category), SessionDetails.parse(d.session.details)).any { it == Activity.Foley || it == Activity.StraightCath || it == Activity.Sounding }
         val moments = markers.map { m ->
             val voice = runCatching { org.json.JSONObject(m.snapshot ?: "{}").optJSONObject("voice") }.getOrNull()
             val words = voice?.optString("raw")?.takeIf { it.isNotBlank() } ?: m.note
             val fields = buildList {
-                voice?.optJSONObject("measures")?.let { ms -> ms.keys().forEach { k -> add(fieldLabel(k) to ms.get(k).toString()) } }
+                // Urethral landmarks only mean something in catheter or sounding work (not "the tip" while stroking).
+                voice?.optJSONObject("measures")?.let { ms -> ms.keys().forEach { k -> if (k != "landmark" || urethral || "landmark" in MarkerTypes.split(m.types)) add(fieldLabel(k) to fieldValue(k, ms.get(k).toString())) } }
                 voice?.optInt("intensity", -1)?.takeIf { it >= 0 && voice.has("intensity") && !voice.isNull("intensity") }?.let { add("Intensity" to "$it/10") }
                 voice?.optString("site")?.takeIf { it.isNotBlank() && it != "null" }?.let { add("Site" to it) }
             }
             val hrAt = hrNear(m.timestampMs)
-            Moment(m, phaseAt(m.timestampMs), words, fields, hrAt, hrNear(m.timestampMs + 60_000L)?.let { a -> hrAt?.let { a - it } }, toneAt(m.timestampMs))
+            val span = spanAt(m.timestampMs)
+            Moment(m, span?.phase, words, fields, hrAt, hrNear(m.timestampMs + 60_000L)?.let { a -> hrAt?.let { a - it } }, toneAt(m.timestampMs), span?.label)
         }
         val post = SessionDetails.parse(d.session.details).post
         val ejac = listOfNotNull(post["ejac_volume"], post["ejac_force"], post["ejac_consistency"], post["ejac_color"]).joinToString(" · ").ifBlank { null }
@@ -181,25 +200,119 @@ object SessionReports {
         "erection_ehs" -> "Erection (EHS 1–4)"; "erection" -> "Erection"; "erection_note" -> "Erection note"; "sensation" -> "Sensation"
         "stim_site" -> "Site"; "activity" -> "Activity"; "intensity" -> "Intensity"; "arousal_0_10" -> "Arousal"; "urge_0_10" -> "Urge"
         "discomfort_0_10" -> "Discomfort"; "fullness_0_10" -> "Fullness"; "total_ml" -> "Total mL"; "out_ml" -> "Out mL"; "added_ml" -> "Added mL"; "depth_cm" -> "Depth cm"
+        "stim_method" -> "Method"; "landmark" -> "Landmark"; "resistance_0_10" -> "Resistance"; "hegar_mm" -> "Hegar"; "cramp_site" -> "Cramp"
+        "substance" -> "Substance"; "substance_detail" -> "Detail"; "effect_0_10" -> "Effect"
         else -> k.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
+
+    /** "7/10" for the 0–10 scales, the number alone otherwise ("3.0" from JSON becomes "3"). */
+    private fun fieldValue(k: String, v: String): String {
+        val n = v.toDoubleOrNull()
+        val shown = if (n != null && n == Math.floor(n) && !n.isInfinite()) n.toLong().toString() else v
+        return if (k.endsWith("_0_10") && n != null) "$shown/10" else shown
+    }
+
+    /** The climax he marked (and didn't reject), if any. */
+    fun climaxMarker(markers: List<MarkerEntity>): MarkerEntity? =
+        markers.firstOrNull { m -> MarkerTypes.split(m.types).any { it == "orgasm" || it == "ejaculation" } && SessionRecorder.climaxCounts(m.snapshot) }
+
+    /** When he said it: the moment he spoke (kept as reported_at when the live read moved the mark), else the mark. */
+    fun saidAt(mark: MarkerEntity): Long =
+        runCatching { org.json.JSONObject(mark.snapshot ?: "{}").optLong("reported_at") }.getOrNull()?.takeIf { it > 0 } ?: mark.timestampMs
+
+    /**
+     * Where a marked climax goes, and the expulsion that places it. Searched around when he SAID it (his words come
+     * a few seconds to about half a minute after the body's climax), not around where an older live read anchored the
+     * mark: 0.54 could anchor it to a long stroking ripple it took for an expulsion. Without an expulsion there, a mark
+     * that was anchored to one goes back to when he said it; any other mark stays put. Pure; unit-tested.
+     */
+    fun climaxPlace(mark: MarkerEntity, trains: List<ExpulsionTrain>): Pair<Long, ExpulsionTrain?> {
+        val said = saidAt(mark)
+        val train = trains.filter { it.firstPulseMs in (said - 60_000L)..(said + 10_000L) }.maxByOrNull { PelvicSignal.strength(it) }
+            ?: trains.filter { it.firstPulseMs in (mark.timestampMs - 30_000L)..(mark.timestampMs + 10_000L) }.maxByOrNull { PelvicSignal.strength(it) }
+        if (train != null) return train.firstPulseMs to train
+        val anchoredToExpulsion = runCatching { org.json.JSONObject(mark.snapshot ?: "{}").optString("anchored_to") }.getOrNull() == "expulsion"
+        return (if (anchoredToExpulsion) said else mark.timestampMs) to null
+    }
+
+    /**
+     * When stimulation started: the first note about stimulation, stroking or arousal, or the first half-minute of
+     * steady stroking the strap saw. Getting the sensor in, lube and settling come before it. Null = can't tell.
+     */
+    fun stimulationStart(d: SessionData, markers: List<MarkerEntity>): Long? {
+        val sexual = setOf("stimulation", "arousal", "plateau", "near", "orgasm", "ejaculation", "sensation", "erection")
+        val prep = setOf("prep", "sensor_placement", "sensor_issue", "insert", "seated", "balloon")
+        val byNote = markers.firstOrNull { m -> val t = MarkerTypes.split(m.types); t.any { it in sexual } && t.none { it in prep } }?.timestampMs
+        var run: Long? = null
+        var byStroke: Long? = null
+        for (h in d.hr) {
+            when (h.stroking) {
+                true -> { if (run == null) run = h.timestampMs; if (h.timestampMs - run!! >= 30_000L) { byStroke = run; break } }
+                false -> run = null
+                null -> {}
+            }
+        }
+        return listOfNotNull(byNote, byStroke).minOrNull()
+    }
+
+    /** Shortest phase the ribbon shows on its own; shorter ones fold into the phase around them. */
+    const val MIN_PHASE_MS = 20_000L
+
+    /**
+     * The ribbon as he'd describe it: "Getting ready" until stimulation started, then the engine's phases with the
+     * flicker taken out (a stretch under [MIN_PHASE_MS] joins its neighbor; a climax is always kept). Pure; unit-tested.
+     */
+    fun smoothPhases(raw: List<PhaseSpan>, stimStartMs: Long?): List<PhaseSpan> {
+        if (raw.isEmpty()) return raw
+        var spans = raw.toMutableList()
+        // Getting ready: before stimulation, the engine is reading him moving around, not arousal.
+        if (stimStartMs != null && stimStartMs > raw.first().startMs) {
+            val ready = PhaseSpan(ResponsePhase.Baseline, raw.first().startMs, stimStartMs, ready = true)
+            val after = spans.filter { it.endMs > stimStartMs }.map { if (it.startMs < stimStartMs) it.copy(startMs = stimStartMs) else it }
+            spans = (listOf(ready) + after).toMutableList()
+        }
+        // Fold short stretches into the longer neighbor, shortest first, until none is left (climax and getting ready stay).
+        while (true) {
+            val i = spans.indices.filter { spans[it].durationMs < MIN_PHASE_MS && spans[it].phase != ResponsePhase.Climax && !spans[it].ready && spans.size > 1 }
+                .minByOrNull { spans[it].durationMs } ?: break
+            val prev = spans.getOrNull(i - 1)?.takeIf { !it.ready || spans.getOrNull(i + 1) == null }
+            val next = spans.getOrNull(i + 1)
+            val into = when {
+                prev == null && next == null -> break
+                prev == null -> i + 1
+                next == null -> i - 1
+                prev.phase == ResponsePhase.Climax -> i + 1
+                next.phase == ResponsePhase.Climax -> i - 1
+                else -> if (prev.durationMs >= next.durationMs) i - 1 else i + 1
+            }
+            val s = spans[i]; val t = spans[into]
+            spans[into] = t.copy(startMs = minOf(s.startMs, t.startMs), endMs = maxOf(s.endMs, t.endMs))
+            spans.removeAt(i)
+        }
+        // Neighbors that are now the same phase become one.
+        val out = mutableListOf<PhaseSpan>()
+        spans.forEach { p ->
+            val last = out.lastOrNull()
+            if (last != null && last.phase == p.phase && last.ready == p.ready) out[out.lastIndex] = last.copy(endMs = maxOf(last.endMs, p.endMs))
+            else out += p
+        }
+        return out
     }
 
     /** The climax: a confirmed mark (placed at the body's signature), or a pressure pattern on its own. */
     private fun climax(
         d: SessionData, markers: List<MarkerEntity>, trains: List<ExpulsionTrain>, peaks: List<PelvicPulsePeak>, restHr: Double?, toneAt: (Long) -> Double?
     ): ClimaxReport? {
-        val mark = markers.firstOrNull { m -> MarkerTypes.split(m.types).any { it == "orgasm" || it == "ejaculation" } && SessionRecorder.climaxCounts(m.snapshot) }
+        val mark = climaxMarker(markers)
         val snap = mark?.snapshot?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
-        val train = when {
-            mark != null -> trains.filter { it.firstPulseMs in (mark.timestampMs - 90_000L)..(mark.timestampMs + 30_000L) }.minByOrNull { abs(it.firstPulseMs - mark.timestampMs) }
-            else -> trains.maxByOrNull { it.count }
-        }
+        val placed = mark?.let { climaxPlace(it, trains) }
+        val train = if (mark != null) placed!!.second else trains.maxByOrNull { PelvicSignal.strength(it) }
         if (mark == null && train == null) return null
         // HR peak in the 2 minutes up to (and just after) the climax.
-        val ref = train?.firstPulseMs ?: mark!!.timestampMs
+        val ref = train?.firstPulseMs ?: placed!!.first
         val window = d.hr.filter { it.timestampMs in (ref - 120_000L)..(ref + 15_000L) }
         val peak = window.maxByOrNull { it.bpm }
-        val at = train?.firstPulseMs ?: mark!!.timestampMs
+        val at = train?.firstPulseMs ?: placed!!.first
         val placedBy = when {
             train != null -> "expulsion"
             snap?.optString("anchored_to") == "hr_peak" -> "hr_peak"

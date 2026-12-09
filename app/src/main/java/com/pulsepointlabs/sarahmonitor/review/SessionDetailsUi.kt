@@ -295,29 +295,32 @@ fun DetailsCard(details: SessionDetails, category: SessionCategory?, onEdit: () 
             Text("Nothing recorded yet: how you felt, what you used, how it went.", color = MonitorColors.label, fontSize = 13.sp)
             return@Column
         }
-        fun lines(specs: List<FieldSpec>, values: Map<String, String>) = specs.filter { it.applies(values) }.mapNotNull { f ->
+        // Each answer is a label-and-value chip (a yes/no is just its name); long answers get a row of their own.
+        fun lines(specs: List<FieldSpec>, values: Map<String, String>): List<Pair<String?, String>> = specs.filter { it.applies(values) }.mapNotNull { f ->
             val v = values[f.key]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             when (f.kind) {
-                FieldKind.Toggle -> if (v == "true") f.label else null
-                FieldKind.Scale -> "${f.label} $v/10"
-                FieldKind.Multi -> "${f.label}: ${v.replace("|", ", ")}"
-                else -> "${f.label}: $v" + (f.unit?.let { u -> if (u == "×") "" else " $u" } ?: "")
+                FieldKind.Toggle -> if (v == "true") null to f.label else null
+                FieldKind.Scale -> f.label to "$v/10"
+                FieldKind.Multi -> f.label to v.replace("|", ", ")
+                else -> f.label to v + (f.unit?.let { u -> if (u == "×") "" else " $u" } ?: "")
             }
         }
         @Composable
-        fun group(title: String, color: Color, items: List<String>) {
+        fun group(title: String, color: Color, items: List<Pair<String?, String>>) {
             if (items.isEmpty()) return
-            Text(title, color = color, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            Text(items.joinToString(" · "), color = MonitorColors.text, fontSize = 13.sp, lineHeight = 18.sp)
+            SubHeading(title, color)
+            val (short, long) = items.partition { it.second.length <= 30 }
+            if (short.isNotEmpty()) ChipRow { short.forEach { (k, v) -> FactChip(k, v, color) } }
+            if (long.isNotEmpty()) LabelValueRows(long.map { (k, v) -> (k ?: "") to v })
         }
         group("Before", MonitorColors.sdnn, lines(DetailForms.pre, details.pre))
-        details.gear.forEach { g -> group(g.type.label, deviceColor, lines(g.type.fields, g.values).ifEmpty { listOf("no details") }) }
+        details.gear.forEach { g -> group(g.type.label, deviceColor, lines(g.type.fields, g.values).ifEmpty { listOf(null to "No details") }) }
         group("After", MonitorColors.good, lines(DetailForms.post(category), details.post))
         details.video?.let { v ->
             group("Video", accent, listOfNotNull(
-                "OBS recording ${clockLabel(v.startedAtMs, seconds = true)}" + (v.stoppedAtMs?.let { "–" + clockLabel(it, seconds = true) } ?: " (recording)"),
-                v.pauses.takeIf { it.isNotEmpty() }?.let { "${it.size} pause${if (it.size == 1) "" else "s"}" },
-                v.path
+                "OBS" to clockLabel(v.startedAtMs) + (v.stoppedAtMs?.let { " to " + clockLabel(it) } ?: ", recording"),
+                v.pauses.takeIf { it.isNotEmpty() }?.let { "Pauses" to "${it.size}" },
+                v.path?.let { "File" to it }
             ))
         }
     }

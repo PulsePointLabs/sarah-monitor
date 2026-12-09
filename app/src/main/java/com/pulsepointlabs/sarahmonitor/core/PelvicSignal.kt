@@ -130,46 +130,84 @@ object PelvicSignal {
     }
 
     /**
-     * The expulsion pattern: at least [MIN_TRAIN] pulses in a row, the first gaps 0.45–1.6 s, gaps not shrinking over
-     * the train (they widen), tone falling across it, and a tone peak in the 20 s before it. Returns the strongest.
+     * The expulsion pattern: at least [MIN_TRAIN] pulses in a row, the first gaps 0.45–1.6 s, the gaps widening over
+     * the train, tone falling across it, and a tone peak in the 20 s before it. Returns the strongest (see [expulsions]).
      */
-    fun expulsion(t: LongArray, tone: DoubleArray, pulses: List<PelvicPulsePeak>): ExpulsionTrain? {
-        if (pulses.size < MIN_TRAIN) return null
-        var best: ExpulsionTrain? = null
+    fun expulsion(t: LongArray, tone: DoubleArray, pulses: List<PelvicPulsePeak>): ExpulsionTrain? =
+        expulsions(t, tone, pulses).maxByOrNull { strength(it) }
+
+    /**
+     * Every expulsion pattern in the trace, in order, none overlapping.
+     *
+     * 0.55: stroking shows on the CIVET as a steady ripple (pulses about 0.6 s apart, all the same size). Before, a long
+     * ripple passed as one 77-pulse, 83-second "expulsion" and the climax was placed at its start. Now a train
+     * - starts at the climax, not before it: it is read from each pulse on, and a start that is just more of the
+     *   ripple running before it (pulses no bigger than the ones in the 30 s before) is passed over;
+     * - must really widen (the last gaps at least [MIN_WIDENING] × the first), as Bohlen's contractions do, where a
+     *   steady rhythm keeps the same spacing;
+     * - is at most [MAX_TRAIN_PULSES] pulses and [MAX_TRAIN_MS] long (later pulses are the aftershocks).
+     */
+    fun expulsions(t: LongArray, tone: DoubleArray, pulses: List<PelvicPulsePeak>): List<ExpulsionTrain> {
+        if (pulses.size < MIN_TRAIN) return emptyList()
+        val out = mutableListOf<ExpulsionTrain>()
         var start = 0
         while (start <= pulses.size - MIN_TRAIN) {
-            // Grow a run while gaps stay plausible (≤ 3.5 s) and don't collapse.
-            var end = start
-            while (end + 1 < pulses.size) {
-                val gap = (pulses[end + 1].peakMs - pulses[end].peakMs) / 1000.0
-                val firstGap = if (end == start) gap else (pulses[start + 1].peakMs - pulses[start].peakMs) / 1000.0
-                val ok = if (end == start) gap in 0.45..1.6 else gap in 0.3..3.5 && gap >= firstGap * 0.6
-                if (!ok) break
-                end++
-            }
-            val run = pulses.subList(start, end + 1)
-            if (run.size >= MIN_TRAIN) {
-                val gaps = run.zipWithNext { a, b -> (b.peakMs - a.peakMs) / 1000.0 }
-                val firstGaps = gaps.take(3).average()
-                val lastGaps = gaps.takeLast(3).average()
-                val widening = lastGaps >= firstGaps * 0.95
-                val toneAtStart = toneAt(t, tone, run.first().peakMs)
-                val toneAtEnd = toneAt(t, tone, run.last().peakMs)
-                val falling = toneAtEnd <= toneAtStart + 0.05
-                // A tone peak in the 20 s before the first pulse (or at it), above where the train ends.
-                var peakMs: Long? = null
-                var peakV = Double.NEGATIVE_INFINITY
-                for (k in t.indices) if (t[k] in (run.first().peakMs - 20_000L)..run.first().peakMs && tone[k] > peakV) { peakV = tone[k]; peakMs = t[k] }
-                val tonePeaked = peakMs != null && peakV >= toneAtEnd + 0.2
-                if (widening && falling && tonePeaked) {
-                    val train = ExpulsionTrain(run.first().peakMs, run.last().peakMs, run.toList(), peakMs, gaps.first(), gaps.last())
-                    if (best == null || train.count > best.count) best = train
-                }
-                start = end
-            } else start++
+            val train = trainFrom(t, tone, pulses, start)
+            if (train == null) { start++; continue }
+            // A stronger train starting within this one (the real climax after a ripple's tail) wins over it.
+            val inside = (start + 1 until start + train.count).mapNotNull { trainFrom(t, tone, pulses, it) }.maxByOrNull { strength(it) }
+            val keep = if (inside != null && strength(inside) > strength(train) * 1.2) inside else train
+            out += keep
+            start = pulses.indexOfFirst { it.peakMs > keep.lastPulseMs }.let { if (it < 0) pulses.size else it }
         }
-        return best
+        return out
     }
+
+    /** How strong a train is: its pulses' summed height (a long weak ripple doesn't beat a short strong climax). */
+    fun strength(train: ExpulsionTrain): Double = train.pulses.sumOf { it.amplitudeKpa }
+
+    private fun trainFrom(t: LongArray, tone: DoubleArray, pulses: List<PelvicPulsePeak>, start: Int): ExpulsionTrain? {
+        if (start + 1 >= pulses.size) return null
+        val firstGap = (pulses[start + 1].peakMs - pulses[start].peakMs) / 1000.0
+        if (firstGap !in 0.45..1.6) return null
+        // Grow a run while gaps stay plausible (≤ 3.5 s) and don't collapse, up to the train's longest.
+        var end = start + 1
+        while (end + 1 < pulses.size && end + 1 - start < MAX_TRAIN_PULSES) {
+            val gap = (pulses[end + 1].peakMs - pulses[end].peakMs) / 1000.0
+            if (gap !in 0.3..3.5 || gap < firstGap * 0.6) break
+            if (pulses[end + 1].peakMs - pulses[start].peakMs > MAX_TRAIN_MS) break
+            end++
+        }
+        val run = pulses.subList(start, end + 1)
+        if (run.size < MIN_TRAIN) return null
+        // A train opens with one of its strong contractions, not a small pulse just before them.
+        if (run.first().amplitudeKpa < 0.6 * median(run.take(MIN_TRAIN).map { it.amplitudeKpa })) return null
+        val gaps = run.zipWithNext { a, b -> (b.peakMs - a.peakMs) / 1000.0 }
+        // First vs last gaps, not overlapping (with four gaps: the first two against the last two).
+        val half = minOf(3, gaps.size / 2)
+        val firstGaps = gaps.take(half).average()
+        val lastGaps = gaps.takeLast(half).average()
+        if (lastGaps < firstGaps * MIN_WIDENING) return null
+        val toneAtStart = toneAt(t, tone, run.first().peakMs)
+        val toneAtEnd = toneAt(t, tone, run.last().peakMs)
+        if (toneAtEnd > toneAtStart + 0.05) return null
+        // A tone peak in the 20 s before the first pulse (or at it), above where the train ends.
+        var peakMs: Long? = null
+        var peakV = Double.NEGATIVE_INFINITY
+        var k = t.binarySearch(run.first().peakMs - 20_000L).let { if (it < 0) -it - 1 else it }
+        while (k < t.size && t[k] <= run.first().peakMs) { if (tone[k] > peakV) { peakV = tone[k]; peakMs = t[k] }; k++ }
+        if (peakMs == null || peakV < toneAtEnd + 0.2) return null
+        // Not the stroking ripple carrying on: the train's first pulses stand out from the pulses just before it.
+        val before = pulses.filter { it.peakMs in (run.first().peakMs - 30_000L) until (run.first().peakMs - 300L) }
+        if (before.size >= MIN_TRAIN) {
+            val ripple = median(before.map { it.amplitudeKpa })
+            val head = median(run.take(MIN_TRAIN).map { it.amplitudeKpa })
+            if (head < ripple * MIN_STAND_OUT) return null
+        }
+        return ExpulsionTrain(run.first().peakMs, run.last().peakMs, run.toList(), peakMs, gaps.first(), gaps.last())
+    }
+
+    private fun median(v: List<Double>): Double = v.sorted().let { s -> if (s.isEmpty()) 0.0 else if (s.size % 2 == 1) s[s.size / 2] else (s[s.size / 2 - 1] + s[s.size / 2]) / 2 }
 
     /**
      * The first pulses of the expulsion pattern, for the live gauge: the last three pulses (≤ 3 s old) about
@@ -200,6 +238,13 @@ object PelvicSignal {
     }
 
     const val MIN_TRAIN = 5
+    /** Bohlen's trains run up to about a dozen strong contractions; past this it's aftershocks (or not a climax). */
+    const val MAX_TRAIN_PULSES = 20
+    const val MAX_TRAIN_MS = 30_000L
+    /** The last gaps must be at least this much wider than the first (a steady rhythm isn't an expulsion). */
+    const val MIN_WIDENING = 1.25
+    /** A train's first pulses must be at least this much bigger than a ripple running in the 30 s before it. */
+    const val MIN_STAND_OUT = 1.4
 }
 
 /**

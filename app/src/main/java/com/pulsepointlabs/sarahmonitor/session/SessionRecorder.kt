@@ -408,8 +408,10 @@ object MarkerTypes {
         Type("sensation", "Sensation", Group.Sexual, "a sensation he describes: warmth, pressure, fullness, tingling"),
         Type("finding", "Body finding", Group.Sexual, "something observed on his body: softening, swelling, flushing"),
         Type("erection", "Erection", Group.Sexual, "his erection now, ideally on the Erection Hardness Score 1–4 (flaccid = 1, getting hard = 3, rock hard = 4)"),
+        // Putting the CIVET in or taking it out as planned: routine, never a problem (see SensorPlacement).
+        Type("sensor_placement", "Sensor in / out", Group.Sensor, "the CIVET pressure sensor being put in, seated, inflated, deflated or taken out as planned: routine placement, NOT a problem"),
         // The measuring sensor itself (CIVET slipped, re-seated, re-inflated): stops pressure analysis until recalibrated.
-        Type("sensor_issue", "Sensor problem", Group.Sensor, "the CIVET probe/sensor slipped, moved, came out, deflated or was re-seated"),
+        Type("sensor_issue", "Sensor problem", Group.Sensor, "ONLY when something went wrong with the CIVET sensor: it slipped, moved, fell or came out by itself, lost air, or had to be re-seated or re-inflated. Never for putting it in or taking it out as planned"),
         // A question he asked Sarah out loud (her answer is kept with it). Added by hands-free, never offered as a chip.
         Type("question", "Asked Sarah", Group.Voice, "a question for Sarah")
     )
