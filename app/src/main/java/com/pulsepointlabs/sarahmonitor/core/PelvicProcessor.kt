@@ -161,7 +161,7 @@ class PelvicProcessor {
 
     @Synchronized
     fun startCapture(kind: CaptureKind, nowMs: Long): String? {
-        if (kind == CaptureKind.Reference && capturedRest == null) return "Capture rest first, fully relaxed."
+        if (kind == CaptureKind.Reference && capturedRest == null) return if (autoSeat) "Put the sensor in and inflate it first; rest sets itself." else "Capture rest first, fully relaxed."
         capture = kind
         captureStartMs = nowMs
         captureValues.clear()
@@ -581,9 +581,9 @@ class PelvicProcessor {
         const val MIN_SEATED_KPA = 4.0
         /** Steady this long after inflating sets the rest by itself. */
         const val SETTLE_MS = 5_000L
-        /** Air added while seated: a steady level this far above rest for [REINFLATE_MS] re-seats (no contraction holds that still). */
+        /** Air added while seated: a steady level this far above rest for [REINFLATE_MS] re-seats (no squeeze is held that still for half a minute). */
         const val REINFLATE_KPA = 8.0
-        const val REINFLATE_MS = 10_000L
+        const val REINFLATE_MS = 30_000L
         const val BIN_MS = 5_000L
         const val HISTORY_MS = 20 * 60_000L
         const val GAP_MS = 1_000L

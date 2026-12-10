@@ -205,7 +205,10 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
             Text(
                 when {
                     pelvic.pressureKpa == null -> "CIVET not connected"
-                    pelvic.referenceKpa == null -> "No reference hold yet"
+                    // 0.59: the sensor seats itself; until it has, a reference can't be taken.
+                    pelvic.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Out -> "Sensor not in. Put it in and inflate it."
+                    pelvic.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Settling -> "Settling. Hold still a few seconds."
+                    pelvic.referenceKpa == null -> "Seated. Rest is set. Squeeze for a reference hold."
                     else -> "Reference ${com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(pelvic.referenceKpa)} · rest ${pelvic.restSource.name.lowercase()}"
                 },
                 color = MonitorColors.text, fontSize = 13.sp

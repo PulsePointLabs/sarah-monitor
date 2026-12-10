@@ -96,7 +96,7 @@ class BoardShotTest {
         shot("response-phone", 411, 780) { Dashboard(FitLayout.responseDefaults, false, {}, {}, Modifier.fillMaxSize(), compact = true) }
         shot("response-landscape", 891, 340) { Dashboard(FitLayout.responseDefaults, false, {}, {}, Modifier.fillMaxSize(), compact = true) }
         shot("monitor-landscape", 891, 340) { Dashboard(FitLayout.monitorDefaults, false, {}, {}, Modifier.fillMaxSize(), compact = true) }
-        shot("monitor-dex", 1360, 700) { Dashboard(GridLayoutEngine.defaultLayout, false, {}, {}, Modifier.fillMaxSize(), compact = false) }
+        shot("monitor-dex", 1360, 700) { Dashboard(GridLayoutEngine.defaultLayout, false, {}, {}, Modifier.fillMaxSize(), compact = false, board = com.pulsepointlabs.sarahmonitor.ui.BoardTree.fromSlots(GridLayoutEngine.defaultLayout)) }
         pelvicStates()
         kegel()
         howl()
@@ -279,7 +279,7 @@ class BoardShotTest {
         fun all(name: String) {
             shot("pelvic-$name-phone", 411, 780) { Dashboard(FitLayout.monitorDefaults, false, {}, {}, Modifier.fillMaxSize(), compact = true) }
             shot("pelvic-$name-landscape", 891, 340) { Dashboard(FitLayout.monitorDefaults, false, {}, {}, Modifier.fillMaxSize(), compact = true) }
-            shot("pelvic-$name-dex", 1360, 700) { Dashboard(GridLayoutEngine.defaultLayout, false, {}, {}, Modifier.fillMaxSize(), compact = false) }
+            shot("pelvic-$name-dex", 1360, 700) { Dashboard(GridLayoutEngine.defaultLayout, false, {}, {}, Modifier.fillMaxSize(), compact = false, board = com.pulsepointlabs.sarahmonitor.ui.BoardTree.fromSlots(GridLayoutEngine.defaultLayout)) }
         }
         flow<PelvicSnapshot>("_pelvic").value = PelvicSnapshot(pressureKpa = 24.0, trace = trace, quality = com.pulsepointlabs.sarahmonitor.core.PressureQuality.Placement, seat = com.pulsepointlabs.sarahmonitor.core.Seat.Settling,
             message = "Inflated. Hold still a few seconds while it settles.")

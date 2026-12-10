@@ -423,7 +423,13 @@ private fun PelvicTrendCard() {
         TrendChart(
             series = listOf(Series("Above rest", MonitorColors.pelvic, trends.map { it.timestampMs to it.pelvic?.let(com.pulsepointlabs.sarahmonitor.core.Pressure::value) })),
             startMs = start, endMs = end, modifier = Modifier.fillMaxSize(), minSpan = 1.0, decimals = 1,
-            emptyText = "Connect CIVET to see the pressure trend"
+            // 0.59: say what it's actually waiting for.
+            emptyText = when {
+                pelvic.trace.isEmpty() -> "Connect the CIVET to see the pressure trend"
+                pelvic.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Out -> "Fills in once the sensor is in and inflated"
+                pelvic.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Settling -> "Fills in once the sensor settles"
+                else -> "Collecting…"
+            }
         )
     }
 }

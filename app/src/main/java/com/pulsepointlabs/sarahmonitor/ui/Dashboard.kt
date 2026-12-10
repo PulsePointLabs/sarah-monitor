@@ -212,6 +212,13 @@ private fun FitDashboard(slots: List<CardSlot>, widthDp: Float, heightDp: Float,
         order[from] = before; order[to] = type
         working = current.map { s -> order.indexOf(s.type).takeIf { it >= 0 }?.let { s.copy(x = 0, y = it) } ?: s.copy(y = order.size + s.y) }
     }
+    /** 0.59: a card dragged past the last card (or above the first) goes to the end (or the start). */
+    fun moveToEdge(type: CardType, toEnd: Boolean) {
+        val order = current.filter { it.visible }.sortedWith(compareBy({ it.y }, { it.x })).map { it.type }.toMutableList()
+        if (!order.remove(type)) return
+        if (toEnd) order.add(type) else order.add(0, type)
+        working = current.map { s -> order.indexOf(s.type).takeIf { it >= 0 }?.let { s.copy(x = 0, y = it) } ?: s.copy(y = order.size + s.y) }
+    }
     /**
      * Applies a resize. The board never scrolls, so when a card grows the tallest other cards give up room
      * ([FitLayout.makeRoom]); if even that would squeeze a row below a readable height ([FitLayout.MIN_ROW_DP]) the
@@ -317,7 +324,10 @@ private fun FitDashboard(slots: List<CardSlot>, widthDp: Float, heightDp: Float,
                         }
                     }
                     if (mode == 1) {
-                        dropOn?.let { reorder(hit, it) }
+                        val drop = dropOn
+                        if (drop != null) reorder(hit, drop)
+                        else if (bounds.isNotEmpty() && finger.y > bounds.values.maxOf { it.bottom }) moveToEdge(hit, toEnd = true)
+                        else if (bounds.isNotEmpty() && finger.y < bounds.values.minOf { it.top }) moveToEdge(hit, toEnd = false)
                         dropOn = null; moving = null; selected = hit; save()
                     }
                 }

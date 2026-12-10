@@ -6,7 +6,7 @@
 
   const C = {
     hr: '#3ddc84', rmssd: '#f6c343', sdnn: '#4fc3f7', stress: '#ffa94d', breaths: '#5eead4',
-    breathsReRead: '#b9f6ea', load: '#ff8a65', pelvic: '#c084fc', glucose: '#f472b6', bp: '#ef4444',
+    breathsReRead: '#b9f6ea', breathsChest: '#fde68a', load: '#ff8a65', pelvic: '#c084fc', glucose: '#f472b6', bp: '#ef4444',
     bpDia: '#fca5a5', weight: '#a78bfa', spo2: '#38bdf8', text: '#e6edf3', muted: '#8b9aa7',
     grid: '#1c2731', bg: '#0c1218',
   };
@@ -379,7 +379,10 @@
       tile(C.breaths, 'Breathing', n1(breathRec), '/min',
         brR && ok(brR.reReadAvg)
           ? h('span', null, 'Recorded live ' + n1(breathRec) + ' · re-read on PC ', h('b', { style: 'color:' + C.breathsReRead }, n1(brR.reReadAvg)),
-            ok(brR.reReadCoveragePct) ? ' (' + Math.round(brR.reReadCoveragePct) + '% covered)' : '', '. ', brR.note || 'The PC re-reads breathing from the raw heart signal.')
+            ok(brR.reReadCoveragePct) ? ' (' + Math.round(brR.reReadCoveragePct) + '% covered)' : '',
+            ok(brR.chestAvg) ? h('span', null, ' · chest motion ', h('b', { style: 'color:' + C.breathsChest }, n1(brR.chestAvg))) : '',
+            ok(brR.agreePct) ? ' · live within 3/min of the chest ' + Math.round(brR.agreePct) + '% of the time' : '',
+            '. ', brR.note || 'The PC re-reads breathing from the raw heart signal.')
           : 'Recorded live by the phone. No re-read on the PC yet.', true),
       tile(C.text, 'Markers', n0(markers.length || s.markers || 0), null,
         markers.length ? 'Tap one in the list to jump there' + (talk.length ? ' · ' + talk.length + ' lines with Sarah' : '') : 'None added' + (talk.length ? ' · ' + talk.length + ' lines with Sarah' : ''), true));
@@ -408,7 +411,8 @@
         { k: 'rmssd', label: 'RMSSD (beat to beat)', color: C.rmssd }, { k: 'sdnn', label: 'SDNN (overall)', color: C.sdnn }] },
       { title: 'Stress', unit: '0 to 100', h: 180, hp: 150, yLo: 0, yHi: 100, threshold: { v: 50, label: 'Elevated' }, series: [{ k: 'stress', label: 'Stress', color: C.stress }] },
       { title: 'Breathing', unit: 'breaths per minute', h: 180, hp: 150, legend: true, series: [
-        { k: 'breaths', label: 'Recorded live', color: C.breaths }, { k: 'breathsReRead', label: 'Re-read on PC', color: C.breathsReRead, dash: true }] },
+        { k: 'breaths', label: 'Recorded live', color: C.breaths }, { k: 'breathsReRead', label: 'Re-read on PC', color: C.breathsReRead, dash: true },
+        { k: 'breathsChest', label: 'Chest motion (check)', color: C.breathsChest, dash: true }] },
       { title: 'Load', unit: '0–100, body stress score', h: 170, hp: 140, yLo: 0, series: [{ k: 'load', label: 'Load', color: C.load }] },
       { title: 'Pelvic pressure', unit: 'mmHg above resting', h: 180, hp: 150, yLo: 0, series: [{ k: 'pelvic', label: 'Pelvic pressure', color: C.pelvic }] },
     ];
@@ -504,6 +508,7 @@
       items.push(item('Stress', n0(valueAt(arr('stress'), tc)), C.stress));
       items.push(item('Breathing', n1(valueAt(arr('breaths'), tc)), C.breaths));
       if (has('breathsReRead')) items.push(item('Re-read', n1(valueAt(arr('breathsReRead'), tc)), C.breathsReRead));
+      if (has('breathsChest')) items.push(item('Chest', n1(valueAt(arr('breathsChest'), tc)), C.breathsChest));
       if (has('load')) items.push(item('Load', n0(valueAt(arr('load'), tc)), C.load));
       if (has('pelvic')) items.push(item('Pelvic', n1(valueAt(arr('pelvic'), tc)), C.pelvic));
       rc(readout, ...items);

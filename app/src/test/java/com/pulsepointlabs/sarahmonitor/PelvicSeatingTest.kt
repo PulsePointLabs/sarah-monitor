@@ -74,7 +74,7 @@ class PelvicSeatingTest {
     @Test fun addingAirReseats() {
         val p = proc()
         var t = feed(p, 0, 7.0) { 20.0 + wobble(it) }
-        t = feed(p, t, 16.0) { 30.0 + wobble(it) }
+        t = feed(p, t, 36.0) { 30.0 + wobble(it) }
         val s = p.ingest(t, 30.0)
         assertEquals(30.0, s.restKpa!!, 0.2)
         assertTrue(p.drainEvents().any { it.kind == "rest_auto" && "re-inflated" in it.detail })
@@ -120,5 +120,29 @@ class PelvicSeatingTest {
         val kinds = p.drainEvents().map { it.kind }
         assertFalse(kinds.toString(), "suspected_displacement" in kinds)
         assertFalse(p.ingest(t, -0.2).quality.fault)
+    }
+
+    @Test fun kegelReferenceWorksOnceSeated() {
+        val p = proc()
+        var t = feed(p, 0, 3.0) { -0.2 }
+        assertNotNull("no reference before it's in", p.startCapture(com.pulsepointlabs.sarahmonitor.core.CaptureKind.Reference, t))
+        t = feed(p, t, 7.0) { 24.0 + wobble(it) }
+        assertEquals(Seat.Seated, p.ingest(t, 24.0).seat)
+        assertEquals(null, p.startCapture(com.pulsepointlabs.sarahmonitor.core.CaptureKind.Reference, t))
+        t = feed(p, t, 8.0) { 30.0 + wobble(it) }
+        t = feed(p, t, 3.0) { 24.0 + wobble(it) }
+        val s = p.ingest(t, 24.0)
+        assertNotNull(s.referenceKpa)
+        assertEquals(6.0, s.referenceKpa!!, 1.0)
+        assertEquals(Seat.Seated, s.seat)
+    }
+
+    @Test fun aHardTenSecondKegelHoldIsNotAReseat() {
+        val p = proc()
+        var t = feed(p, 0, 7.0) { 24.0 + wobble(it) }
+        // A strong, steady 15 s hold (about 75 mmHg up), then relax.
+        t = feed(p, t, 15.0) { 34.0 + wobble(it) }
+        val s = p.ingest(feed(p, t, 3.0) { 24.0 + wobble(it) }, 24.0)
+        assertEquals(24.0, s.restKpa!!, 0.2)
     }
 }
