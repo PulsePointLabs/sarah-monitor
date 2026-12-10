@@ -38,7 +38,7 @@ fun FitColumn(modifier: Modifier = Modifier, gap: Dp = 5.dp, build: FitScope.() 
         content = { parts.forEach { p -> Box(propagateMinConstraints = p.flex > 0f) { p.content() } } },
         modifier = modifier
     ) { measurables, constraints ->
-        val w = constraints.maxWidth
+        val w = constraints.boundedWidth(360.dp.roundToPx())
         val h = if (constraints.hasBoundedHeight) constraints.maxHeight else Int.MAX_VALUE / 2
         val gapPx = gap.roundToPx()
         val fixedPlaceables = HashMap<Int, androidx.compose.ui.layout.Placeable>()
@@ -86,7 +86,7 @@ val LocalChipStacked = compositionLocalOf { false }
 @Composable
 fun ChipGrid(modifier: Modifier = Modifier, hGap: Dp = 4.dp, vGap: Dp = 4.dp, content: @Composable () -> Unit) {
     SubcomposeLayout(modifier) { constraints ->
-        val w = constraints.maxWidth
+        val w = constraints.boundedWidth(480.dp.roundToPx())
         val gx = hGap.roundToPx()
         val gy = vGap.roundToPx()
 
@@ -164,9 +164,10 @@ fun EvenGrid(modifier: Modifier = Modifier, hGap: Dp = 6.dp, vGap: Dp = 6.dp, co
     Layout(content, modifier) { measurables, constraints ->
         val n = measurables.size
         if (n == 0) return@Layout layout(0, 0) {}
-        val w = constraints.maxWidth
         val gx = hGap.roundToPx(); val gy = vGap.roundToPx()
         val widest = measurables.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }
+        // Unlimited width (inside a pop-up menu, or asked for its natural size): one row at the widest chip.
+        val w = constraints.boundedWidth(widest * n + gx * (n - 1))
         var maxCols = 1
         for (c in n downTo 1) if ((w - gx * (c - 1)) / c >= widest) { maxCols = c; break }
         val rows = ceil(n / maxCols.toDouble()).toInt()
@@ -184,3 +185,9 @@ fun EvenGrid(modifier: Modifier = Modifier, hGap: Dp = 6.dp, vGap: Dp = 6.dp, co
         }
     }
 }
+/**
+ * The width to lay out in. A pop-up menu or an intrinsic-size pass can offer "unlimited" width; dividing that into
+ * columns made a chip 715 million pixels wide and crashed the app (0.58.1). Then use [fallback], within the limits.
+ */
+fun Constraints.boundedWidth(fallback: Int): Int =
+    if (hasBoundedWidth) maxWidth else fallback.coerceIn(minWidth, 4_000)

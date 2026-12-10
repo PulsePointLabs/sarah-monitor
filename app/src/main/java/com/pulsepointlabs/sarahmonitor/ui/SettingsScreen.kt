@@ -279,7 +279,8 @@ fun ColumnFlow(columns: Int, modifier: Modifier = Modifier, gap: androidx.compos
         // A short section (a description, a status line and a few buttons) reads best as one block; splitting it
         // scattered its few lines across the screen.
         val n = if (measurables.size < 5) 1 else columns.coerceIn(1, measurables.size)
-        val colW = ((constraints.maxWidth - cg * (n - 1)) / n).coerceAtLeast(0)
+        val fullW = constraints.boundedWidth(360.dp.roundToPx() * n)
+        val colW = ((fullW - cg * (n - 1)) / n).coerceAtLeast(0)
         val placeables = measurables.map { it.measure(androidx.compose.ui.unit.Constraints(minWidth = colW, maxWidth = colW)) }
         val key = measurables.size to n
         @Suppress("UNCHECKED_CAST")
@@ -292,7 +293,7 @@ fun ColumnFlow(columns: Int, modifier: Modifier = Modifier, gap: androidx.compos
             range.forEach { i -> val pl = placeables[i]; spots += Triple(pl, c * (colW + cg), y); if (pl.height > 0) y += pl.height + g }
             height = maxOf(height, y - g)
         }
-        layout(constraints.maxWidth, height.coerceAtLeast(0)) { spots.forEach { (pl, x, y) -> pl.place(x, y) } }
+        layout(fullW, height.coerceAtLeast(0)) { spots.forEach { (pl, x, y) -> pl.place(x, y) } }
     }
 }
 
@@ -305,7 +306,8 @@ fun Masonry(columns: Int, modifier: Modifier = Modifier, gap: androidx.compose.u
     androidx.compose.ui.layout.Layout(content, modifier) { measurables, constraints ->
         val g = gap.roundToPx()
         val n = columns.coerceAtLeast(1)
-        val colW = ((constraints.maxWidth - g * (n - 1)) / n).coerceAtLeast(0)
+        val fullW = constraints.boundedWidth(360.dp.roundToPx() * n)
+        val colW = ((fullW - g * (n - 1)) / n).coerceAtLeast(0)
         val heights = IntArray(n)
         val placed = measurables.map { m ->
             val pl = m.measure(androidx.compose.ui.unit.Constraints(minWidth = colW, maxWidth = colW))
@@ -315,7 +317,7 @@ fun Masonry(columns: Int, modifier: Modifier = Modifier, gap: androidx.compose.u
             Triple(pl, c * (colW + g), y)
         }
         val h = ((heights.maxOrNull() ?: 0) - g).coerceAtLeast(0)
-        layout(constraints.maxWidth, h) { placed.forEach { (pl, x, y) -> pl.place(x, y) } }
+        layout(fullW, h) { placed.forEach { (pl, x, y) -> pl.place(x, y) } }
     }
 }
 
