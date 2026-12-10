@@ -145,6 +145,15 @@ object ChestBreathing {
         return best?.takeIf { it.second >= MIN_PROMINENCE }?.first
     }
 
+    /** Breaths a minute tried, 0.1 apart. */
+    private val FREQS = (70..420).map { it / 10.0 }
+    /** cos/sin of each tried rate at each sample, worked out once per window length (every window is the same). */
+    private val tables = java.util.concurrent.ConcurrentHashMap<Pair<Int, Double>, Pair<Array<DoubleArray>, Array<DoubleArray>>>()
+    private fun table(n: Int, rateHz: Double) = tables.getOrPut(n to rateHz) {
+        val f = FREQS.map { it / 60.0 / rateHz * 2 * Math.PI }
+        Array(f.size) { k -> DoubleArray(n) { i -> kotlin.math.cos(f[k] * i) } } to Array(f.size) { k -> DoubleArray(n) { i -> kotlin.math.sin(f[k] * i) } }
+    }
+
     /** (breaths a minute, prominence) of the strongest rhythm, Hann-windowed, 0.1/min steps. */
     fun peak(v: DoubleArray, rateHz: Double = 5.0): Pair<Double, Double>? {
         val n = v.size; if (n < 50) return null
@@ -153,13 +162,14 @@ object ChestBreathing {
         for (i in 0 until n) { sxy += (i - mx) * (v[i] - mean); sxx += (i - mx) * (i - mx) }
         val slope = sxy / sxx
         val w = DoubleArray(n) { i -> (v[i] - mean - slope * (i - mx)) * (0.5 - 0.5 * kotlin.math.cos(2 * Math.PI * i / (n - 1))) }
-        val freqs = (70..420).map { it / 10.0 } // breaths a minute
-        val power = freqs.map { bpm ->
-            val f = bpm / 60.0 / rateHz * 2 * Math.PI
+        val (cos, sin) = table(n, rateHz)
+        val power = DoubleArray(FREQS.size) { k ->
+            val c = cos[k]; val sn = sin[k]
             var re = 0.0; var im = 0.0
-            for (i in 0 until n) { re += w[i] * kotlin.math.cos(f * i); im -= w[i] * kotlin.math.sin(f * i) }
+            for (i in 0 until n) { re += w[i] * c[i]; im -= w[i] * sn[i] }
             re * re + im * im
-        }
+        }.toList()
+        val freqs = FREQS
         val k = power.indices.maxByOrNull { power[it] } ?: return null
         // A "peak" on the band's edge is slow drift running into it, not a breath rhythm.
         if (k < 5 || k > power.size - 6) return null
