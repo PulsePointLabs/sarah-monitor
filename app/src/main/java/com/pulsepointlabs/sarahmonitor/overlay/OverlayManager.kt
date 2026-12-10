@@ -48,7 +48,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.pulsepointlabs.sarahmonitor.ui.CardType
-import com.pulsepointlabs.sarahmonitor.ui.MonitorCard
 import com.pulsepointlabs.sarahmonitor.ui.MonitorColors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,7 +63,7 @@ enum class OverlayKind(
     val minHeightDp: Int = 44
 ) {
     MarkEvent("＋ Mark event button", null, 64, 64, 40, 40),
-    // Cards shrink down to a compact strip (value, arrows, a tiny trend); see TinyOverlay.
+    // Every overlay is one tile at every size (name bar, big reading, one-line readings, trend); see TinyOverlay.
     HeartRate("Heart rate", CardType.HeartRate, 250, 180),
     Hrv("HRV (RMSSD · SDNN · pNN50)", CardType.Hrv, 300, 200),
     Load("Physiological load", CardType.Load, 230, 160),
@@ -72,9 +71,10 @@ enum class OverlayKind(
     Pelvic("Pelvic pressure", CardType.Pelvic, 320, 340),
     Stress("Stress", CardType.Stress, 260, 170),
     // Sexual and body-exploration sessions (the Response board's cards).
-    Phase("Arousal phase", CardType.Phase, 320, 220),
-    NearClimax("Near-climax watch", CardType.NearClimax, 320, 230),
-    Respiration("Breathing & motion", CardType.Respiration, 240, 180),
+    // Narrowest sizes: where the name and the phase word still fit whole.
+    Phase("Arousal phase", CardType.Phase, 320, 220, minWidthDp = 104),
+    NearClimax("Near-climax watch", CardType.NearClimax, 320, 230, minWidthDp = 102),
+    Respiration("Breathing & motion", CardType.Respiration, 240, 180, minWidthDp = 88),
     Emg("EMG (pelvic floor)", CardType.Emg, 320, 230),
     Ecg("ECG", CardType.Ecg, 360, 180)
 }
@@ -533,6 +533,11 @@ class OverlayManager(private val base: Context) {
                 val plusDp by OverlaySettings.plusSizeDp.collectAsState()
                 val mins by OverlaySettings.minimized.collectAsState()
                 val mini = kind.card != null && OverlaySettings.minKey(kind, profile) in mins.orEmpty()
+                // Pills on this screen share their columns, so a stack of them lines up.
+                val showingNow by OverlaySettings.showing.collectAsState()
+                val pills = if (!mini) emptyList() else OverlayKind.entries.filter {
+                    it.card != null && it in showingNow && OverlaySettings.minKey(it, profile) in mins.orEmpty()
+                }
                 if (kind.card == null) {
                     // The ＋ window is exactly the button: no invisible margin that swallows taps.
                     androidx.compose.runtime.LaunchedEffect(plusDp) {
@@ -546,7 +551,7 @@ class OverlayManager(private val base: Context) {
                     com.pulsepointlabs.sarahmonitor.ui.LocalPanelAlpha provides if (fadeAll) 1f else alpha,
                     com.pulsepointlabs.sarahmonitor.ui.LocalOverlayMode provides true
                 ) {
-                    androidx.compose.foundation.layout.BoxWithConstraints(
+                    androidx.compose.foundation.layout.Box(
                         Modifier
                             .fillMaxSize()
                             .graphicsLayer { this.alpha = if (fadeAll) alpha else 1f }
@@ -554,10 +559,10 @@ class OverlayManager(private val base: Context) {
                     ) {
                         when {
                             kind.card == null -> PlusButton()
-                            mini -> MiniOverlay(kind, Modifier.fillMaxSize()) { fitMini(kind, it) }
-                            // Small: one clear number, arrows and a little trend, like a vital-signs strip.
-                            kind in TinyOverlaySize.ALWAYS || maxWidth < TinyOverlaySize.MAX_WIDTH.dp || maxHeight < TinyOverlaySize.MAX_HEIGHT.dp -> TinyOverlay(kind, Modifier.fillMaxSize())
-                            else -> MonitorCard(kind.card, Modifier.fillMaxSize())
+                            mini -> MiniOverlay(kind, compact = profile == OverlayProfile.Phone, alignWith = pills, modifier = Modifier.fillMaxSize()) { fitMini(kind, it) }
+                            // One look at every size: it grows (bigger number, more readings, a bigger trend)
+                            // instead of switching to a different card.
+                            else -> TinyOverlay(kind, Modifier.fillMaxSize())
                         }
                         if (kind.card != null && !mini) ResizeGrip(Modifier.align(Alignment.BottomEnd))
                         // Brief "70%" while the wheel changes this overlay's opacity.

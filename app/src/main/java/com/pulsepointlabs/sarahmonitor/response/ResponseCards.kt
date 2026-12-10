@@ -113,8 +113,8 @@ private fun Stat(label: String, value: String, color: Color, modifier: Modifier 
     }
 }
 
-/** Exploration sessions read as a response, not a climax approach. */
-private fun explorationState(s: ResponseState): Pair<String, Color> = when {
+/** Exploration sessions read as a response, not a climax approach (the Phase card and its overlay). */
+internal fun explorationState(s: ResponseState): Pair<String, Color> = when {
     (s.hrDelta ?: 0) >= 20 || (s.load ?: 0) >= 70 -> "Strong response" to MonitorColors.alarm
     (s.hrDelta ?: 0) >= 8 || (s.load ?: 0) >= 55 -> "Responding" to MonitorColors.load
     s.dropFromPeak >= 8 -> "Settling" to MonitorColors.pelvic

@@ -1,262 +1,394 @@
 package com.pulsepointlabs.sarahmonitor.overlay
 
-import com.pulsepointlabs.sarahmonitor.core.duringSession
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.em
 import com.pulsepointlabs.sarahmonitor.core.Metric
 import com.pulsepointlabs.sarahmonitor.core.MonitorHub
 import com.pulsepointlabs.sarahmonitor.core.Pressure
+import com.pulsepointlabs.sarahmonitor.core.StressComponent
+import com.pulsepointlabs.sarahmonitor.core.duringSession
+import com.pulsepointlabs.sarahmonitor.emg.EmgColor
+import com.pulsepointlabs.sarahmonitor.response.ClimaxPink
 import com.pulsepointlabs.sarahmonitor.response.ResponsePhase
+import com.pulsepointlabs.sarahmonitor.response.ResponseSettings
+import com.pulsepointlabs.sarahmonitor.response.ResponseState
+import com.pulsepointlabs.sarahmonitor.response.SessionContext
+import com.pulsepointlabs.sarahmonitor.response.TimelinePoint
+import com.pulsepointlabs.sarahmonitor.response.explorationState
 import com.pulsepointlabs.sarahmonitor.response.phaseColor
+import com.pulsepointlabs.sarahmonitor.ui.EcgSweep
 import com.pulsepointlabs.sarahmonitor.ui.LocalPanelAlpha
 import com.pulsepointlabs.sarahmonitor.ui.MonitorColors
+import com.pulsepointlabs.sarahmonitor.ui.StressColor
 import com.pulsepointlabs.sarahmonitor.ui.TrendArrows
 import com.pulsepointlabs.sarahmonitor.ui.bpColor
 import com.pulsepointlabs.sarahmonitor.ui.drawSmoothTrend
 import com.pulsepointlabs.sarahmonitor.ui.fmt
+import com.pulsepointlabs.sarahmonitor.ui.hrBandColor
 import com.pulsepointlabs.sarahmonitor.ui.loadColor
 import com.pulsepointlabs.sarahmonitor.ui.metricBand
 import com.pulsepointlabs.sarahmonitor.ui.percentBandColor
+import com.pulsepointlabs.sarahmonitor.ui.rememberTrend
+import com.pulsepointlabs.sarahmonitor.ui.tensionInUse
 import com.pulsepointlabs.sarahmonitor.ui.trendColor
-import kotlin.math.min
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** Below this size (dp) an overlay card switches to the compact strip. */
-object TinyOverlaySize {
-    const val MAX_WIDTH = 170
-    const val MAX_HEIGHT = 112
+/*
+ * Every floating overlay, at every size, is one tile with the same four pieces (see TileLayout): a name bar (the
+ * overlay's one name, its unit, and the reading in a word), the big reading with its rise/fall arrows, small one-line
+ * readings, and a trend along the bottom. Minimized, it's a pill with the same pieces in fixed columns.
+ *
+ * Colors, the same everywhere: the big number (and its arrows, and a pill's tint) is colored by which way it's going,
+ * rising warm, steady green, falling cool; for HRV, where falling is the strained way, the other way round. The state
+ * word is colored by the reading's level on one shared scale (StateWords). Small readings are colored by their level.
+ */
 
-    /**
-     * These overlays are the strip at every size (it grows to show more: bigger number, more readings, a bigger
-     * trend), so every overlay looks like one family. The others switch to their full card when made big.
-     */
-    val ALWAYS = setOf(OverlayKind.BloodPressure, OverlayKind.Phase, OverlayKind.NearClimax, OverlayKind.Respiration)
+/** A state word's color: one scale for every overlay. */
+fun levelColor(level: Int): Color = when (level) {
+    StateWord.LOW -> MonitorColors.sdnn
+    0 -> MonitorColors.good
+    1 -> MonitorColors.rmssd
+    2 -> MonitorColors.load
+    3 -> MonitorColors.alarm
+    else -> MonitorColors.label
+}
+
+private fun StateWord?.color(): Color? = this?.let { levelColor(it.level) }
+
+/** A number's color by its direction: rising warms, falling cools ([invert]: falling warms, for HRV). */
+fun directionColor(strength: Double?, invert: Boolean = false): Color =
+    strength?.let { trendColor(if (invert) -it else it) } ?: MonitorColors.text
+
+private fun numberColor(has: Boolean, strength: Double?, invert: Boolean = false) =
+    if (!has) MonitorColors.dim else directionColor(strength, invert)
+
+/** One small reading's live value, colored by its level (null = plain). */
+private data class ChipValue(val value: String, val color: Color? = null)
+
+/** What one overlay shows right now. Its [shape] says what it can show; this is what's in it. */
+private class Live(
+    val shape: TileShape,
+    /** The overlay's own color: its name, tick and border. */
+    val id: Color,
+    val value: String,
+    val valueColor: Color,
+    val strength: Double? = null,
+    val invert: Boolean = false,
+    val unit: String = shape.unit,
+    /** Phase only: the short form of a long word ("Approaching" for "Approaching climax"). */
+    val short: String? = null,
+    val word: StateWord? = null,
+    val chips: Map<String, ChipValue> = emptyMap(),
+    val series: List<Double> = emptyList(),
+    val band: ((Double) -> Color)? = null,
+    val phases: List<TimelinePoint>? = null,
+    val ecg: Boolean = false
+)
+
+/** Text styles sized in dp (not sp), so the layout's measurements hold whatever the phone's font size setting. */
+private fun tileStyle(font: TileFont, sizeDp: Float, density: Density): TextStyle {
+    val sp = with(density) { sizeDp.dp.toSp() }
+    val base = TextStyle(fontSize = sp, lineHeight = sp)
+    return when (font) {
+        TileFont.Name -> base.copy(fontWeight = FontWeight.Black, letterSpacing = 0.06.em)
+        TileFont.Plain -> base
+        TileFont.Value, TileFont.Hero -> base.copy(fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+        TileFont.HeroWord -> base.copy(fontWeight = FontWeight.Black)
+        TileFont.Word -> base.copy(fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Measures overlay text (width in dp) with the real fonts, for the layout. */
+@Composable
+private fun rememberMeasure(): (String, Float, TileFont) -> Float {
+    val measurer = rememberTextMeasurer(cacheSize = 64)
+    val density = LocalDensity.current
+    return remember(measurer, density) {
+        { text: String, size: Float, font: TileFont ->
+            if (text.isEmpty()) 0f
+            else measurer.measure(text, tileStyle(font, size, density), softWrap = false, maxLines = 1, density = density).size.width / density.density
+        }
+    }
+}
+
+/** What changes an overlay's shape: session kind, climax detection, the tension sensor, EMG channel names. */
+@Composable
+private fun rememberShapeContext(): ShapeContext {
+    val sessionKind by ResponseSettings.context.collectAsState()
+    val climaxLogic by remember { MonitorHub.response.map { it.climaxLogic }.distinctUntilChanged() }.collectAsState(MonitorHub.response.value.climaxLogic)
+    val names by remember { MonitorHub.emg.map { s -> s.channels.map { it.name } }.distinctUntilChanged() }.collectAsState(emptyList())
+    val tension = tensionInUse()
+    return remember(sessionKind, climaxLogic, names, tension) {
+        ShapeContext(sessionKind == SessionContext.Exploration, climaxLogic, tension, names.ifEmpty { listOf("Sensor 1", "Sensor 2") })
+    }
+}
+
+private fun Modifier.place(b: TileBox) = this.offset(b.x.dp, b.y.dp).size(b.w.dp, b.h.dp)
+
+/**
+ * A floating overlay at any size: readable from about 76×44 dp, and as it's made bigger the same pieces grow and
+ * more readings and a bigger trend come in. It never switches to a different-looking card.
+ */
+@Composable
+fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
+    val ctx = rememberShapeContext()
+    val read = live(kind, ctx) ?: return
+    val measure = rememberMeasure()
+    val density = LocalDensity.current
+    val alpha = LocalPanelAlpha.current
+    val id by animateColorAsState(read.id, tween(600), label = "id")
+    val valueColor by animateColorAsState(read.valueColor, tween(800), label = "value")
+    val corner = RoundedCornerShape(10.dp)
+    BoxWithConstraints(
+        modifier
+            .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), corner)
+            .background(Brush.verticalGradient(0f to id.copy(alpha = 0.10f * alpha), 0.7f to Color.Transparent), corner)
+            .border(1.dp, id.copy(alpha = 0.4f * alpha), corner)
+    ) {
+        val w = maxWidth.value
+        val h = maxHeight.value
+        val plan = remember(w, h, read.shape, measure) { TileLayout.plan(w, h, read.shape, measure) }
+        fun style(font: TileFont, size: Float) = tileStyle(font, size, density)
+
+        // The name bar: tick, NAME, unit, and the reading in a word at the right.
+        Row(Modifier.place(plan.head), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(TileLayout.BAR_W.dp, (plan.head.h * 0.9f).dp).background(id, RoundedCornerShape(2.dp)))
+            Spacer(Modifier.width(plan.gap.dp))
+            Text(read.shape.name, color = id, style = style(TileFont.Name, plan.nameSize), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+            if (plan.showUnit && read.unit.isNotBlank()) {
+                Spacer(Modifier.width(plan.gap.dp))
+                Text(read.unit, color = MonitorColors.label, style = style(TileFont.Plain, plan.unitSize), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+            }
+            Spacer(Modifier.weight(1f))
+            if (plan.showWord) read.word?.let { WordChip(it, style(TileFont.Word, plan.wordSize), plan.wordPadX, alpha) }
+        }
+
+        // The big reading: the number right-aligned in its widest value's room (so it doesn't shuffle as digits
+        // change) with its arrows after it, or, for Phase, the word.
+        Row(Modifier.place(plan.hero), verticalAlignment = Alignment.CenterVertically) {
+            val glow = Shadow(valueColor.copy(alpha = 0.55f), Offset.Zero, 18f)
+            if (read.shape.heroIsWord) {
+                val text = TileLayout.pickWord(read.value, read.short, plan.heroSize, plan.hero.w, measure)
+                Text(text, color = valueColor, style = style(TileFont.HeroWord, plan.heroSize).copy(shadow = glow), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+            } else {
+                Text(
+                    read.value, Modifier.width(plan.numberW.dp), color = valueColor, textAlign = TextAlign.End,
+                    style = style(TileFont.Hero, plan.heroSize).copy(shadow = glow), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible
+                )
+                if (plan.arrowsW > 0f) {
+                    Spacer(Modifier.width((plan.heroSize * TileLayout.ARROWS_GAP_EM).dp))
+                    TrendArrows(read.strength ?: 0.0, Modifier.size(plan.arrowsW.dp, (plan.heroSize * 0.8f).dp), invert = read.invert)
+                }
+            }
+        }
+
+        // Small readings, one line each: "Label value".
+        plan.chips.forEach { pc ->
+            val chip = read.shape.chips[pc.index]
+            val v = read.chips[chip.label] ?: ChipValue("--")
+            val c = v.color
+            val shape = RoundedCornerShape(5.dp)
+            Row(
+                Modifier.place(pc.box)
+                    .background((c ?: Color.White).copy(alpha = (if (c != null) 0.14f else 0.06f) * alpha), shape)
+                    .border(1.dp, (c ?: Color.White).copy(alpha = (if (c != null) 0.42f else 0.12f) * alpha), shape)
+                    .padding(horizontal = plan.chipPadX.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(chip.label, color = CHIP_LABEL, style = style(TileFont.Plain, plan.chipLabelSize), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+                Text(v.value, color = c ?: MonitorColors.text, style = style(TileFont.Value, plan.chipValueSize), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+            }
+        }
+
+        plan.trend?.let { box -> TrendStrip(read, valueColor, Modifier.place(box)) }
+    }
+}
+
+private val CHIP_LABEL = Color(0xFFAFC2D3)
+
+/** The reading in a word, in its level's color. */
+@Composable
+private fun WordChip(word: StateWord, style: TextStyle, padX: Float, alpha: Float) {
+    val c = levelColor(word.level)
+    val shape = RoundedCornerShape(50)
+    Text(
+        word.text, color = c, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible,
+        modifier = Modifier.background(c.copy(alpha = 0.16f * alpha), shape).border(1.dp, c.copy(alpha = 0.5f * alpha), shape).padding(horizontal = padX.dp, vertical = 1.dp)
+    )
+}
+
+/** Along the bottom: the trend line (in its level colors), Phase's arousal over its phase colors, or the live ECG. */
+@Composable
+private fun TrendStrip(read: Live, color: Color, modifier: Modifier) {
+    when {
+        read.ecg -> {
+            val samples by MonitorHub.h10.ecgSamples.collectAsState()
+            EcgSweep(samples, modifier.clip(RoundedCornerShape(4.dp)))
+        }
+        read.phases != null -> Canvas(modifier) { drawPhases(read.phases) }
+        else -> Canvas(modifier) {
+            val v = read.series
+            if (v.size < 2) return@Canvas
+            val lo = v.min()
+            val hi = v.max()
+            val span = if (hi - lo < 1e-6) 1.0 else hi - lo
+            // Room for the end dot at the top and the right.
+            val top = 3.dp.toPx()
+            val usable = size.height - top - 1.dp.toPx()
+            fun yOf(x: Double) = top + usable - ((x - lo) / span).toFloat() * usable
+            drawSmoothTrend(v, 0f, size.width - 3.dp.toPx(), ::yOf, color, read.band, lo, hi, fill = true)
+        }
+    }
+}
+
+/** The last ten minutes of arousal as a line over its phases' colors, with the phase ribbon along the bottom. */
+private fun DrawScope.drawPhases(points: List<TimelinePoint>) {
+    val pts = points.takeLast(120)
+    if (pts.size < 2) return
+    val hi = max(40, pts.maxOf { it.arousal }) * 1.1f
+    val wSeg = size.width / pts.size
+    val ribbon = 3.dp.toPx()
+    val h = size.height - ribbon - 1.dp.toPx()
+    fun y(a: Int) = (h * (1f - a / hi)).coerceIn(0f, h)
+    pts.forEachIndexed { i, p ->
+        val c = phaseColor(p.phase)
+        val y = y(p.arousal)
+        drawRect(c.copy(alpha = 0.3f), Offset(i * wSeg, y), Size(wSeg + 0.5f, size.height - ribbon - y))
+        drawRect(c.copy(alpha = 0.9f), Offset(i * wSeg, size.height - ribbon), Size(wSeg + 0.5f, ribbon))
+    }
+    val path = Path()
+    pts.forEachIndexed { i, p ->
+        val x = (i + 0.5f) * wSeg
+        if (i == 0) path.moveTo(x, y(p.arousal)) else path.lineTo(x, y(p.arousal))
+    }
+    drawPath(path, MonitorColors.text.copy(alpha = 0.85f), style = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
 /**
- * A minimized overlay as a pill, tight to what it says: the name, the number in its live color with its rise/fall
- * arrows right beside it, what the number is (bpm, RMSSD ms, 0–100), a second reading where one belongs (SDNN beside
- * RMSSD), and on the right the reading in a word ("Calm", "Elevated", "Normal"). The whole pill is tinted with the
- * reading's color, so a glance at the corner says how things are. The pill measures itself (it can be wider than its
- * window for a moment) and reports the width so the window fits it. Tap to bring the card back.
+ * A minimized overlay: a pill with the tile's pieces in fixed columns: color tick, NAME, the number with its arrows
+ * (and unit), one supporting reading, and the reading in a word. Every pill on a screen shares its columns with the
+ * others minimized there ([alignWith]), so a stack of them lines up and none changes width as readings change.
+ * [compact] (the phone): name, number and word only. The pill is tinted by its number's color, so a glance at the
+ * corner says which way things are going. It reports its width so the window fits it. Tap to bring the tile back.
  */
 @Composable
-fun MiniOverlay(kind: OverlayKind, modifier: Modifier = Modifier, onWidth: (Int) -> Unit) {
-    val strip = strip(kind)
+fun MiniOverlay(kind: OverlayKind, compact: Boolean, alignWith: Collection<OverlayKind>, modifier: Modifier = Modifier, onWidth: (Int) -> Unit) {
+    val ctx = rememberShapeContext()
+    val read = live(kind, ctx) ?: return
+    val measure = rememberMeasure()
+    val density = LocalDensity.current
     val alpha = LocalPanelAlpha.current
-    val color = strip?.let { s -> if (s.fallingIsStrain) trendColor(-(s.trendStrength ?: 0.0)) else s.color } ?: MonitorColors.text
-    val tint by androidx.compose.animation.animateColorAsState(color, androidx.compose.animation.core.tween(800), label = "pill")
-    val shape = RoundedCornerShape(20.dp)
+    val shapes = (alignWith + kind).distinct().mapNotNull { TileShapes.of(it, ctx) }
+    val cols = remember(shapes, compact, measure) { PillLayout.columns(shapes, compact, measure) }
+    val widthDp = cols.width(compact)
+    val px = with(density) { widthDp.dp.roundToPx() }
+    LaunchedEffect(px) { onWidth(px) }
+    val tint by animateColorAsState(read.valueColor, tween(800), label = "pill")
+    val id by animateColorAsState(read.id, tween(600), label = "pillId")
+    fun style(font: TileFont, size: Float) = tileStyle(font, size, density)
+    val shape = RoundedCornerShape(50)
     Box(modifier) {
         Row(
             Modifier.align(Alignment.CenterEnd)
                 .wrapContentWidth(align = Alignment.End, unbounded = true)
+                .width(widthDp.dp)
                 .fillMaxHeight()
-                .onSizeChanged { onWidth(it.width) }
                 .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), shape)
-                .background(tint.copy(alpha = 0.24f * alpha), shape)
-                .border(1.dp, tint.copy(alpha = 0.75f * alpha), shape)
-                .padding(start = 12.dp, end = if (strip?.miniWord != null) 5.dp else 12.dp),
+                .background(tint.copy(alpha = 0.14f * alpha), shape)
+                .border(1.dp, tint.copy(alpha = 0.6f * alpha), shape)
+                .padding(start = PillLayout.PAD_L.dp, end = PillLayout.PAD_R.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(strip?.label ?: kind.label, color = MonitorColors.text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-            if (strip != null) {
-                Spacer(Modifier.width(7.dp))
-                Text(strip.value, color = tint, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                // The arrows' slot is always there for a reading that has them, so the pill doesn't jump.
-                if (strip.trendStrength != null) TrendArrows(strip.trendStrength, Modifier.padding(start = 2.dp).size(9.dp, 18.dp), invert = strip.fallingIsStrain)
-                if (strip.unit.isNotBlank()) Text(" " + strip.unit, color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, softWrap = false)
-                strip.second?.let { e ->
-                    Text("  ·  ", color = MonitorColors.dim, fontSize = 13.sp, maxLines = 1, softWrap = false)
-                    Text(e.value, color = e.color ?: MonitorColors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    Text(" " + e.label, color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, softWrap = false)
-                }
-                strip.miniWord?.let { (word, c) ->
-                    Spacer(Modifier.width(8.dp))
+            val gap = PillLayout.GAP.dp
+            Box(Modifier.size(TileLayout.BAR_W.dp, 16.dp).background(id, RoundedCornerShape(2.dp)))
+            Spacer(Modifier.width(gap))
+            Text(read.shape.name, Modifier.width(cols.name.dp), color = id, style = style(TileFont.Name, PillLayout.NAME), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+            Spacer(Modifier.width(gap))
+            Row(Modifier.width(cols.value.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (read.shape.heroIsWord) {
+                    val text = TileLayout.pickWord(read.value, read.short, PillLayout.WORD_HERO, cols.value, measure)
+                    Text(text, color = tint, style = style(TileFont.HeroWord, PillLayout.WORD_HERO), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+                } else {
                     Text(
-                        word, color = c, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
-                        modifier = Modifier.background(c.copy(alpha = 0.2f * alpha), RoundedCornerShape(14.dp))
-                            .border(1.dp, c.copy(alpha = 0.5f * alpha), RoundedCornerShape(14.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
+                        read.value, Modifier.width(cols.number.dp), color = tint, textAlign = TextAlign.End,
+                        style = style(TileFont.Hero, PillLayout.NUMBER), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible
                     )
-                }
-            }
-        }
-    }
-}
-
-/** The reading in a word, for the right end of a minimized pill, on the same bands as its color. Pure; unit-tested. */
-object MiniWords {
-    fun heartRate(bpm: Int?): String? = when {
-        bpm == null -> null
-        bpm < 55 -> "Slow"
-        bpm < 100 -> "Normal"
-        bpm < 120 -> "Up"
-        bpm < 140 -> "High"
-        else -> "Very high"
-    }
-
-    /** RMSSD in ms: low HRV is the strained end. */
-    fun rmssd(ms: Double?): String? = when {
-        ms == null -> null
-        ms < 15 -> "Very low"
-        ms < 25 -> "Low"
-        ms < 40 -> "Fair"
-        else -> "Good"
-    }
-}
-
-/** One small reading beside the big number; [color] shifts with its value (null = plain). */
-private data class Extra(val label: String, val value: String, val color: Color? = null)
-
-private fun List<Pair<String, String>>.plain() = map { Extra(it.first, it.second) }
-
-/** What the strip shows for one overlay. [status] sits beside the label ("Building · 2:15", "4 min ago"). */
-private data class Strip(
-    val label: String, val unit: String, val value: String, val maxChars: Int, val color: Color,
-    val trend: List<Double>, val trendStrength: Double?, val band: ((Double) -> Color)?,
-    val extras: List<Extra>, val status: String? = null,
-    /** Minimized pill only: a second reading beside the number, and the reading in a word with its color. */
-    val second: Extra? = null, val word: Pair<String, Color>? = null,
-    /** Pill only: falling is the strained way (HRV), so the tint and arrows warm as it drops. */
-    val fallingIsStrain: Boolean = false
-) {
-    /** The word at the right end of the pill: the reading's word, else its status ("4 min ago"). */
-    val miniWord: Pair<String, Color>? get() = word ?: status?.let { it to color }
-}
-
-/**
- * An overlay as a vital-signs strip: the label, one big number in its live color, the rise/fall arrows, small extra
- * readings (each in its own color) and a trend along the bottom. Sized from the window it's in: readable from about
- * 76×44 dp, and as it's made bigger everything scales up and more readings and a taller trend appear.
- */
-@Composable
-fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
-    val strip = strip(kind) ?: return
-    val alpha = LocalPanelAlpha.current
-    val shape = RoundedCornerShape(10.dp)
-    BoxWithConstraints(
-        modifier
-            .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), shape)
-            .border(1.dp, strip.color.copy(alpha = 0.45f * alpha), shape)
-    ) {
-        val w = maxWidth.value
-        val h = maxHeight.value
-        // 1 at the strip's usual size, up to about 2.4 on a big overlay: text and spacing grow with it.
-        val k = min(w / 170f, h / 112f).coerceIn(1f, 2.4f)
-        // The trend's slot depends only on the overlay's size (it draws once there are two points), so the
-        // number doesn't jump when history fills in or drops out.
-        val chart = h >= 58f
-        val chartH = if (chart) (h * 0.3f).coerceIn(14f, 30f * k * 1.4f) else 0f
-        val headH = 15f * k
-        val topH = h - chartH - 4f
-        val numH = topH - headH
-        val rowH = 19f * k
-        val showExtras = strip.extras.isNotEmpty() && w >= 140f && topH >= 38f
-        val extraRows = if (showExtras) ((topH - 4f) / rowH).toInt().coerceIn(1, 6) else 0
-        // Two columns of readings when it's wide and they don't fit in one.
-        val extraCols = if (showExtras && strip.extras.size > extraRows && w >= 330f) 2 else 1
-        val extrasW = if (showExtras) min(88f * k * extraCols, w * (if (extraCols == 2) 0.58f else 0.45f)) else 0f
-        val arrowW = if (strip.trendStrength != null) 9f * k else 0f
-        val numW = w - extrasW - arrowW - 14f
-        val sizeDp = min(numH * 0.86f, numW / (strip.maxChars * 0.62f + 0.1f)).coerceAtLeast(12f)
-        val density = LocalDensity.current
-        val fs = with(density) { sizeDp.dp.toSp() }
-        fun sp(v: Float) = (v * k).sp
-        if (chart) {
-            Canvas(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(chartH.dp).padding(horizontal = 6.dp, vertical = 3.dp)) {
-                val v = strip.trend
-                if (v.size < 2) return@Canvas
-                val lo = v.min(); val hi = v.max()
-                val span = if (hi - lo < 1e-6) 1.0 else hi - lo
-                fun yOf(x: Double) = size.height - ((x - lo) / span).toFloat() * size.height
-                drawSmoothTrend(v, 0f, size.width, ::yOf, strip.color, strip.band, lo, hi, fill = true)
-            }
-        }
-        Row(Modifier.fillMaxWidth().height(topH.dp).padding(start = 6.dp, end = 6.dp, top = 3.dp)) {
-            Column(Modifier.weight(1f)) {
-                // Always says what it is, even at the smallest size.
-                Row(Modifier.height(headH.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(strip.label, color = strip.color, fontSize = sp(10f), lineHeight = sp(12f), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    if (w >= 100f && strip.unit.isNotBlank()) Text(" " + strip.unit, color = MonitorColors.label, fontSize = sp(9f), lineHeight = sp(12f), maxLines = 1, softWrap = false)
-                    if (strip.status != null && w >= 150f) Text(
-                        "  " + strip.status, color = strip.color.copy(alpha = 0.85f), fontSize = sp(9f), lineHeight = sp(12f),
-                        fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                    )
-                }
-                Row(Modifier.fillMaxWidth().height(numH.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    Text(
-                        strip.value, color = strip.color, maxLines = 1, softWrap = false,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Visible,
-                        style = TextStyle(fontSize = fs, lineHeight = fs, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, shadow = Shadow(strip.color.copy(alpha = 0.6f), Offset.Zero, 18f))
-                    )
-                    if (strip.trendStrength != null) TrendArrows(strip.trendStrength, Modifier.padding(start = 2.dp).size(arrowW.dp, (sizeDp * 0.8f).coerceAtLeast(12f).dp))
-                }
-            }
-            if (showExtras) {
-                val shown = strip.extras.take(extraRows * extraCols)
-                Row(Modifier.width(extrasW.dp).height(topH.dp).padding(start = 6.dp), horizontalArrangement = Arrangement.spacedBy((6f * k).dp)) {
-                    shown.chunked(extraRows).forEach { col ->
-                        Column(Modifier.weight(1f).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
-                            col.forEach { e ->
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(e.label, color = MonitorColors.label, fontSize = sp(9f), lineHeight = sp(12f), maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
-                                    Text(
-                                        e.value, color = e.color ?: MonitorColors.text, fontSize = sp(11f), lineHeight = sp(13f),
-                                        fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false
-                                    )
-                                }
-                            }
-                        }
+                    Spacer(Modifier.width(PillLayout.ARROWS_GAP.dp))
+                    TrendArrows(read.strength ?: 0.0, Modifier.size(PillLayout.ARROWS_W.dp, 18.dp), invert = read.invert)
+                    if (!compact && cols.unit > 0f && read.unit.isNotBlank()) {
+                        Spacer(Modifier.width(PillLayout.UNIT_GAP.dp))
+                        Text(read.unit, color = MonitorColors.label, style = style(TileFont.Plain, PillLayout.UNIT), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
                     }
                 }
             }
+            if (!compact) {
+                Spacer(Modifier.width(gap))
+                val chip = read.shape.pillChip
+                val v = read.chips[chip.label] ?: ChipValue("--")
+                Row(Modifier.width(cols.detail.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(chip.label, color = MonitorColors.label, style = style(TileFont.Plain, PillLayout.DETAIL_LABEL), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+                    Spacer(Modifier.width(4.dp))
+                    Text(v.value, color = v.color ?: MonitorColors.text, style = style(TileFont.Value, PillLayout.DETAIL_VALUE), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+                }
+            }
+            Spacer(Modifier.width(gap))
+            Box(Modifier.width(cols.word.dp), contentAlignment = Alignment.CenterEnd) {
+                read.word?.let { WordChip(it, style(TileFont.Word, PillLayout.WORD), PillLayout.WORD_PAD_X, alpha) }
+            }
         }
     }
 }
 
-/** Short names for the small strip (the full card has room for the long ones). */
-private fun short(label: String) = when (label.lowercase()) {
-    "breathing" -> "Breath"
-    "activity" -> "Doing"
-    "tension", "pelvic floor" -> "Pelvic"
-    else -> label.take(7)
-}
+/** For coloring a trend point: a stray NaN never crashes the draw. */
+private fun Double.safeInt(): Int = if (isFinite()) roundToInt() else 0
 
 private fun mmss(ms: Long): String { val s = (ms / 1000).coerceAtLeast(0); return "%d:%02d".format(s / 60, s % 60) }
 
@@ -272,64 +404,72 @@ private fun rememberSeries(key: String, value: Double?, windowMs: Long = 300_000
     return history.map { it.second }
 }
 
-/** Color for "how high" on a 0–100 scale, never null. */
-private fun pct(p: Int?) = percentBandColor(p) ?: MonitorColors.dim
-
 @Composable
-private fun strip(kind: OverlayKind): Strip? {
-    val recent by MonitorHub.recent.collectAsState()
+private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
+    val shape = TileShapes.of(kind, ctx) ?: return null
     return when (kind) {
         OverlayKind.HeartRate -> {
             val heart by MonitorHub.heart.collectAsState()
+            val recent by MonitorHub.recent.collectAsState()
             val fresh = heart.updatedAtMs?.let { System.currentTimeMillis() - it < 5_000L } == true
             val bpm = heart.heartRate.takeIf { fresh }
-            Strip(
-                "HR", "bpm", bpm?.toString() ?: "--", 3, trendColor(recent.trend(Metric.Hr)),
-                recent.values(Metric.Hr), recent.trend(Metric.Hr), metricBand(Metric.Hr),
-                listOf("RMSSD" to fmt(heart.rmssdMs), "load" to (heart.load.score?.toString() ?: "--"), "avg" to fmt(heart.averageHr)).plain(),
-                word = bpm?.let { b -> MiniWords.heartRate(b)!! to (com.pulsepointlabs.sarahmonitor.ui.hrBandColor(b.toDouble()) ?: MonitorColors.good) }
+            val t = recent.trend(Metric.Hr).takeIf { bpm != null }
+            Live(
+                shape, MonitorColors.hr, bpm?.toString() ?: "--", numberColor(bpm != null, t), t,
+                word = StateWords.heartRate(bpm),
+                chips = mapOf(
+                    "Avg" to ChipValue(fmt(heart.averageHr), hrBandColor(heart.averageHr)),
+                    "Max" to ChipValue(heart.maxHr?.toString() ?: "--", hrBandColor(heart.maxHr?.toDouble())),
+                    "Min" to ChipValue(heart.minHr?.toString() ?: "--", hrBandColor(heart.minHr?.toDouble())),
+                    "RMSSD" to ChipValue(fmt(heart.rmssdMs), heart.rmssdMs?.let(metricBand(Metric.Rmssd))),
+                    "Load" to ChipValue(heart.load.score?.toString() ?: "--", heart.load.score?.let { loadColor(it) })
+                ),
+                series = recent.values(Metric.Hr), band = metricBand(Metric.Hr)
             )
         }
         OverlayKind.Hrv -> {
             val heart by MonitorHub.heart.collectAsState()
-            Strip(
-                "HRV", "RMSSD ms", fmt(heart.rmssdMs), 3, trendColor(recent.trend(Metric.Rmssd)),
-                recent.values(Metric.Rmssd), recent.trend(Metric.Rmssd), metricBand(Metric.Rmssd),
-                listOf("SDNN" to fmt(heart.sdnnMs), "pNN50" to fmt(heart.pnn50Percent)).plain(),
-                second = Extra("SDNN", fmt(heart.sdnnMs), heart.sdnnMs?.let { metricBand(Metric.Sdnn)(it) }),
-                word = heart.rmssdMs?.let { r -> MiniWords.rmssd(r)!! to metricBand(Metric.Rmssd)(r) },
-                fallingIsStrain = true
+            val recent by MonitorHub.recent.collectAsState()
+            val t = recent.trend(Metric.Rmssd).takeIf { heart.rmssdMs != null }
+            Live(
+                shape, MonitorColors.rmssd, fmt(heart.rmssdMs), numberColor(heart.rmssdMs != null, t, invert = true), t, invert = true,
+                word = StateWords.rmssd(heart.rmssdMs),
+                chips = mapOf(
+                    "SDNN" to ChipValue(fmt(heart.sdnnMs), heart.sdnnMs?.let(metricBand(Metric.Sdnn))),
+                    "pNN50" to ChipValue(heart.pnn50Percent?.let { "${fmt(it)}%" } ?: "--", heart.pnn50Percent?.let(metricBand(Metric.Pnn50)))
+                ),
+                series = recent.values(Metric.Rmssd), band = metricBand(Metric.Rmssd)
             )
         }
         OverlayKind.Load -> {
             val heart by MonitorHub.heart.collectAsState()
+            val recent by MonitorHub.recent.collectAsState()
             val l = heart.load
-            Strip(
-                "Load", "0–100", l.score?.toString() ?: "--", 3, loadColor(l.score),
-                recent.values(Metric.Load), recent.trend(Metric.Load), metricBand(Metric.Load),
-                listOf("HR" to (l.hrLoadPercent?.let { "$it%" } ?: "--"), "HRV" to (l.hrvSuppressionPercent?.let { "$it%" } ?: "--")).plain(),
-                word = l.score?.let { com.pulsepointlabs.sarahmonitor.ui.loadLabel(it) to loadColor(it) }
+            val t = recent.trend(Metric.Load).takeIf { l.score != null }
+            Live(
+                shape, MonitorColors.load, l.score?.toString() ?: "--", numberColor(l.score != null, t), t,
+                word = StateWords.load(l.score),
+                chips = mapOf(
+                    "HR" to ChipValue(l.hrLoadPercent?.let { "$it%" } ?: "--", percentBandColor(l.hrLoadPercent)),
+                    "HRV" to ChipValue(l.hrvSuppressionPercent?.let { "$it%" } ?: "--", percentBandColor(l.hrvSuppressionPercent))
+                ),
+                series = recent.values(Metric.Load), band = metricBand(Metric.Load)
             )
         }
         OverlayKind.Stress -> {
             val st by MonitorHub.stress.collectAsState()
-            Strip(
-                "Stress", "0–100", st.score?.toString() ?: "--", 3, st.score?.let { percentBandColor(it) } ?: MonitorColors.dim,
-                recent.values(Metric.Stress), recent.trend(Metric.Stress), metricBand(Metric.Stress),
-                // Fixed slots (HRV, heart, breathing): a missing reading shows "--" instead of reshuffling the strip.
-                com.pulsepointlabs.sarahmonitor.core.StressComponent.slots(st.components, com.pulsepointlabs.sarahmonitor.ui.tensionInUse()).take(3)
-                    .map { Extra(short(it.label), it.score?.toString() ?: "--", it.score?.let(::pct)) },
-                word = st.score?.let { s -> (st.level ?: com.pulsepointlabs.sarahmonitor.core.StressEstimator.level(s)).label to pct(s) }
-            )
-        }
-        OverlayKind.Pelvic -> {
-            val p by MonitorHub.pelvic.collectAsState()
-            val fresh = p.trace.lastOrNull()?.let { System.currentTimeMillis() - it.timestampMs < 2_000L } == true
-            Strip(
-                "Pelvic", Pressure.label, if (fresh) Pressure.fmt(p.aboveRestKpa) else "--", 4,
-                if (p.quality.usable) trendColor(recent.trend(Metric.Pelvic)) else MonitorColors.label,
-                recent.values(Metric.Pelvic).map(Pressure::value), recent.trend(Metric.Pelvic), metricBand(Metric.Pelvic),
-                listOf("pulse/m" to "${p.pulsesLastMinute}", "max" to Pressure.fmt(p.sessionMax)).plain()
+            val recent by MonitorHub.recent.collectAsState()
+            // Fixed slots: a missing driver shows "--" instead of reshuffling the readings.
+            val slots = StressComponent.slots(st.components, ctx.tension)
+            val t = recent.trend(Metric.Stress).takeIf { st.score != null }
+            Live(
+                shape, StressColor, st.score?.toString() ?: "--", numberColor(st.score != null, t), t,
+                word = StateWords.stress(st.score),
+                chips = StressChips.KEYS.associate { (key, label) ->
+                    val score = slots.firstOrNull { it.key == key }?.score
+                    label to ChipValue(score?.toString() ?: "--", StateWords.stress(score).color())
+                },
+                series = recent.values(Metric.Stress), band = { v -> levelColor(StateWords.stress(v.safeInt())!!.level) }
             )
         }
         OverlayKind.BloodPressure -> {
@@ -337,89 +477,136 @@ private fun strip(kind: OverlayKind): Strip? {
             val session by MonitorHub.session.collectAsState()
             val inSession = all.duringSession(session?.startTimeMs)
             val last = inSession.lastOrNull()
-            // The trend: this session's readings, or the last day's when the session has fewer than two.
             val now = System.currentTimeMillis()
+            // The trend: this session's readings, or the last day's when the session has fewer than two.
             val history = (if (inSession.size >= 2) inSession else all.filter { now - it.timestampMs < 86_400_000L }).sortedBy { it.timestampMs }
-            val ago = last?.let { ((now - it.timestampMs) / 60_000L).toInt() }
-            Strip(
-                "BP", "mmHg", last?.let { "${it.systolic}/${it.diastolic}" } ?: "--/--", 7,
-                last?.let { bpColor(it.systolic, it.diastolic) } ?: MonitorColors.dim,
-                history.map { it.systolic.toDouble() }, null, { v -> bpColor(v.roundToInt(), 70) },
-                listOf(
-                    Extra("pulse", last?.pulse?.toString() ?: "--", last?.pulse?.let { com.pulsepointlabs.sarahmonitor.ui.hrBandColor(it.toDouble()) }),
-                    Extra("MAP", last?.let { fmt(it.meanArterial) } ?: "--"),
-                    Extra("readings", "${inSession.size}"),
-                    Extra("vs first", history.firstOrNull()?.takeIf { history.size >= 2 && last != null }?.let { f -> "%+d".format(last!!.systolic - f.systolic) } ?: "--")
+            val previous = last?.let { l -> history.lastOrNull { it.timestampMs < l.timestampMs } }
+            val t = StateWords.bpDirection(previous?.systolic, last?.systolic)
+            Live(
+                shape, MonitorColors.bp, last?.let { "${it.systolic}/${it.diastolic}" } ?: "--/--", numberColor(last != null, t), t,
+                word = StateWords.bloodPressure(last?.systolic, last?.diastolic),
+                chips = mapOf(
+                    "Pulse" to ChipValue(last?.pulse?.toString() ?: "--", last?.pulse?.let { hrBandColor(it.toDouble()) }),
+                    "Taken" to ChipValue(StateWords.ago(last?.let { ((now - it.timestampMs) / 60_000L).toInt() }) ?: "--"),
+                    "MAP" to ChipValue(last?.let { fmt(it.meanArterial) } ?: "--"),
+                    "Vs first" to ChipValue(history.firstOrNull()?.takeIf { history.size >= 2 && last != null }?.let { f -> "%+d".format(last!!.systolic - f.systolic) } ?: "--"),
+                    "Readings" to ChipValue("${inSession.size}")
                 ),
-                status = ago?.let { if (it < 1) "just now" else if (it < 120) "$it min ago" else "${it / 60} h ago" }
+                series = history.map { it.systolic.toDouble() }, band = { v -> bpColor(v.safeInt(), 70) }
+            )
+        }
+        OverlayKind.Pelvic -> {
+            val p by MonitorHub.pelvic.collectAsState()
+            val recent by MonitorHub.recent.collectAsState()
+            val fresh = p.trace.lastOrNull()?.let { System.currentTimeMillis() - it.timestampMs < 2_000L } == true
+            val above = p.aboveRestKpa.takeIf { fresh }
+            val usable = p.quality.usable
+            val t = recent.trend(Metric.Pelvic).takeIf { above != null && usable }
+            Live(
+                shape, MonitorColors.pelvic, if (above != null) Pressure.fmt(above) else "--",
+                when { above == null -> MonitorColors.dim; usable -> directionColor(t); else -> MonitorColors.label }, t,
+                word = StateWords.pelvic(above?.let(Pressure::value), p.quality.name, usable),
+                chips = mapOf(
+                    "Pulses" to ChipValue("${p.pulsesLastMinute}/min"),
+                    "Max" to ChipValue(Pressure.fmt(p.sessionMax), p.sessionMax?.let { metricBand(Metric.Pelvic)(Pressure.value(it)) }),
+                    "Hold" to ChipValue(p.holdSeconds?.takeIf { p.holding }?.let { "${it.roundToInt()} s" } ?: "--")
+                ),
+                series = recent.values(Metric.Pelvic).map(Pressure::value), band = metricBand(Metric.Pelvic)
             )
         }
         OverlayKind.Phase -> {
             val r by MonitorHub.response.collectAsState()
-            val now = System.currentTimeMillis()
-            val color = phaseColor(r.phase)
-            Strip(
-                "Phase", "", if (r.climaxLogic) r.phase.label else if (r.phase == ResponsePhase.Warming) "HR up" else "Resting", 9, color,
-                r.timeline.takeLast(120).map { it.arousal.toDouble() }, com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-arousal", r.arousal.toDouble(), 12.0) ?: 0.0,
-                { v -> pct(v.roundToInt()) },
-                listOfNotNull(
-                    Extra("arousal", "${r.arousal}", pct(r.arousal)),
-                    Extra("HR", r.hrDelta?.let { "%+d".format(it) } ?: "--", r.hrDelta?.let { pct(it * 100 / 35) }),
-                    if (r.climaxLogic) Extra("near-climax", "${r.nearClimaxBuilds}", if (r.nearClimaxBuilds > 0) MonitorColors.pnn50 else null) else null,
-                    if (r.climaxLogic) Extra("climax", climaxText(r), if (r.climaxes > 0) com.pulsepointlabs.sarahmonitor.response.ClimaxPink else null) else null
+            val (word, color) = when {
+                ctx.exploring -> explorationState(r)
+                r.climaxLogic -> r.phase.label to phaseColor(r.phase)
+                r.phase == ResponsePhase.Warming -> "HR up" to phaseColor(r.phase)
+                else -> "Resting" to phaseColor(r.phase)
+            }
+            Live(
+                shape, color, word, color,
+                unit = r.phaseSinceMs?.let { mmss(System.currentTimeMillis() - it) } ?: "",
+                short = when (word) { "Approaching climax" -> "Approaching"; "Strong response" -> "Strong"; else -> null },
+                chips = mapOf(
+                    "Arousal" to ChipValue("${r.arousal}", percentBandColor(r.arousal)),
+                    "HR" to ChipValue(r.hrDelta?.let { "%+d".format(it) } ?: "--", r.hrDelta?.let { percentBandColor(it * 100 / 35) }),
+                    "Builds" to ChipValue("${r.nearClimaxBuilds}", if (r.nearClimaxBuilds > 0) MonitorColors.pnn50 else null),
+                    "Climax" to ChipValue(climaxText(r), if (r.climaxes > 0) ClimaxPink else null)
                 ),
-                status = r.phaseSinceMs?.let { mmss(now - it) }
+                phases = r.timeline
             )
         }
         OverlayKind.NearClimax -> {
             val r by MonitorHub.response.collectAsState()
+            val t = rememberTrend("ov-approach", r.approach.toDouble(), 12.0)
             val breaths = r.breathsPerMin?.roundToInt()
-            Strip(
-                "Near climax", "0–100", "${r.approach}", 3, pct(r.approach),
-                r.timeline.takeLast(120).map { it.approach.toDouble() }, com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-approach", r.approach.toDouble(), 12.0) ?: 0.0,
-                { v -> pct(v.roundToInt()) },
-                listOfNotNull(
-                    Extra("plateau", "${r.plateau}", pct(r.plateau)),
-                    Extra("HR", r.hrDelta?.let { "%+d".format(it) } ?: "--", r.hrDelta?.let { pct(it * 100 / 35) }),
+            Live(
+                shape, ClimaxPink, "${r.approach}", directionColor(t), t,
+                word = StateWords.nearClimax(r.approach),
+                chips = mapOf(
+                    "Plateau" to ChipValue("${r.plateau}", percentBandColor(r.plateau)),
+                    "HR" to ChipValue(r.hrDelta?.let { "%+d".format(it) } ?: "--", r.hrDelta?.let { percentBandColor(it * 100 / 35) }),
                     // Low HRV against rest is the strained end, so it reddens as it drops.
-                    Extra("HRV", r.rmssdPctOfRest?.let { "$it%" } ?: "--", r.rmssdPctOfRest?.let { pct(100 - it) }),
-                    Extra("breath", breaths?.toString() ?: "--", breaths?.let { pct((it - 12) * 10) }),
-                    Extra("near-climax", "${r.nearClimaxBuilds}", if (r.nearClimaxBuilds > 0) MonitorColors.pnn50 else null),
-                    Extra("strokes", r.strokesPerMin?.takeIf { r.stroking == true }?.let { "${it.roundToInt()}" } ?: "--")
+                    "HRV" to ChipValue(r.rmssdPctOfRest?.let { "$it%" } ?: "--", r.rmssdPctOfRest?.let { percentBandColor(100 - it) }),
+                    "Breath" to ChipValue(breaths?.toString() ?: "--", StateWords.breathing(breaths?.toDouble()).color()),
+                    "Builds" to ChipValue("${r.nearClimaxBuilds}", if (r.nearClimaxBuilds > 0) MonitorColors.pnn50 else null),
+                    "Strokes" to ChipValue(r.strokesPerMin?.takeIf { r.stroking == true }?.let { "${it.roundToInt()}" } ?: "--")
                 ),
-                status = r.phase.label.takeIf { r.climaxLogic }
+                series = r.timeline.takeLast(120).map { it.approach.toDouble() },
+                band = { v -> levelColor(StateWords.nearClimax(v.safeInt())!!.level) }
             )
         }
         OverlayKind.Respiration -> {
             val r by MonitorHub.response.collectAsState()
             val mo by MonitorHub.motion.collectAsState()
-            val series = rememberSeries("ov-breath-series", r.breathsPerMin)
-            Strip(
-                "Breathing", "/min", r.breathsPerMin?.let { "%.0f".format(it) } ?: "--", 2, MonitorColors.pelvic,
-                series, com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-breath", r.breathsPerMin, 4.0) ?: 0.0,
-                { v -> pct(((v - 12) * 10).roundToInt()) },
-                listOfNotNull(
-                    Extra("body", mo?.activity?.label ?: "--", null),
-                    Extra("breath", if (r.breathHold) "held" else if (r.breathShallow) "shallow" else "free", if (r.breathHold) MonitorColors.load else null),
-                    Extra("strokes", r.strokesPerMin?.let { if (r.stroking == true) "${it.roundToInt()}/m" else "pause" } ?: "--")
-                )
+            val rate = r.breathsPerMin
+            val series = rememberSeries("ov-breath-series", rate)
+            val t = rememberTrend("ov-breath", rate, 4.0)
+            Live(
+                shape, MonitorColors.sdnn, rate?.let { "%.0f".format(it) } ?: "--", numberColor(rate != null, t), t,
+                word = StateWords.breathing(rate),
+                chips = mapOf(
+                    "Pattern" to when {
+                        rate == null -> ChipValue("--")
+                        r.breathHold -> ChipValue("Held", MonitorColors.load)
+                        r.breathShallow -> ChipValue("Shallow", MonitorColors.rmssd)
+                        else -> ChipValue("Free")
+                    },
+                    "Position" to ChipValue(mo?.posture?.label ?: "--"),
+                    "Moving" to ChipValue(mo?.activity?.label ?: "--"),
+                    "Strokes" to ChipValue(r.strokesPerMin?.let { if (r.stroking == true) "${it.roundToInt()}/m" else "pause" } ?: "--")
+                ),
+                series = series, band = { v -> levelColor(StateWords.breathing(v)!!.level) }
             )
         }
         OverlayKind.Emg -> {
             val e by MonitorHub.emg.collectAsState()
             val pct = e.peakPct.takeIf { e.fresh }
-            Strip(
-                "EMG", "% hold", pct?.let { "%.0f".format(it) } ?: "--", 3, com.pulsepointlabs.sarahmonitor.emg.EmgColor,
-                emptyList(), com.pulsepointlabs.sarahmonitor.ui.rememberTrend("ov-emg", pct, 20.0) ?: 0.0, null,
-                e.channels.take(2).map { it.name to (it.pct?.let { p -> "%.0f%%".format(p) } ?: "--") }.plain()
+            val series = rememberSeries("ov-emg-series", pct, 120_000L)
+            val t = rememberTrend("ov-emg", pct, 20.0)
+            Live(
+                shape, EmgColor, pct?.let { "%.0f".format(it) } ?: "--", numberColor(pct != null, t), t,
+                word = StateWords.emg(pct),
+                chips = e.channels.take(2).associate { ch ->
+                    val v = ch.pct?.takeIf { e.fresh }
+                    TileShapes.chipName(ch.name) to ChipValue(v?.let { "%.0f%%".format(it) } ?: "--", StateWords.emg(v).color())
+                },
+                series = series, band = { v -> levelColor(StateWords.emg(v)!!.level) }
             )
         }
         OverlayKind.Ecg -> {
             val heart by MonitorHub.heart.collectAsState()
-            Strip(
-                "ECG", "bpm", heart.heartRate?.toString() ?: "--", 3, trendColor(recent.trend(Metric.Hr)),
-                recent.values(Metric.Hr), recent.trend(Metric.Hr), metricBand(Metric.Hr), emptyList(),
-                word = heart.heartRate?.let { b -> MiniWords.heartRate(b)!! to (com.pulsepointlabs.sarahmonitor.ui.hrBandColor(b.toDouble()) ?: MonitorColors.good) }
+            val recent by MonitorHub.recent.collectAsState()
+            val fresh = heart.updatedAtMs?.let { System.currentTimeMillis() - it < 5_000L } == true
+            val bpm = heart.heartRate.takeIf { fresh }
+            val t = recent.trend(Metric.Hr).takeIf { bpm != null }
+            Live(
+                shape, MonitorColors.ecg, bpm?.toString() ?: "--", numberColor(bpm != null, t), t,
+                word = StateWords.heartRate(bpm),
+                chips = mapOf(
+                    "RR" to ChipValue(heart.latestRrMs?.takeIf { fresh }?.let { "$it ms" } ?: "--"),
+                    "Avg" to ChipValue(fmt(heart.averageHr), hrBandColor(heart.averageHr))
+                ),
+                ecg = true
             )
         }
         OverlayKind.MarkEvent -> null
@@ -427,7 +614,7 @@ private fun strip(kind: OverlayKind): Strip? {
 }
 
 /** One climax per session: "none", "just now" or how long ago (and how many, in the rare case of more). */
-internal fun climaxText(r: com.pulsepointlabs.sarahmonitor.response.ResponseState): String = when {
+internal fun climaxText(r: ResponseState): String = when {
     r.climaxes == 0 -> "none"
     else -> (r.sinceClimaxS?.let { if (it < 60) "just now" else "${it / 60}m ago" } ?: "yes") + if (r.climaxes > 1) " ×${r.climaxes}" else ""
 }

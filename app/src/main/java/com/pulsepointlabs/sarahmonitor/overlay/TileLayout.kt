@@ -1,0 +1,298 @@
+package com.pulsepointlabs.sarahmonitor.overlay
+
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+/** Which font a piece of overlay text is set in. The layout only needs each piece's width; the screen measures it. */
+enum class TileFont {
+    /** The overlay's name: bold capitals, slightly spaced ("HEART RATE" style). */
+    Name,
+    /** Units and chip labels. */
+    Plain,
+    /** Chip and pill readings: bold monospace. */
+    Value,
+    /** The big number: bold monospace. */
+    Hero,
+    /** The big word (Phase): bold. */
+    HeroWord,
+    /** State words in their little pill ("Normal", "Elevated"): bold. */
+    Word
+}
+
+/** What runs along the bottom of a tile: a trend line, the live ECG trace, or nothing. */
+enum class TileTrend { None, Spark, Wave }
+
+/** One small reading, always one line: "Label value". [template] is the widest value it shows, so columns don't jump. */
+data class TileChip(val label: String, val template: String)
+
+/**
+ * The fixed shape of one overlay (what it can show, never what it shows right now, so nothing jumps as readings
+ * change): its one name, unit, the widest number (or, for Phase, the longest word it sizes for), rise/fall arrows,
+ * its longest state word, its readings in the order they drop out (last first), what runs along the bottom, and the
+ * one reading its minimized pill shows beside the number.
+ */
+data class TileShape(
+    val name: String,
+    val unit: String,
+    val heroTemplate: String,
+    val heroIsWord: Boolean = false,
+    val arrows: Boolean,
+    val wordTemplate: String?,
+    val chips: List<TileChip>,
+    val trend: TileTrend,
+    val pillChip: TileChip
+)
+
+/** A rectangle inside a tile, in dp from its top-left corner. */
+data class TileBox(val x: Float, val y: Float, val w: Float, val h: Float) {
+    val right: Float get() = x + w
+    val bottom: Float get() = y + h
+}
+
+/** One reading placed in a tile: [index] into its shape's chips. */
+data class PlacedChip(val index: Int, val box: TileBox)
+
+/** Where everything goes in one tile at one size. Every text size is in dp. */
+data class TilePlan(
+    val head: TileBox,
+    val nameSize: Float,
+    val showUnit: Boolean,
+    val unitSize: Float,
+    val showWord: Boolean,
+    val wordSize: Float,
+    val wordPadX: Float,
+    val gap: Float,
+    /** The big reading's box; the number sits right-aligned in [numberW] with its arrows after it. */
+    val hero: TileBox,
+    val heroSize: Float,
+    val numberW: Float,
+    val arrowsW: Float,
+    val chips: List<PlacedChip>,
+    val chipLabelSize: Float,
+    val chipValueSize: Float,
+    val chipPadX: Float,
+    val trend: TileBox?
+)
+
+/**
+ * One layout for every overlay at every size. The same four pieces, top to bottom: a name bar (name, unit, state
+ * word), the big reading, small one-line readings, and a trend along the bottom. Nothing restyles at a size
+ * threshold; as an overlay shrinks, pieces drop out in a fixed order (readings, then the trend, then the state word,
+ * then the unit) and the rest grow into the room. Readings go beside the number when the number leaves them width,
+ * and under it when it doesn't. Pure, so it's unit-tested at every size.
+ */
+object TileLayout {
+    const val BORDER = 1f
+    const val BAR_W = 3f
+    private const val HERO_FILL = 0.92f
+    private const val WORD_FILL = 0.8f
+    private const val SIDE_GAP = 8f
+    private const val CHIP_GAP = 3f
+    private const val COL_GAP = 4f
+    private const val MIN_HERO = 12f
+    /** The arrows' slot beside a number, in em: 0.42 wide plus a small gap. */
+    const val ARROWS_EM = 0.42f
+    const val ARROWS_GAP_EM = 0.08f
+
+    /** 1 at a small overlay, growing to 2.3 on a big one: text and spacing scale with it. */
+    fun scale(w: Float, h: Float): Float = min(w / 170f, h / 100f).coerceIn(1f, 2.3f)
+
+    fun plan(w: Float, h: Float, shape: TileShape, measure: (String, Float, TileFont) -> Float): TilePlan {
+        val s = scale(w, h)
+        val small = h < 70f
+        val pad = if (small) 4f else 6f * min(s, 1.6f)
+        val x0 = BORDER + pad
+        val y0 = BORDER + pad
+        val innerW = max(0f, w - 2 * x0)
+        val innerH = max(0f, h - 2 * y0)
+        val gap = if (small) 2f else 3f * min(s, 1.6f)
+
+        // Name bar: the name always (shrunk rather than cut if it must), then the unit, then the state word.
+        val headH = 12f * s
+        val headGap = 5f * min(s, 1.6f)
+        val nameRoom = innerW - BAR_W - headGap
+        val nameAt10 = measure(shape.name, 10f, TileFont.Name)
+        val nameSize = if (nameAt10 <= 0f) 10f * s else min(10f * s, 10f * nameRoom / nameAt10)
+        var room = nameRoom - measure(shape.name, nameSize, TileFont.Name)
+        val unitSize = 9f * s
+        val unitW = if (shape.unit.isBlank()) 0f else measure(shape.unit, unitSize, TileFont.Plain)
+        val showUnit = unitW > 0f && room >= unitW + headGap
+        if (showUnit) room -= unitW + headGap
+        val wordSize = 9f * s
+        val wordPadX = 5f * min(s, 1.6f)
+        val wordW = shape.wordTemplate?.let { measure(it, wordSize, TileFont.Word) + 2 * wordPadX + 2f } ?: 0f
+        val showWord = wordW > 0f && room >= wordW + headGap
+        val head = TileBox(x0, y0, innerW, headH)
+
+        // The body under the name bar, and the trend's share of it when there's height to spare.
+        val bodyTop = y0 + headH + gap
+        val bodyFull = max(0f, innerH - headH - gap)
+        val trendPref = when (shape.trend) {
+            TileTrend.Spark -> (h * 0.2f).coerceIn(12f, 34f * s)
+            TileTrend.Wave -> (h * 0.34f).coerceIn(16f, 70f * s)
+            TileTrend.None -> 0f
+        }
+        val keep = when (shape.trend) {
+            TileTrend.Wave -> max(20f, bodyFull * 0.4f)
+            else -> max(20f, bodyFull * 0.5f)
+        }
+        val showTrend = shape.trend != TileTrend.None && h >= 50f && bodyFull - trendPref - gap >= keep
+        val bodyH = if (showTrend) bodyFull - trendPref - gap else bodyFull
+
+        // Chips: one line each, a little bigger on a big overlay.
+        val cs = min(s, 1.8f)
+        val chipH = 15f * cs
+        val chipLabel = 9f * cs
+        val chipValue = 10.5f * cs
+        val chipPadX = 4f * min(s, 1.6f)
+        val needs = shape.chips.map { measure(it.label, chipLabel, TileFont.Plain) + measure(it.template, chipValue, TileFont.Value) + 3 * chipPadX + 2f }
+
+        // The big reading: its width per dp of font size, from its widest value.
+        val heroFont = if (shape.heroIsWord) TileFont.HeroWord else TileFont.Hero
+        val em = max(0.1f, measure(shape.heroTemplate, 100f, heroFont) / 100f)
+        val arrowEm = if (shape.arrows && !shape.heroIsWord) ARROWS_EM + ARROWS_GAP_EM else 0f
+        val fill = if (shape.heroIsWord) WORD_FILL else HERO_FILL
+        val lineK = if (shape.heroIsWord) 1.2f else 1.08f
+        /** The biggest reading that fits a box (its whole line, arrows included). */
+        fun heroPx(boxW: Float, boxH: Float): Float = max(0f, min(boxH * fill, boxW / (em + arrowEm)))
+
+        // Try every arrangement (readings beside the number in 1–3 columns, or in rows under it) and keep the one
+        // that shows the most readings while the number keeps at least two thirds of the size it could have on its own; ties
+        // go to the bigger number. So a small overlay is all number, a wide one puts its readings beside it, and a
+        // tall one stacks them under it: no empty half.
+        val alone = heroPx(innerW, bodyH)
+        val floorPx = max(MIN_HERO, alone * 0.65f)
+        val maxRows = floor((bodyH + CHIP_GAP) / (chipH + CHIP_GAP)).toInt().coerceAtLeast(0)
+        var best = Arrangement(heroW = innerW, px = alone, chips = emptyList(), side = false, cols = 1, colW = 0f, rows = 0)
+        fun consider(a: Arrangement) {
+            if (a.chips.isEmpty() || a.px < floorPx) return
+            val better = when {
+                a.chips.size != best.chips.size -> a.chips.size > best.chips.size
+                kotlin.math.abs(a.px - best.px) > 0.5f -> a.px > best.px
+                else -> a.chips.sum() < best.chips.sum() // the same: the higher-priority readings
+            }
+            if (better) best = a
+        }
+        // A reading too wide for the room is skipped (the next one may fit); otherwise they keep their order.
+        val widths = needs.distinct().sorted()
+        for (limit in widths) {
+            val ok = needs.indices.filter { needs[it] <= limit }
+            if (limit <= innerW * 0.6f) for (rows in 1..maxRows) for (cols in 1..3) {
+                val chosen = ok.take(rows * cols)
+                if (chosen.size <= (cols - 1) * rows) continue
+                val usedCols = ceil(chosen.size / rows.toFloat()).toInt()
+                val heroW = innerW - limit * usedCols - (usedCols - 1) * COL_GAP - SIDE_GAP
+                if (heroW <= 0f) continue
+                consider(Arrangement(heroW, heroPx(heroW, bodyH), chosen, side = true, cols = usedCols, colW = limit, rows = min(rows, chosen.size)))
+            }
+            if (limit <= innerW) for (rows in 1..maxRows) for (cols in 1..4) {
+                val chosen = ok.take(rows * cols)
+                if (chosen.size <= (rows - 1) * cols) continue
+                val usedCols = min(cols, chosen.size)
+                if (usedCols * limit + (usedCols - 1) * COL_GAP > innerW) continue
+                val usedRows = ceil(chosen.size / usedCols.toFloat()).toInt()
+                val heroBox = bodyH - usedRows * chipH - (usedRows - 1) * CHIP_GAP - CHIP_GAP
+                if (heroBox <= 0f) continue
+                consider(Arrangement(innerW, min(heroBox / lineK, innerW / (em + arrowEm)), chosen, side = false, cols = usedCols, colW = limit, rows = usedRows))
+            }
+        }
+
+        val heroW = best.heroW
+        val heroSize = max(4f, best.px)
+        val chipBoxes = mutableListOf<PlacedChip>()
+        val used: Float
+        val heroH: Float
+        if (best.side) {
+            val blockH = best.rows * chipH + (best.rows - 1) * CHIP_GAP
+            used = min(bodyH, max(heroSize * lineK, blockH))
+            heroH = used
+            val chipX = x0 + heroW + SIDE_GAP
+            best.chips.forEachIndexed { i, chip ->
+                val col = i / best.rows
+                val row = i % best.rows
+                chipBoxes += PlacedChip(chip, TileBox(chipX + col * (best.colW + COL_GAP), bodyTop + (used - blockH) / 2f + row * (chipH + CHIP_GAP), best.colW, chipH))
+            }
+        } else if (best.chips.isNotEmpty()) {
+            heroH = heroSize * lineK
+            val cellW = (innerW - (best.cols - 1) * COL_GAP) / best.cols
+            best.chips.forEachIndexed { i, chip ->
+                chipBoxes += PlacedChip(chip, TileBox(x0 + (i % best.cols) * (cellW + COL_GAP), bodyTop + heroH + CHIP_GAP + (i / best.cols) * (chipH + CHIP_GAP), cellW, chipH))
+            }
+            used = heroH + CHIP_GAP + best.rows * chipH + (best.rows - 1) * CHIP_GAP
+        } else {
+            heroH = min(bodyH, heroSize * lineK)
+            used = heroH
+        }
+        val numberW = if (shape.heroIsWord) heroW else heroSize * em
+        val arrowsW = if (arrowEm > 0f) heroSize * ARROWS_EM else 0f
+
+        // What's left goes to the trend (it grows into spare height); with no trend the content is centred.
+        val spare = max(0f, bodyH - used)
+        val trend = if (showTrend) TileBox(x0, bodyTop + used + gap, innerW, trendPref + spare) else null
+        val shift = if (trend == null) spare / 2f else 0f
+        // Beside its readings the number is centred on their block; above them it sits in its own row.
+        val hero = TileBox(x0, bodyTop + shift, heroW, heroH)
+        val chips = if (shift == 0f) chipBoxes else chipBoxes.map { it.copy(box = it.box.copy(y = it.box.y + shift)) }
+        return TilePlan(
+            head, nameSize, showUnit, unitSize, showWord, wordSize, wordPadX, headGap,
+            hero, heroSize, numberW, arrowsW,
+            chips, chipLabel, chipValue, chipPadX, trend
+        )
+    }
+
+    private data class Arrangement(val heroW: Float, val px: Float, val chips: List<Int>, val side: Boolean, val cols: Int, val colW: Float, val rows: Int)
+
+    /** The full word when it fits the hero box at [size], else its short form ("Approaching climax" → "Approaching"). */
+    fun pickWord(full: String, short: String?, size: Float, boxW: Float, measure: (String, Float, TileFont) -> Float): String =
+        if (short == null || measure(full, size, TileFont.HeroWord) <= boxW) full else short
+}
+
+/** Column widths shared by every minimized pill on a screen, so a stack of them lines up like a vitals list. */
+data class PillColumns(val name: Float, val number: Float, val value: Float, val unit: Float, val detail: Float, val word: Float) {
+    /** The whole pill's width in dp. [compact] (the phone): name, reading and state word only. */
+    fun width(compact: Boolean): Float =
+        PillLayout.PAD_L + TileLayout.BAR_W + PillLayout.GAP + name + PillLayout.GAP + value +
+            (if (compact) 0f else PillLayout.GAP + detail) + PillLayout.GAP + word + PillLayout.PAD_R
+}
+
+/**
+ * The minimized pill: color tick, NAME, the number with its arrows (and unit), one supporting reading, and the state
+ * word, each in a fixed column. The columns come from every pill minimized on that screen, never from the value
+ * showing right now, so pills don't change width as readings change and a stack of them lines up. Pure; unit-tested.
+ */
+object PillLayout {
+    const val PAD_L = 10f
+    const val PAD_R = 6f
+    const val GAP = 8f
+    const val NAME = 11f
+    const val NUMBER = 18f
+    const val WORD_HERO = 15f
+    const val UNIT = 11f
+    const val DETAIL_LABEL = 11f
+    const val DETAIL_VALUE = 12f
+    const val WORD = 11f
+    const val WORD_PAD_X = 7f
+    const val ARROWS_W = 10f
+    const val ARROWS_GAP = 3f
+    const val UNIT_GAP = 4f
+
+    fun columns(shapes: List<TileShape>, compact: Boolean, measure: (String, Float, TileFont) -> Float): PillColumns {
+        var name = 0f; var number = 0f; var value = 0f; var unit = 0f; var detail = 0f; var word = 0f
+        for (s in shapes) {
+            name = max(name, measure(s.name, NAME, TileFont.Name))
+            if (s.heroIsWord) value = max(value, measure(s.heroTemplate, WORD_HERO, TileFont.HeroWord))
+            else {
+                val n = measure(s.heroTemplate, NUMBER, TileFont.Hero)
+                number = max(number, n)
+                val u = if (compact || s.unit.isBlank()) 0f else measure(s.unit, UNIT, TileFont.Plain)
+                unit = max(unit, u)
+            }
+            if (!compact) detail = max(detail, measure(s.pillChip.label, DETAIL_LABEL, TileFont.Plain) + 4f + measure(s.pillChip.template, DETAIL_VALUE, TileFont.Value))
+            s.wordTemplate?.let { word = max(word, measure(it, WORD, TileFont.Word) + 2 * WORD_PAD_X + 2f) }
+        }
+        val numberCol = if (number > 0f) number + ARROWS_GAP + ARROWS_W + (if (unit > 0f) UNIT_GAP + unit else 0f) else 0f
+        return PillColumns(ceil(name), ceil(number), ceil(max(value, numberCol)), ceil(unit), ceil(detail), ceil(word))
+    }
+}

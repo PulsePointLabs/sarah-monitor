@@ -6,6 +6,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -148,45 +150,74 @@ class BoardShotTest {
         shot("event-general-dex", 1360, 700) { Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) { com.pulsepointlabs.sarahmonitor.review.MarkEventDialog(now, onSave = { _, _, _ -> }, onDismiss = {}, inOverlay = true, category = com.pulsepointlabs.sarahmonitor.session.SessionCategory.General) } }
     }
 
-    /** Overlays as they float: full cards, small cards, and the compact strips (every kind at three small sizes). */
+    /** A live moment for the response overlays (Phase, Near climax, Breathing) and the sensors behind them. */
+    private fun feedResponse() {
+        val now = System.currentTimeMillis() + 600_000L
+        val phases = listOf(
+            com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Baseline to 20, com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Warming to 25,
+            com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Building to 40, com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Plateau to 35
+        )
+        var i = 0
+        val timeline = phases.flatMap { (ph, n) -> (0 until n).map { k ->
+            val a = when (ph) { com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Baseline -> 6 + k / 4; com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Warming -> 12 + k; com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Building -> 36 + k * 3 / 4; else -> 64 + (k % 7) }
+            com.pulsepointlabs.sarahmonitor.response.TimelinePoint(now - (120 - i++) * 5_000L, ph, (a * 0.8).toInt(), a)
+        } }
+        flow<com.pulsepointlabs.sarahmonitor.response.ResponseState>("_response").value = com.pulsepointlabs.sarahmonitor.response.ResponseState(
+            phase = com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Plateau, phaseSinceMs = now - 135_000L, arousal = 66, approach = 61, hrDelta = 24,
+            nearClimaxBuilds = 2, plateau = 44, breathsPerMin = 21.0, rmssdPctOfRest = 64, stroking = true, strokesPerMin = 193.0, timeline = timeline
+        )
+        flow<com.pulsepointlabs.sarahmonitor.core.MotionRead?>("_motion").value = com.pulsepointlabs.sarahmonitor.core.MotionRead(
+            3.0, com.pulsepointlabs.sarahmonitor.core.Activity.Still, null, com.pulsepointlabs.sarahmonitor.core.Posture.Back, 80.0, DoubleArray(3), now - 600_000L
+        )
+        flow<com.pulsepointlabs.sarahmonitor.emg.EmgSnapshot>("_emg").value = com.pulsepointlabs.sarahmonitor.emg.EmgSnapshot(
+            channels = listOf(com.pulsepointlabs.sarahmonitor.emg.EmgChannel("Sensor 1", pct = 41.0), com.pulsepointlabs.sarahmonitor.emg.EmgChannel("Sensor 2", pct = 48.0)),
+            lastSampleMs = now
+        )
+        flow<PelvicSnapshot>("_pelvic").value = PelvicSnapshot(pressureKpa = 5.2, aboveRestKpa = 1.9, sessionMax = 3.1, pulsesLastMinute = 7,
+            trace = listOf(com.pulsepointlabs.sarahmonitor.core.PelvicPoint(now, 5.2, 1.9, false)), quality = com.pulsepointlabs.sarahmonitor.core.PressureQuality.Valid)
+    }
+
+    /**
+     * Every overlay as it floats, at the sizes people use: its smallest, a small strip, a short wide strip, a
+     * medium tile and a big DeX tile, then the minimized pills (DeX and phone). One look at every size.
+     */
     private fun overlays() {
         feedHistory()
+        feedResponse()
         val kinds = com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.entries.filter { it.card != null }
         fun grid(name: String, wDp: Int, hDp: Int, cellW: Int, cellH: Int) = shot(name, wDp, hDp) {
             androidx.compose.runtime.CompositionLocalProvider(com.pulsepointlabs.sarahmonitor.ui.LocalOverlayMode provides true, com.pulsepointlabs.sarahmonitor.ui.LocalCardActions provides null) {
-                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
                     kinds.forEach { k ->
-                        Box(Modifier.size(cellW.dp, cellH.dp)) {
-                            if (cellW < com.pulsepointlabs.sarahmonitor.overlay.TinyOverlaySize.MAX_WIDTH || cellH < com.pulsepointlabs.sarahmonitor.overlay.TinyOverlaySize.MAX_HEIGHT)
-                                com.pulsepointlabs.sarahmonitor.overlay.TinyOverlay(k, Modifier.fillMaxSize())
-                            else com.pulsepointlabs.sarahmonitor.ui.MonitorCard(k.card!!, Modifier.fillMaxSize())
+                        Box(Modifier.size(maxOf(cellW, k.minWidthDp).dp, maxOf(cellH, k.minHeightDp).dp)) {
+                            com.pulsepointlabs.sarahmonitor.overlay.TinyOverlay(k, Modifier.fillMaxSize())
                         }
                     }
                 }
             }
         }
-        grid("overlay-tiny-76x44", 411, 200, 76, 44)
-        grid("overlay-tiny-150x60", 411, 260, 150, 60)
-        grid("overlay-tiny-160x100", 411, 400, 160, 100)
-        grid("overlay-small-200x130", 411, 480, 200, 130)
-        grid("overlay-cards-phone", 411, 900, 260, 180)
-        grid("overlay-cards-dex", 1360, 700, 320, 220)
-        minimized("overlay-minimized")
+        grid("overlay-1-smallest", 1000, 130, 76, 44)
+        grid("overlay-2-small-150x60", 1000, 230, 150, 60)
+        grid("overlay-3-wide-280x70", 1000, 360, 280, 70)
+        grid("overlay-4-medium-200x120", 1000, 420, 200, 120)
+        grid("overlay-5-large-320x220", 1360, 720, 320, 220)
+        minimized("overlay-6-pills-dex", compact = false)
+        minimized("overlay-7-pills-phone", compact = true)
         // A tenser moment: HRV down, load and stress up.
         val fresh = System.currentTimeMillis() + 600_000L
         flow<HeartSnapshot>("_heart").value = flow<HeartSnapshot>("_heart").value.copy(heartRate = 131, rmssdMs = 18.4, sdnnMs = 27.0,
             load = PhysiologicalStressReading(score = 68), updatedAtMs = fresh)
         flow<StressReading>("_stress").value = flow<StressReading>("_stress").value.copy(score = 81, level = null)
-        minimized("overlay-minimized-tense")
+        minimized("overlay-8-pills-dex-tense", compact = false)
     }
 
-    /** Minimized pills, one per overlay, the way they sit in a corner. */
-    private fun minimized(name: String) {
+    /** Minimized pills, one per overlay, stacked the way they sit in a corner (all sharing their columns). */
+    private fun minimized(name: String, compact: Boolean) {
         val kinds = com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.entries.filter { it.card != null }
-        shot(name, 411, 30 + kinds.size * 46) {
+        shot(name, if (compact) 411 else 520, 30 + kinds.size * 46) {
             androidx.compose.runtime.CompositionLocalProvider(com.pulsepointlabs.sarahmonitor.ui.LocalOverlayMode provides true) {
-                androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-                    kinds.forEach { k -> com.pulsepointlabs.sarahmonitor.overlay.MiniOverlay(k, Modifier.size(395.dp, 40.dp)) {} }
+                androidx.compose.foundation.layout.Column(Modifier.fillMaxSize(), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                    kinds.forEach { k -> com.pulsepointlabs.sarahmonitor.overlay.MiniOverlay(k, compact, kinds, Modifier.fillMaxWidth().height(40.dp)) {} }
                 }
             }
         }

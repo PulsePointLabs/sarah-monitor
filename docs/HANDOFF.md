@@ -478,6 +478,30 @@ Plan: Ben's `SARAH-MONITOR-HANDOFF.md` (master fix plan, phases 1–6). This is 
 - Settings → Recording → Sample session: adds "Sample session (synthetic)" (SampleSession.kt) to check the report.
 - Tested on phone portrait, landscape and DeX with the sample session: all five tabs. Sarah's read needs his key.
 
+## 0.56.0 (overlays rebuilt: one look at every size, one pill)
+
+- Every floating overlay is one tile at every size (`overlay/TinyOverlay.kt`); the switch to the full card at
+  170×112 is gone (the card looked ~55% scaled and different). Four pieces, top to bottom: name bar (one name per
+  overlay, unit, state word), the big reading with arrows, one-line "Label value" chips, and a trend along the
+  bottom (Phase: arousal over its phase colors; ECG: the live sweep). The layout is pure (`overlay/TileLayout.kt`):
+  it tries every arrangement (chips beside the number in 1–3 columns, or in rows under it) and keeps the one with
+  the most readings while the number keeps 2/3 of its own size; spare height goes to the trend. Pieces drop out in
+  a fixed order as it shrinks: chips, trend, state word, unit. Text sizes are in dp and measured with the real fonts.
+- Shapes (`overlay/TileShapes.kt`): each overlay's name, widest value, chips in priority order and pill reading.
+  Min widths: Phase 104, Near climax 102, Breathing 88 (others 76×44). Phase sizes its word for "Approaching" and
+  shows "Approaching climax" only when it fits.
+- Colors (Ben, 2026-12-09): the number, its arrows and the pill tint are colored by direction (rising warm, steady
+  green, falling cool; HRV inverted). State words are colored by level on one shared scale (`overlay/StateWords.kt`:
+  blue low, green, yellow, orange, red, grey neutral). New words for BP (AHA category), Pelvic (Relaxed / Light /
+  Firm / Strong, or why it can't be trusted), Near climax, Breathing, EMG. Stress word and color now share 25/50/70.
+- Pills (`MiniOverlay`): tick, NAME, number + arrows (+ unit), one supporting reading, state word, in fixed columns
+  shared by every pill minimized on that screen (`PillLayout.columns`), so they line up and never change width.
+  Phone pills are compact (name, number, word).
+- Screenshots: `BoardShotTest.overlays()` renders every overlay at 5 sizes plus the pills (overlay-*.png);
+  `.github/workflows/overlay-shots.yml` runs that on demand (and on overlay changes) and uploads the PNGs.
+- Tested: TileLayoutTest (every overlay × every size from its minimum to 600×400: nothing clipped, overlapping or
+  outside; pills share one width) and StateWordsTest, in a JVM harness. Not tested: on the phone.
+
 ## 0.55.0 (masturbation session report rebuilt; Sarah's full summary)
 
 - Sensor in / out is not a problem: `session/SensorPlacement.kt` reads "inserting / removing / inflated the sensor"
