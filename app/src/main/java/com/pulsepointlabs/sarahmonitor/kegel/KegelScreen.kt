@@ -386,13 +386,21 @@ private fun BreathingRing(step: KegelStep?, progress: Double, remainingS: Double
                 drawLine(MonitorColors.warn, p1, p2, strokeWidth = stroke * 0.35f, cap = StrokeCap.Round)
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                step?.let { if (it.targetPct != null && it.kind != StepKind.Ready) "${it.kind.label} ${it.targetPct}%" else it.kind.label } ?: "Ready when you are",
-                color = MonitorColors.text, fontSize = 30.sp, fontWeight = FontWeight.Bold
-            )
-            remainingS?.let { Text("%.0f".format(kotlin.math.ceil(it)), color = color, fontSize = 64.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace) }
-            livePct?.let { Text("live ${it.toInt()}%", color = MonitorColors.label, fontSize = 14.sp) }
+        // 0.60: the words scale with the ring. On a phone in landscape the ring is small and fixed 30sp text spilled
+        // out of it in three lines.
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val d = minOf(maxWidth, maxHeight).value
+            val small = d < 300f
+            Column(Modifier.widthIn(max = (d * 0.72f).dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    step?.let { if (it.targetPct != null && it.kind != StepKind.Ready) "${it.kind.label} ${it.targetPct}%" else it.kind.label }
+                        ?: if (small) "Ready" else "Ready when you are",
+                    color = MonitorColors.text, fontSize = (d * 0.1f).coerceIn(16f, 30f).sp, fontWeight = FontWeight.Bold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, lineHeight = ((d * 0.1f).coerceIn(16f, 30f) * 1.15f).sp
+                )
+                remainingS?.let { Text("%.0f".format(kotlin.math.ceil(it)), color = color, fontSize = (d * 0.22f).coerceIn(28f, 64f).sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace) }
+                livePct?.let { Text("live ${it.toInt()}%", color = MonitorColors.label, fontSize = 14.sp) }
+            }
         }
     }
 }

@@ -449,10 +449,9 @@ private fun OverlaysSection() {
     val context = LocalContext.current
     // The live preview shows only on this page: on the other Settings pages the overlays covered the settings (and
     // caught taps) on a phone in landscape.
-    DisposableEffect(Unit) {
-        OverlaySettings.setPreviewing(true)
-        onDispose { OverlaySettings.setPreviewing(false) }
-    }
+    // 0.60: the preview is a button. Always on, the overlays sat over this page's own menu and switches on DeX.
+    val previewing by OverlaySettings.previewing.collectAsState()
+    DisposableEffect(Unit) { onDispose { OverlaySettings.setPreviewing(false) } }
     val current by OverlaySettings.profile.collectAsState()
     val states by OverlaySettings.states.collectAsState()
     var editing by overlayEditing
@@ -461,12 +460,19 @@ private fun OverlaysSection() {
     val canDraw = OverlaySettings.canDraw(context)
     SettingsSection(
         "Floating overlays", MonitorColors.pelvic, icon = androidx.compose.material.icons.Icons.Default.Layers, subtitle =
-        "Float over other apps: drag to move, drag to the circle to close, corner to resize. Triple-click, 3-finger tap or middle-click a card to shrink it to a small pill (tap the pill to bring it back). Mouse wheel over a card sets its own opacity. The phone and DeX each keep their own set, sizes and spots (portrait and landscape too). Long-press ＋ to show or hide the others. They hide while Sarah Monitor is in front, except on this page."
+        "Float over other apps: drag to move, drag to the circle to close, corner to resize. Triple-click, 3-finger tap or middle-click a card to shrink it to a small pill (tap the pill to bring it back). Mouse wheel over a card sets its own opacity. The phone and DeX each keep their own set, sizes and spots (portrait and landscape too). Long-press ＋ to show or hide the others. They hide while Sarah Monitor is in front; Show them here previews them over this page."
     ) {
         SettingGroup {
             if (!canDraw) {
-                TextButton(onClick = { context.startActivity(OverlaySettings.permissionIntent(context)) }) {
-                    Text("Allow \"display over other apps\"", color = MonitorColors.warn, fontSize = 15.sp)
+                // A real button (it read as a warning before): Android's own switch, one tap away.
+                Text("Android needs your OK once before anything can float over other apps.", color = MonitorColors.label, fontSize = 13.sp)
+                androidx.compose.material3.Button(
+                    onClick = { context.startActivity(OverlaySettings.permissionIntent(context)) },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MonitorColors.pelvic, contentColor = MonitorColors.background)
+                ) { Text("Allow overlays", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+            } else if (st.on) {
+                androidx.compose.material3.OutlinedButton(onClick = { OverlaySettings.setPreviewing(!previewing) }) {
+                    Text(if (previewing) "Hide them (reach the settings under them)" else "Show them here", color = MonitorColors.pelvic, fontSize = 14.sp)
                 }
             }
             Text("Settings for", color = MonitorColors.text, fontSize = 15.sp)

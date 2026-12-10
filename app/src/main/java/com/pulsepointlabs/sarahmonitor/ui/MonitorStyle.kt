@@ -149,7 +149,8 @@ fun CardTitle(label: String, color: Color, unit: String = "", modifier: Modifier
                     letterSpacing = 1.2.sp, shadow = Shadow(shown.copy(alpha = 0.55f), Offset.Zero, blurRadius = 10f)
                 )
             )
-            if (unit.isNotBlank()) UnitTag(unit, shown)
+            // 0.60: whole or not at all. A narrow card (picture-in-picture) chopped "mmHg" down to one letter.
+            if (unit.isNotBlank()) Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { FitOrHide { UnitTag(unit, shown) } }
         }
         return
     }

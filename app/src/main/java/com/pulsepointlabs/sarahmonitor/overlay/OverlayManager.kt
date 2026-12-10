@@ -243,7 +243,13 @@ object OverlaySettings {
     fun setOn(context: Context, on: Boolean, profile: OverlayProfile = _profile.value) {
         update(profile) { it.copy(on = on) }
         prefs(context).edit().putBoolean("master_${profile.key}", on).apply()
+        // 0.60: turning overlays on with no readings picked (a fresh install) showed nothing at all. Start with the
+        // readings he uses most; he can change them on the Overlays page.
+        if (on && state(profile).enabled.isEmpty()) STARTER.forEach { set(context, it, true, profile) }
     }
+
+    /** What a screen gets the first time overlays are turned on with nothing picked. */
+    val STARTER = listOf(OverlayKind.HeartRate, OverlayKind.Stress, OverlayKind.MarkEvent)
 
     /** The quick on/off for the screen overlays are on now. Returns the new state. */
     fun toggle(context: Context): Boolean {

@@ -918,7 +918,11 @@ private fun OverlayToggle() {
         if (on) Icons.Default.Layers else Icons.Default.LayersClear,
         "Overlays on ${profile.label}: ${if (on) "on" else "off"}",
         {
-            OverlaySettings.toggle(context)
+            // 0.60: without Android's permission the toggle did nothing visible. Ask for it first.
+            if (!OverlaySettings.canDraw(context)) {
+                if (!on) OverlaySettings.setOn(context, true)
+                context.startActivity(OverlaySettings.permissionIntent(context))
+            } else OverlaySettings.toggle(context)
             MonitorService.start(context)
         },
         highlighted = on
