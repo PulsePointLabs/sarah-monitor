@@ -58,7 +58,7 @@ class BoardShotTest {
         flow<HeartSnapshot>("_heart").value = HeartSnapshot(heartRate = 119, averageHr = 118.0, minHr = 83, maxHr = 167, rmssdMs = 74.2, sdnnMs = 59.4, pnn50Percent = 44.0,
             hrvQuality = "Poor", rrCoveragePercent = 100.0, latestRrMs = 505, load = PhysiologicalStressReading(), updatedAtMs = fresh)
         flow<StressReading>("_stress").value = StressReading(score = 24, breathsPerMin = 24.0, components = listOf(
-            StressComponent("hrv", "HRV", 0, ""), StressComponent("heart", "Heart", 44, ""), StressComponent("breath", "Breathing", 80, ""),
+            StressComponent("hrv", "HRV", 0, "", "74"), StressComponent("hr", "Heart", 44, "", "119"), StressComponent("breath", "Breathing", 80, "", "20"),
             StressComponent("tension", "Tension", 0, ""), StressComponent("restless", "Restless", 13, "")), updatedAtMs = fresh)
         flow<PelvicSnapshot>("_pelvic").value = PelvicSnapshot(pressureKpa = 3.0, aboveRestKpa = 1.4, average30s = -21.2, max30s = -16.8, sessionMax = 5.6,
             pulsesLastMinute = 1, message = "Sensor disconnected. Check pairing.")

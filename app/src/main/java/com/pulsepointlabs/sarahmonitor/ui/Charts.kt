@@ -224,7 +224,8 @@ fun TrendChart(
             ticks.forEachIndexed { i, v ->
                 val y = yFor(v)
                 drawLine(MonitorColors.trendGrid, Offset(left, y), Offset(right, y), strokeWidth = 1f)
-                if (keep[i]) drawLabel("%.${if (span < 3) 1 else 0}f".format(v), left - 4f * density, y + labelPx * 0.35f, MonitorColors.label.toArgb(), labelSp, alignRight = true)
+                // 0.60: no numbers on an empty chart (a lone "20 / 10" beside "Collecting…" read as data).
+                if (keep[i] && values.isNotEmpty()) drawLabel("%.${if (span < 3) 1 else 0}f".format(v), left - 4f * density, y + labelPx * 0.35f, MonitorColors.label.toArgb(), labelSp, alignRight = true)
             }
             // Vertical grid every eighth of the window (faint), so times can be read off the line.
             for (k in 1..7) {

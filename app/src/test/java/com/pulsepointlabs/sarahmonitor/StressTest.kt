@@ -51,4 +51,14 @@ class StressTest {
         assertEquals("feeling good · stress 3/10", CheckIn(4, 3).label)
         assertNull(CheckIn().label)
     }
+
+    /** 0.60: "Breath 54" was the breathing stress score; the chip now shows the real rate (17 a minute). */
+    @Test fun chipsShowTheRealReadingNotTheScore() {
+        val r = StressEstimator.estimate(inputs(80, 30.0, breaths = 17.4))
+        val breath = r.components.first { it.key == "breath" }
+        assertEquals(54, breath.score)
+        assertEquals("17", breath.shown)
+        assertEquals("30", r.components.first { it.key == "hrv" }.shown)
+        assertEquals("80", r.components.first { it.key == "hr" }.shown)
+    }
 }

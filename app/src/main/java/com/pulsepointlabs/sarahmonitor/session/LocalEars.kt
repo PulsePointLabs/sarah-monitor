@@ -134,10 +134,15 @@ class LocalEars(
      * He kept talking after a note ended. True when she hadn't answered or filed it yet and has let it go, so the rest
      * can join it; false when it's too late (it then starts a note of its own only the usual ways).
      */
-    private val onResume: () -> Boolean = { false }
+    private val onResume: () -> Boolean = { false },
+    /**
+     * 0.60: a long note goes out in pieces while he's still talking ([MAX_PART_MS] of audio each, keyed by the note's
+     * start time) so a ten-minute talk never has to sit in memory whole. The note's last piece comes via [onPhrase].
+     */
+    private val onPart: (pcm: ShortArray, startedAtMs: Long) -> Unit = { _, _ -> }
 ) {
     /** The note that just ended, which he may still carry on with. */
-    private class Ended(val start: Long, val text: String, val silent: Boolean, val atMs: Long, val loudDb: Double, val words: List<PlayByPlay.Word>)
+    private class Ended(val start: Long, val text: String, val silent: Boolean, val atMs: Long, val loudDb: Double, val words: List<PlayByPlay.Word>, val partFrom: Long)
 
     companion object {
         const val RATE = 16_000
@@ -160,8 +165,13 @@ class LocalEars(
         const val RESUME_DB_BELOW = 12.0
         /** After "Sarah" on its own: how long she waits for you to start. */
         const val WAIT_FOR_START_MS = 6_000
-        /** Only a safety net for a stuck mic; a note normally ends on silence, never on the clock. */
-        const val MAX_PHRASE_MS = 300_000
+        /**
+         * Only a safety net for a stuck mic; a note normally ends on silence, never on the clock. 0.60: was 5 minutes,
+         * which cut a long talk in two and lost the second half; long notes now go out in [MAX_PART_MS] pieces.
+         */
+        const val MAX_PHRASE_MS = 1_200_000
+        /** A long note's audio is handed over this much at a time (2 minutes = about 4 MB), while he keeps talking. */
+        const val MAX_PART_MS = 120_000
         private val WAKE = Regex("^(?:(?:ok|okay|hey|hi|so|um|uh)\\s+)?(sarah|sara|sarra|sera|serra|zara|zarah|sahra|sarai|sorah|serah)\\b", RegexOption.IGNORE_CASE)
         /** A tiny vocabulary for the second, wake-only recogniser: it listens for nothing but her name. */
         const val WAKE_GRAMMAR = "[\"sarah\", \"hey sarah\", \"okay sarah\", \"[unk]\"]"
@@ -225,12 +235,18 @@ class LocalEars(
             return quietMs >= need || wordlessMs >= need + WORDLESS_EXTRA_MS || lengthMs >= MAX_PHRASE_MS
         }
 
-        /** Brings a quiet clip up to a healthy level (peaks near −3 dBFS, at most ×8) before transcription. */
+        /**
+         * Brings a quiet clip up to a healthy level (peaks near −3 dBFS, at most ×8) before transcription. 0.60: in
+         * place (the clip is already a copy); a second copy of a five-minute clip ran the phone out of memory.
+         */
         fun normalized(pcm: ShortArray): ShortArray {
-            val peak = pcm.maxOfOrNull { kotlin.math.abs(it.toInt()) } ?: return pcm
+            var peak = 0
+            for (v in pcm) { val a = kotlin.math.abs(v.toInt()); if (a > peak) peak = a }
             if (peak < 50) return pcm
             val gain = (23_000.0 / peak).coerceIn(1.0, 8.0)
-            return ShortArray(pcm.size) { (pcm[it] * gain).toInt().coerceIn(-32768, 32767).toShort() }
+            if (gain == 1.0) return pcm
+            for (i in pcm.indices) pcm[i] = (pcm[i] * gain).toInt().coerceIn(-32768, 32767).toShort()
+            return pcm
         }
         /**
          * Whether the full recogniser's [heard] wakes her: it starts with her name, and the name-only recogniser heard
@@ -312,7 +328,8 @@ class LocalEars(
         val recognizer = org.vosk.Recognizer(model, RATE.toFloat())
         runCatching { recognizer.setWords(true) }
         val wakeOnly = runCatching { org.vosk.Recognizer(model, RATE.toFloat(), WAKE_GRAMMAR) }.getOrNull()
-        val ring = PcmRing(MAX_PHRASE_MS / 1000 + 10)
+        // Holds one piece plus the time a carry-on may take (it re-reads from that piece's start).
+        val ring = PcmRing(MAX_PART_MS / 1000 + (RESUME_MS / 1000).toInt() + 20)
         val startedAt = System.currentTimeMillis()
         fun wallAt(sample: Long) = startedAt + sample * 1000 / RATE
         val pcm = ShortArray(CHUNK)
@@ -331,6 +348,7 @@ class LocalEars(
         var onsetSample = 0L
         var utteranceStart: Long? = null      // onset of the speech the recogniser is currently hearing
         var capturing: Long? = null           // start sample of a phrase being captured
+        var partFrom = 0L                     // where the part not yet handed over starts (0.60)
         var captureText = StringBuilder()
         var captureWords = mutableListOf<PlayByPlay.Word>()
         var resetAt = 0L                      // ring sample when the recogniser was last reset
@@ -355,7 +373,7 @@ class LocalEars(
         val external = route.external
         com.pulsepointlabs.sarahmonitor.session.BodySounds.setSource(external, route.label)
         fun begin(from: Long, text: String, quietly: Boolean = false) {
-            capturing = maxOf(0L, from - LEAD_IN); captureText = StringBuilder(text); partialNow = ""; captureWords = mutableListOf()
+            capturing = maxOf(0L, from - LEAD_IN); partFrom = capturing!!; captureText = StringBuilder(text); partialNow = ""; captureWords = mutableListOf()
             wordsSeen = wordCount(text); wordlessMs = 0; noteLoud = -100.0; ended = null
             silent = quietly
             if (!quietly) onWake()
@@ -444,7 +462,7 @@ class LocalEars(
                     if (capturing != null || System.currentTimeMillis() - e.atMs > RESUME_MS) ended = null
                     else if (continues(nowText, loudest - e.loudDb) && onResume()) {
                         ended = null
-                        capturing = e.start; captureText = StringBuilder(e.text); partialNow = ""; captureWords = e.words.toMutableList()
+                        capturing = e.start; partFrom = e.partFrom; captureText = StringBuilder(e.text); partialNow = ""; captureWords = e.words.toMutableList()
                         silent = e.silent; wordsSeen = wordCount(e.text); wordlessMs = 0; quietMs = 0
                         noteLoud = e.loudDb; utteranceStart = null; lastPartial = ""
                     }
@@ -486,7 +504,14 @@ class LocalEars(
                     ((db + 60) / 60).toFloat().coerceIn(0f, 1f), answering
                 )
                 val answered = answering && quietMs >= 1_200 && heardSoFar.split(Regex("\\s+")).any { it.lowercase() in NUMBER_WORDS || it.any { c -> c.isDigit() } }
-                if (answered || phraseOver(quietMs, wordlessMs, heardSoFar, lengthMs, ListenState.extraMs)) {
+                val over = answered || phraseOver(quietMs, wordlessMs, heardSoFar, lengthMs, ListenState.extraMs)
+                // Still talking after two minutes: hand this piece over now and keep listening to the same note.
+                if (!over && (ring.written - partFrom) * 1000 / RATE >= MAX_PART_MS) {
+                    val upTo = ring.written
+                    onPart(ring.slice(partFrom, upTo), wallAt(start + LEAD_IN))
+                    partFrom = upTo
+                }
+                if (over) {
                     answering = false
                     // Phrase over: everything up to a little after the last speech.
                     val end = ring.written - (quietMs - 300).coerceAtLeast(0) * RATE / 1000
@@ -503,8 +528,8 @@ class LocalEars(
                     else {
                         if (!wasSilent) ListenState.heard()
                         val words = captureWords.toList()
-                        ended = Ended(start, heard, wasSilent, System.currentTimeMillis(), noteLoud, words)
-                        onPhrase(ring.slice(start, end), wallAt(start + LEAD_IN), heard, wasSilent, words)
+                        ended = Ended(start, heard, wasSilent, System.currentTimeMillis(), noteLoud, words, partFrom)
+                        onPhrase(ring.slice(partFrom, maxOf(end, partFrom)), wallAt(start + LEAD_IN), heard, wasSilent, words)
                     }
                 }
             }

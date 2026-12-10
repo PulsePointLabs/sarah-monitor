@@ -488,7 +488,15 @@ private fun OverlaysSection() {
                 }
             }
         }
-        @Composable fun kindRow(kind: OverlayKind) = SettingRow(kind.label) {
+        // 0.60: what the less obvious ones actually do, in a line each.
+        fun explain(kind: OverlayKind): String? = when (kind) {
+            OverlayKind.Phase -> "Where you are in a sexual response: baseline, building, plateau, climax, recovery. Read from heart rate, HRV, breathing and the pelvic sensor."
+            OverlayKind.NearClimax -> "0–100: how close you look to climax right now. Builds count each time you climb toward it."
+            OverlayKind.Stress -> "0–100 from HRV and heart rate against your own rest. Tell Sarah you're aroused and it says Aroused instead."
+            OverlayKind.Load -> "How hard your body is working, 0–100, from heart rate and HRV. Blank while you're moving."
+            else -> null
+        }
+        @Composable fun kindRow(kind: OverlayKind) = SettingRow(kind.label, explain(kind)) {
             SettingSwitch(kind in st.enabled) {
                 OverlaySettings.set(context, kind, it, profile)
                 MonitorService.start(context)

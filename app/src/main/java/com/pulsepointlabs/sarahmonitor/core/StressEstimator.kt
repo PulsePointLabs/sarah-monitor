@@ -5,7 +5,11 @@ import kotlin.math.roundToInt
 enum class StressLevel(val label: String) { Calm("Calm"), Mild("Mild"), Elevated("Elevated"), High("High") }
 
 /** One part of the stress estimate, 0–100, or null when that sensor isn't available. */
-data class StressComponent(val key: String, val label: String, val score: Int?, val detail: String) {
+/**
+ * One stress driver. [score] is its 0–100 push on stress (the color); [shown] is his actual reading for the chip (0.60:
+ * the chips showed the 0–100 score, and "Breath 54" read as 54 breaths a minute when he was breathing 17).
+ */
+data class StressComponent(val key: String, val label: String, val score: Int?, val detail: String, val shown: String? = null) {
     companion object {
         /** Every driver, in its fixed display order. */
         val ORDER = listOf("hrv" to "HRV", "hr" to "Heart", "breath" to "Breathing", "tension" to "Pelvic floor", "activity" to "Activity")
@@ -115,10 +119,14 @@ object StressEstimator {
         // Need at least an HRV or heart-rate read to say anything.
         val score = if (hrv == null && hr == null) null else (available.sumOf { it.first!! * it.second } / weight)
         val components = listOf(
-            StressComponent("hrv", "HRV", hrv?.roundToInt(), i.rmssd?.let { r -> i.restingRmssd?.let { "RMSSD %.0f vs %.0f rest".format(r, it) } } ?: ""),
-            StressComponent("hr", "Heart", hr?.roundToInt(), hrExcess?.let { "%+.0f bpm unexplained".format(it) } ?: ""),
-            StressComponent("breath", "Breathing", breath?.roundToInt(), i.breathsPerMin?.let { "%.0f /min".format(it) + if (i.shallow) ", shallow" else "" } ?: ""),
-            StressComponent("tension", "Pelvic floor", tension?.roundToInt(), if (i.tensionCounts) "" else "shown, not counted in this session"),
+            StressComponent("hrv", "HRV", hrv?.roundToInt(), i.rmssd?.let { r -> i.restingRmssd?.let { "RMSSD %.0f vs %.0f rest".format(r, it) } } ?: "",
+                shown = hrv?.let { i.rmssd?.let { "%.0f".format(it) } }),
+            StressComponent("hr", "Heart", hr?.roundToInt(), hrExcess?.let { "%+.0f bpm unexplained".format(it) } ?: "",
+                shown = hr?.let { i.hr?.let { "%.0f".format(it.toDouble()) } }),
+            StressComponent("breath", "Breathing", breath?.roundToInt(), i.breathsPerMin?.let { "%.0f /min".format(it) + if (i.shallow) ", shallow" else "" } ?: "",
+                shown = i.breathsPerMin?.let { "%.0f".format(it) }),
+            StressComponent("tension", "Pelvic floor", tension?.roundToInt(), if (i.tensionCounts) "" else "shown, not counted in this session",
+                shown = tension?.let { "${it.roundToInt()}%" }),
             // Context only (no score): what he's doing and how he's positioned.
             StressComponent("activity", "Activity", null, listOfNotNull(i.activity?.label, i.posture?.label).joinToString(" · "))
         )

@@ -776,14 +776,15 @@ fun StressCard() {
                     StatChip(c.label, st.activity?.label ?: "--", tint = MonitorColors.label, trend = 0.0, reserve = "Walking")
                     return@forEach
                 }
+                // 0.60: his real reading (ms, bpm, a minute); the chip's color is how hard it's pushing stress.
                 val value = when {
                     c.score == null -> "--"
-                    c.key == "breath" -> st.breathsPerMin?.let { "%.0f/min".format(it) } ?: "${c.score}"
-                    else -> "${c.score}"
+                    c.key == "breath" -> c.shown?.let { "$it/min" } ?: "--"
+                    c.key == "hrv" -> c.shown?.let { "$it ms" } ?: "--"
+                    else -> c.shown ?: "--"
                 }
                 StatChip(c.label, value, tint = c.score?.let { percentBandColor(it) } ?: MonitorColors.dim, trend = rememberTrend("stress-${c.key}", c.score?.toDouble(), 12.0) ?: 0.0,
-                    // Breathing reads "14/min" when there's a rate and a score or "--" when not: same slot either way.
-                    reserve = if (c.key == "breath") "00/min" else "000")
+                    reserve = when (c.key) { "breath" -> "00/min"; "hrv" -> "000 ms"; "tension" -> "100%"; else -> "000" })
             }
         } }
     }

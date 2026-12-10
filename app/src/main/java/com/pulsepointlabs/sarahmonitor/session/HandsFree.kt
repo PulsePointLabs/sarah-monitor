@@ -453,8 +453,38 @@ class HandsFree(
         nameOnlyAllowed = { !handling && runCatching { !com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.speaking.value }.getOrDefault(true) },
         // Notes without her name only while recording; between sessions only "Sarah, …" wakes her.
         ambient = { HandsFreeSettings.alwaysListen.value && recordingNow },
-        onResume = { carryOn() }
+        onResume = { carryOn() },
+        onPart = { pcm, at -> part(pcm, at) }
     )
+
+    // ---- 0.60: long notes in pieces ----
+    /** Transcripts of a long note's earlier pieces, keyed by the note's start time, started while he keeps talking. */
+    private val parts = java.util.concurrent.ConcurrentHashMap<Long, MutableList<kotlinx.coroutines.Deferred<String?>>>()
+
+    private fun part(pcm: ShortArray, at: Long) {
+        // Pieces of notes that never finished (the mic stopped) don't pile up.
+        parts.keys.filter { it < at - 3_600_000L }.forEach { parts.remove(it) }
+        val job = scope.async(kotlinx.coroutines.Dispatchers.IO) { cloudText(pcm) }
+        parts.getOrPut(at) { java.util.Collections.synchronizedList(mutableListOf()) }.add(job)
+        _status.value = _status.value.copy(message = "Still listening… (long note, writing as you go)")
+    }
+
+    /**
+     * The cloud transcript of one clip, or null (no key, no network, or the phone short on memory: the offline words
+     * are used then, so a note is never lost to a crash).
+     */
+    private suspend fun cloudText(pcm: ShortArray): String? {
+        val key = VoiceSettings.apiKey(context)
+        if (key.isBlank() || pcm.isEmpty()) return null
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val wav = com.pulsepointlabs.sarahmonitor.audio.BeatSynth.wav(LocalEars.normalized(pcm), LocalEars.RATE)
+                runCatching { WhisperTranscriber.transcribe(wav, key, "phrase.wav", "audio/wav", "gpt-4o-transcribe", readTimeoutMs = 90_000) }
+                    .recoverCatching { WhisperTranscriber.transcribe(wav, key, "phrase.wav", "audio/wav", "whisper-1", readTimeoutMs = 90_000) }
+                    .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            } catch (e: OutOfMemoryError) { null }
+        }
+    }
 
     // ---- He only paused: the note isn't final until she acts on it ----
     private val commitLock = Any()
@@ -611,20 +641,22 @@ class HandsFree(
         noteJob = scope.launch(NoteRun(gen)) {
             try { transcribeAndHandle(pcm, at, offline, ambient) } finally {
                 // A run he carried on from (superseded) leaves the new note's state alone.
-                if (gen == noteGen) { handling = false; quietCue = false; letGo(); ListenState.done() }
+                if (gen == noteGen) { handling = false; quietCue = false; letGo(); ListenState.done(); parts.remove(at) }
             }
         }
     }
 
     private suspend fun transcribeAndHandle(pcm: ShortArray, at: Long, offline: String, ambient: Boolean = false) {
         run {
-            val key = VoiceSettings.apiKey(context)
-            val heard = if (key.isNotBlank() && pcm.isNotEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val wav = com.pulsepointlabs.sarahmonitor.audio.BeatSynth.wav(LocalEars.normalized(pcm), LocalEars.RATE)
-                runCatching { WhisperTranscriber.transcribe(wav, key, "phrase.wav", "audio/wav", "gpt-4o-transcribe") }
-                    .recoverCatching { WhisperTranscriber.transcribe(wav, key, "phrase.wav", "audio/wav", "whisper-1") }
-                    .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-            } else null
+            // 0.60: a long note's earlier pieces were transcribed while he talked; this is the last piece. If any piece
+            // came back empty the whole note uses the phone's offline words, so nothing in the middle goes missing.
+            val earlier = parts[at]?.toList().orEmpty()
+            val last = if (pcm.isNotEmpty()) cloudText(pcm) else null
+            val heard = if (earlier.isEmpty()) last else {
+                val texts = earlier.map { it.await() }
+                if (texts.any { it == null } || (pcm.isNotEmpty() && last == null && VoiceSettings.apiKey(context).isNotBlank())) null
+                else (texts.filterNotNull() + listOfNotNull(last)).joinToString(" ").trim().ifEmpty { null }
+            }
             // The cloud transcript is better; the offline one keeps it working without a network.
             val text = heard ?: offline
             // Answering Sarah's question: the whole thing is the answer (no wake word to strip).
