@@ -20,7 +20,7 @@ class BoardTreeTest {
     private val W = 1800f
     private val H = 1000f
     private val G = 9f
-    private val response = BoardTree.fromSlots(GridLayoutEngine.responseLayout)!!
+    private val response = BoardTree.fromSlots(TestBoards.response)!!
     private val monitor = BoardTree.fromSlots(GridLayoutEngine.defaultLayout)!!
 
     /** Every shown card is on the board, nothing overlaps, and the cards plus the gaps between them cover it all. */
@@ -51,7 +51,7 @@ class BoardTreeTest {
     }
 
     @Test fun defaultsKeepEveryVisibleCardAndTile() {
-        assertEquals(GridLayoutEngine.responseLayout.filter { it.visible }.map { it.type }.toSet(), BoardTree.types(response).toSet())
+        assertEquals(TestBoards.response.filter { it.visible }.map { it.type }.toSet(), BoardTree.types(response).toSet())
         assertEquals(GridLayoutEngine.defaultLayout.filter { it.visible }.map { it.type }.toSet(), BoardTree.types(monitor).toSet())
         assertTiles(response); assertTiles(monitor)
     }

@@ -234,15 +234,16 @@ object GridLayoutEngine {
         CardSlot(CardType.NearClimax, 6, 0, 6, 4),
         CardSlot(CardType.Pelvic, 12, 0, 6, 8),
         CardSlot(CardType.QuickMarks, 18, 0, 6, 4),
-        CardSlot(CardType.Matrix, 0, 4, 6, 4),
-        CardSlot(CardType.Hrv, 6, 4, 6, 4),
+        // 0.58: each number once per board: HR and RMSSD live in the Cardiac timeline's title here.
+        CardSlot(CardType.Matrix, 0, 4, 12, 4),
         CardSlot(CardType.Recovery, 18, 4, 3, 4),
         CardSlot(CardType.Respiration, 21, 4, 3, 4),
         CardSlot(CardType.ResponseTimeline, 0, 8, 12, 4),
         CardSlot(CardType.Emg, 12, 8, 6, 4),
         CardSlot(CardType.Load, 18, 8, 6, 4),
-        CardSlot(CardType.Cardiac, 0, 12, 12, 4),
-        CardSlot(CardType.HeartRate, 12, 12, 12, 4),
+        CardSlot(CardType.Cardiac, 0, 12, 24, 4),
+        CardSlot(CardType.HeartRate, 0, 30, 12, 4, visible = false),
+        CardSlot(CardType.Hrv, 12, 30, 6, 4, visible = false),
         CardSlot(CardType.Ecg, 0, 16, 12, 4, visible = false),
         CardSlot(CardType.BloodPressure, 12, 16, 6, 4, visible = false),
         CardSlot(CardType.PelvicTrend, 0, 20, 12, 4, visible = false),
@@ -527,8 +528,9 @@ object FitLayout {
     )
 
     val responseDefaults = compactSlots(
-        listOf(CardType.Phase, CardType.NearClimax, CardType.Howl, CardType.Pelvic, CardType.HeartRate, CardType.ResponseTimeline, CardType.QuickMarks, CardType.Hrv),
-        listOf(CardType.Matrix, CardType.Emg, CardType.Recovery, CardType.Respiration, CardType.Cardiac, CardType.Load,
+        // 0.58: HR and HRV are on the Monitor board; here they're in the Cardiac timeline, once.
+        listOf(CardType.Phase, CardType.NearClimax, CardType.Howl, CardType.Pelvic, CardType.Cardiac, CardType.ResponseTimeline, CardType.QuickMarks, CardType.Recovery),
+        listOf(CardType.Matrix, CardType.Emg, CardType.HeartRate, CardType.Hrv, CardType.Respiration, CardType.Load,
             CardType.Ecg, CardType.BloodPressure, CardType.PelvicTrend, CardType.HrTrend)
     )
 }

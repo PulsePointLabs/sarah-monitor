@@ -105,6 +105,7 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
         androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
             val wide = maxWidth >= 700.dp
             val shortWindow = maxHeight < 560.dp
+            val tallEnough = maxHeight >= 900.dp
             if (wide) {
                 // Side menu (quick switches underneath) + the page in columns.
                 val shown = if (page == SettingsPage.Quick) SettingsPage.Sarah else page
@@ -115,7 +116,8 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
                         verticalArrangement = Arrangement.spacedBy(if (shortWindow) 2.dp else 4.dp)
                     ) {
                         // A short window (phone landscape) gets the compact menu, so every page fits without scrolling.
-                        val compactRail = shortWindow
+                        // 0.58: and on DeX unless the window is tall, so Quick controls show whole under the menu.
+                        val compactRail = shortWindow || !tallEnough
                         SettingsPage.entries.filter { it != SettingsPage.Quick }.forEach { p -> RailItem(p, p == shown, compactRail) { page = p } }
                         androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
                         QuickControls()
@@ -219,8 +221,22 @@ private fun PageBody(p: SettingsPage, tabs: List<SettingsTab>, modifier: Modifie
                 tabs.forEachIndexed { i, t -> SubTab(t.title, i == tabs.indexOf(current), p.color) { tab = i } }
             }
             androidx.compose.runtime.key(p, current.title) {
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                    CompositionLocalProvider(LocalSectionColumns provides cols) { current.content() }
+                val scroll = rememberScrollState()
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 24.dp)) {
+                        CompositionLocalProvider(LocalSectionColumns provides cols) { current.content() }
+                    }
+                    // 0.58: when there's more below, say so (it looked cut off).
+                    if (scroll.canScrollForward) Box(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(44.dp)
+                            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, MonitorColors.background)))
+                    ) {
+                        Text(
+                            "More below ▾", color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.align(Alignment.BottomCenter).background(MonitorColors.panel, RoundedCornerShape(12.dp))
+                                .border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
         }

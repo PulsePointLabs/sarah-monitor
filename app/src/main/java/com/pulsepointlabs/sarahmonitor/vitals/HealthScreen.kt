@@ -144,32 +144,24 @@ private fun BodyPage(onHealthConnect: () -> Unit, modifier: Modifier) {
             // Matched by measuring both and giving each the taller height (intrinsic sizing can't measure the tile grids).
             if (wide) {
                 val density = androidx.compose.ui.platform.LocalDensity.current
-                var hA by remember { mutableStateOf(0) }
-                var hB by remember { mutableStateOf(0) }
-                val tall = with(density) { maxOf(hA, hB).toDp() }
+                // 0.58: the trend sits under the weigh-in and stretches to Composition's height, so both columns end
+                // together and the whole top fits on the DeX screen (it was pushed below the fold).
+                var hWeigh by remember { mutableStateOf(0) }
+                var hComp by remember { mutableStateOf(0) }
+                var hChrome by remember { mutableStateOf(0) }
+                val gapPx = with(density) { 10.dp.roundToPx() }
+                val minChart = with(density) { 110.dp.roundToPx() }
+                val chartPx = if (hWeigh > 0 && hComp > 0 && hChrome > 0) maxOf(minChart, hComp - hWeigh - gapPx - hChrome) else with(density) { 160.dp.roundToPx() }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    WeighIn(all, latest, status, busy, onHealthConnect, recentRows = 4, modifier = Modifier.weight(1f).heightIn(min = tall).onSizeChanged { if (it.height > hA) hA = it.height })
-                    com.pulsepointlabs.sarahmonitor.ui.TitledPanel("Composition", BodyColor, Modifier.weight(1.3f).heightIn(min = tall).onSizeChanged { if (it.height > hB) hB = it.height }) { Composition(latest, metrics, onHealthConnect) }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        WeighIn(all, latest, status, busy, onHealthConnect, recentRows = 0, modifier = Modifier.fillMaxWidth().onSizeChanged { hWeigh = it.height })
+                        TrendPanel(selected, range, { range = it }, metrics, items, with(density) { chartPx.toDp() }, Modifier.onSizeChanged { hChrome = it.height - chartPx })
+                    }
+                    com.pulsepointlabs.sarahmonitor.ui.TitledPanel("Composition", BodyColor, Modifier.weight(1.3f).onSizeChanged { hComp = it.height }) { Composition(latest, metrics, onHealthConnect) }
                 }
             } else WeighIn(all, latest, status, busy, onHealthConnect, recentRows = 0, modifier = Modifier.fillMaxWidth())
             if (!wide) com.pulsepointlabs.sarahmonitor.ui.TitledPanel("Composition", BodyColor) { Composition(latest, metrics, onHealthConnect) }
-            com.pulsepointlabs.sarahmonitor.ui.TitledPanel("Trend · $selected", BodyColor, trailing = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Range.entries.forEach { r -> com.pulsepointlabs.sarahmonitor.ui.ActionButton(r.label, com.pulsepointlabs.sarahmonitor.ui.Intent.Quiet, filled = r == range) { range = r } }
-                }
-            }) {
-                val m = metrics.first { it.label == selected }
-                val pts = items.mapNotNull { e -> m.value(e)?.let { e.timestampMs to it } }
-                if (pts.size < 2) Text(
-                    if (pts.isEmpty()) "No ${m.label.lowercase()} readings in this range yet." else "One reading so far. The trend appears from the second.",
-                    color = MonitorColors.label, fontSize = 14.sp
-                )
-                else TrendChart(
-                    listOf(Series(m.label, m.color, pts.map { it.first to it.second as Double? })),
-                    pts.first().first, maxOf(pts.last().first, pts.first().first + 86_400_000L),
-                    Modifier.fillMaxWidth().height(if (wide) 260.dp else 200.dp), minSpan = 1.0, gapMs = Long.MAX_VALUE, decimals = m.decimals, dots = true
-                )
-            }
+            if (!wide) TrendPanel(selected, range, { range = it }, metrics, items, 200.dp)
             // Every metric as a tile: value, where it sits, change over the range, its trend. Tap to chart it above.
             val shown = metrics.filter { m -> m.label == "Weight" || all.any { m.value(it) != null } }
             com.pulsepointlabs.sarahmonitor.ui.TileGrid(shown.size, minTileDp = if (wide) 170f else 150f) { i, mod ->
@@ -184,6 +176,27 @@ private fun BodyPage(onHealthConnect: () -> Unit, modifier: Modifier) {
             ProfilePanel()
         }
     }
+}
+
+@Composable
+private fun TrendPanel(selected: String, range: Range, onRange: (Range) -> Unit, metrics: List<BodyMetric>, items: List<BodyEntry>, chartHeight: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
+            com.pulsepointlabs.sarahmonitor.ui.TitledPanel("Trend · $selected", BodyColor, modifier, trailing = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Range.entries.forEach { r -> com.pulsepointlabs.sarahmonitor.ui.ActionButton(r.label, com.pulsepointlabs.sarahmonitor.ui.Intent.Quiet, filled = r == range) { onRange(r) } }
+                }
+            }) {
+                val m = metrics.first { it.label == selected }
+                val pts = items.mapNotNull { e -> m.value(e)?.let { e.timestampMs to it } }
+                if (pts.size < 2) Text(
+                    if (pts.isEmpty()) "No ${m.label.lowercase()} readings in this range yet." else "One reading so far. The trend appears from the second.",
+                    color = MonitorColors.label, fontSize = 14.sp
+                )
+                else TrendChart(
+                    listOf(Series(m.label, m.color, pts.map { it.first to it.second as Double? })),
+                    pts.first().first, maxOf(pts.last().first, pts.first().first + 86_400_000L),
+                    Modifier.fillMaxWidth().height(chartHeight), minSpan = 1.0, gapMs = Long.MAX_VALUE, decimals = m.decimals, dots = true
+                )
+            }
 }
 
 /** The latest weigh-in: the weight, its change over a week and a month, when and where it came from, a trend. */
@@ -218,7 +231,8 @@ private fun WeighIn(all: List<BodyEntry>, latest: BodyEntry?, status: String, bu
         }
         val recent = all.takeLast(30).map { BodyProfile.massValue(it.weightKg) }
         if (recent.size >= 2) com.pulsepointlabs.sarahmonitor.ui.Sparkline(recent, BodyColor, Modifier.fillMaxWidth().height(36.dp))
-        Text(status, color = if (busy) MonitorColors.warn else MonitorColors.label, fontSize = 13.sp, maxLines = 2)
+        // 0.58: the scale's state as a pill, like every other status.
+        com.pulsepointlabs.sarahmonitor.ui.Badge(status, if (busy) MonitorColors.warn else MonitorColors.label)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             com.pulsepointlabs.sarahmonitor.ui.ActionButton(if (busy) "Cancel reading" else "Read the scale", if (busy) com.pulsepointlabs.sarahmonitor.ui.Intent.Caution else com.pulsepointlabs.sarahmonitor.ui.Intent.Go, Modifier.weight(1f), filled = !busy) {
                 if (busy) MonitorHub.scale.cancel() else MonitorHub.scale.measure()

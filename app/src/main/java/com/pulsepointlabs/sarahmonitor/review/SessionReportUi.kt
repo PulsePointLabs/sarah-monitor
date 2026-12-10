@@ -71,6 +71,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import com.pulsepointlabs.sarahmonitor.ui.drawSmoothTrend
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -153,7 +156,7 @@ private fun Stats(items: List<Stat>, minTileDp: Float = 150f) {
 fun PhaseRibbon(r: SessionReport, d: SessionData, onTap: (Long) -> Unit, modifier: Modifier = Modifier) {
     val start = d.session.startTimeMs
     val end = max(d.endMs, start + 60_000L)
-    val labelPx = with(LocalDensity.current) { 12.sp.toPx() }
+    val labelPx = with(LocalDensity.current) { 13.sp.toPx() }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Canvas(Modifier.fillMaxWidth().height(96.dp).pointerInput(start, end) {
             detectTapGestures { o -> onTap(start + ((o.x / size.width) * (end - start)).toLong()) }
@@ -211,8 +214,8 @@ fun PhaseRibbon(r: SessionReport, d: SessionData, onTap: (Long) -> Unit, modifie
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Box(Modifier.width(10.dp).height(10.dp).background(c, RoundedCornerShape(3.dp)))
-                    Text(label, color = MonitorColors.text, fontSize = 12.sp, maxLines = 1)
-                    Text(dur(spans.sumOf { it.durationMs }), color = c, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(label, color = MonitorColors.text, fontSize = 13.sp, maxLines = 1)
+                    Text(dur(spans.sumOf { it.durationMs }), color = c, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
         }
@@ -225,7 +228,7 @@ fun PhaseRibbon(r: SessionReport, d: SessionData, onTap: (Long) -> Unit, modifie
 fun SummaryTab(r: SessionReport, d: SessionData, procedure: ProcedureReport?, onJump: (Long) -> Unit, onSaved: () -> Unit) {
     var methods by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        SarahSummaryCard(r, d, procedure, onSaved)
+        // 0.58: the numbers first, on screen; Sarah's write-up below them.
         TitledPanel("Session at a glance", MonitorColors.text) {
             PhaseRibbon(r, d, onJump)
             val c = r.climax
@@ -244,6 +247,7 @@ fun SummaryTab(r: SessionReport, d: SessionData, procedure: ProcedureReport?, on
             ))
             r.ejaculate?.let { e -> ChipRow { e.split(" · ").forEach { part -> FactChip("Ejaculate", part, MonitorColors.text) } } }
         }
+        SarahSummaryCard(r, d, procedure, onSaved)
         Text(
             if (methods) "About these numbers ▴" else "About these numbers ▾", color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.clickable { methods = !methods }.padding(vertical = 4.dp)
@@ -503,7 +507,7 @@ private fun Overlay(title: String, unit: String, peaks: List<Long>, series: List
     val all = traces.flatten().map { it.second }
     if (all.isEmpty()) return
     val lo = all.min(); val hi = max(all.max(), lo + 1)
-    val labelPx = with(LocalDensity.current) { 12.sp.toPx() }
+    val labelPx = with(LocalDensity.current) { 13.sp.toPx() }
     SubHeading("$title ($unit)")
     Canvas(Modifier.fillMaxWidth().height(130.dp)) {
         val w = size.width; val h = size.height - labelPx - 6f
@@ -708,7 +712,7 @@ private fun StageBar(c: ClimaxReport, modifier: Modifier) {
 @Composable
 private fun PulseChart(c: ClimaxReport, modifier: Modifier) {
     val p = c.pulses
-    val labelPx = with(LocalDensity.current) { 12.sp.toPx() }
+    val labelPx = with(LocalDensity.current) { 13.sp.toPx() }
     Canvas(modifier) {
         val n = p.size
         val slot = size.width / n
@@ -771,16 +775,32 @@ private fun PulseTable(c: ClimaxReport) {
 @Composable
 private fun Aligned(title: String, from: Long, to: Long, at: Long, series: List<Pair<Long, Double>>, color: Color) {
     val pts = series.filter { it.first in from..to }
+    // 0.58: the house graph (smooth, colored by value like every other heart-rate graph) with its scale beside it.
+    val step = 2_000L
+    val even = remember(pts, from, to) {
+        var j = 0; var last: Double? = null
+        (0..((to - from) / step).toInt()).mapNotNull { k ->
+            val t = from + k * step
+            while (j < pts.size && pts[j].first <= t) { last = pts[j].second; j++ }
+            last
+        }
+    }
+    val band = com.pulsepointlabs.sarahmonitor.ui.metricBand(com.pulsepointlabs.sarahmonitor.core.Metric.Hr)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, color = MonitorColors.label, fontSize = 12.sp, modifier = Modifier.width(90.dp))
-        if (pts.size < 2) Text("--", color = MonitorColors.label, fontSize = 15.sp)
-        else Canvas(Modifier.weight(1f).height(44.dp)) {
-            val lo = pts.minOf { it.second }; val hi = max(pts.maxOf { it.second }, lo + 1)
-            fun x(ms: Long) = ((ms - from).toFloat() / (to - from)) * size.width
+        Text(title, color = MonitorColors.label, fontSize = 13.sp, modifier = Modifier.width(96.dp))
+        if (pts.size < 2 || even.size < 2) { Text("--", color = MonitorColors.label, fontSize = 15.sp); return@Row }
+        val lo = floor(pts.minOf { it.second } - 2); val hi = ceil(max(pts.maxOf { it.second }, lo + 8) + 2)
+        Column(Modifier.height(64.dp), verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.End) {
+            Text("${hi.roundToInt()}", color = MonitorColors.label, fontSize = 13.sp, lineHeight = 13.sp)
+            Text("${lo.roundToInt()}", color = MonitorColors.label, fontSize = 13.sp, lineHeight = 13.sp)
+        }
+        Canvas(Modifier.weight(1f).height(64.dp)) {
             fun y(v: Double) = size.height - ((v - lo) / (hi - lo)).toFloat() * size.height
-            drawLine(ClimaxPink.copy(alpha = 0.7f), Offset(x(at), 0f), Offset(x(at), size.height), 3f)
-            val path = Path(); pts.forEachIndexed { i, (t, v) -> if (i == 0) path.moveTo(x(t), y(v)) else path.lineTo(x(t), y(v)) }
-            drawPath(path, color, style = Stroke(3f))
+            listOf(0f, 0.5f, 1f).forEach { f -> drawLine(MonitorColors.trendGrid, Offset(0f, size.height * f), Offset(size.width, size.height * f), 1f) }
+            val leadIn = (pts.first().first - from).coerceAtLeast(0L).toFloat() / (to - from) * size.width
+            drawSmoothTrend(even, leadIn, size.width - leadIn, ::y, color, band, lo, hi, fill = true)
+            val xa = ((at - from).toFloat() / (to - from)) * size.width
+            drawLine(ClimaxPink.copy(alpha = 0.8f), Offset(xa, 0f), Offset(xa, size.height), 2.5f)
         }
     }
 }
@@ -821,7 +841,9 @@ fun MomentsTab(r: SessionReport, d: SessionData, onJump: (Long) -> Unit, phases:
                 if (m.words.isNotBlank()) Text("“${m.words}”", color = MonitorColors.text, fontSize = 15.sp, lineHeight = 21.sp, fontStyle = FontStyle.Italic)
                 val (chips, long) = momentFacts(m.fields)
                 ChipRow {
-                    m.phaseLabel?.takeIf { phases }?.let { FactChip("Phase", it, m.phase?.let { p -> if (it == PhaseSpan.READY_LABEL) MonitorColors.label else phaseColor(p) } ?: MonitorColors.label) }
+                    // His mark is what he felt; the phase is the detector's read. When they differ, say whose is whose.
+                    val disagree = com.pulsepointlabs.sarahmonitor.session.MomentPhase.agrees(com.pulsepointlabs.sarahmonitor.session.MarkerTypes.split(m.marker.types), m.phase) == false
+                    m.phaseLabel?.takeIf { phases }?.let { FactChip(if (disagree) "Detector read" else "Phase", it, if (disagree) MonitorColors.label else m.phase?.let { p -> if (it == PhaseSpan.READY_LABEL) MonitorColors.label else phaseColor(p) } ?: MonitorColors.label) }
                     chips.forEach { (k, v) -> FactChip(k, v, MonitorColors.sdnn) }
                     m.hrAt?.let { FactChip("HR", "${it.roundToInt()} bpm", MonitorColors.hr) }
                     m.hrChange60?.let { FactChip("Next minute", (if (it >= 0) "+" else "−") + "${abs(it).roundToInt()} bpm", if (it >= 0) MonitorColors.hr else MonitorColors.good) }

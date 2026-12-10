@@ -390,8 +390,8 @@ fun ResponseTimelineCard() {
             }
         }
         val pts = st.timeline
-        Canvas(Modifier.fillMaxWidth().weight(1f)) {
-            if (pts.size < 2) return@Canvas
+        if (pts.size < 2) WaitingFor(if (exploring) "Procedure response" else "Phase timeline", Modifier.fillMaxWidth().weight(1f))
+        else Canvas(Modifier.fillMaxWidth().weight(1f)) {
             val t0 = pts.first().timestampMs
             val t1 = maxOf(pts.last().timestampMs, t0 + 60_000L)
             val band = minOf(size.height * 0.14f, 16.dp.toPx())
@@ -420,6 +420,18 @@ fun ResponseTimelineCard() {
     }
 }
 
+/** 0.58: an empty timeline says what it's waiting for instead of being a blank box. */
+@Composable
+private fun WaitingFor(what: String, modifier: Modifier) {
+    val strap = com.pulsepointlabs.sarahmonitor.ui.rememberStrap()
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Text(
+            if (strap != com.pulsepointlabs.sarahmonitor.ui.Strap.Live) "$what fills in once the H10 is sending" else "$what is filling in: first points within a minute",
+            color = MonitorColors.label, fontSize = LocalCardScale.current.sp(14f), textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+    }
+}
+
 /** HR with its baseline (dashed) and RMSSD over the last 10 minutes. */
 @Composable
 fun CardiacCard() {
@@ -434,8 +446,8 @@ fun CardiacCard() {
             }
         }
         val pts = st.timeline.filter { (st.timeline.lastOrNull()?.timestampMs ?: 0L) - it.timestampMs <= 600_000L }
-        Canvas(Modifier.fillMaxWidth().weight(1f)) {
-            if (pts.size < 2) return@Canvas
+        if (pts.size < 2) WaitingFor("Cardiac timeline", Modifier.fillMaxWidth().weight(1f))
+        else Canvas(Modifier.fillMaxWidth().weight(1f)) {
             val t0 = pts.first().timestampMs
             val t1 = maxOf(pts.last().timestampMs, t0 + 60_000L)
             val hrs = pts.mapNotNull { it.hr } + pts.mapNotNull { it.baseline }

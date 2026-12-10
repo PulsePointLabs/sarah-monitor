@@ -118,6 +118,13 @@ object ListenState {
     const val HEARD_MS = 700L
     /** The check (and what was filed) stays this long, then the pill fades. */
     const val DONE_MS = 1_800L
-    /** Safety: a pill stuck "working" this long goes away. */
-    const val WORKING_MAX_MS = 90_000L
+    /** 0.58: what was saved and its tags stay long enough to read at a glance. */
+    const val SAVED_MS = 4_000L
+    /** 0.58: "Saving…" never sits on screen (it stayed up to 90 s while she wrote, covering things). */
+    const val WORKING_MAX_MS = 10_000L
+
+    /** "Stimulation + Erection|the note" → the tags and the note, for the pill. Pure. */
+    fun savedParts(doneText: String?): Pair<String, String?>? = doneText?.let { t ->
+        val i = t.indexOf('|'); if (i < 0) t to null else t.substring(0, i) to t.substring(i + 1).ifBlank { null }
+    }
 }

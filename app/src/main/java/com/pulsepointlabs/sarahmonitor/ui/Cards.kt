@@ -176,11 +176,10 @@ private fun StatusLine(text: String, color: Color = MonitorColors.label) {
 @Composable
 private fun linkLabel(state: ConnectionState, fresh: Boolean): Pair<String, Color> = when {
     state == ConnectionState.Connected && fresh -> "Live" to MonitorColors.good
-    state == ConnectionState.Connected || state == ConnectionState.Stale -> "Waiting for data" to MonitorColors.warn
-    state == ConnectionState.Connecting || state == ConnectionState.Reconnecting -> "Connecting…" to MonitorColors.warn
-    state == ConnectionState.Scanning -> "Scanning…" to MonitorColors.warn
+    // 0.58: one word for "no beats" on every card (the banner above the board says what to do).
+    state == ConnectionState.Connecting || state == ConnectionState.Reconnecting || state == ConnectionState.Scanning -> "Connecting…" to MonitorColors.warn
     state == ConnectionState.NotConfigured -> "Not set up" to MonitorColors.dim
-    else -> "Disconnected" to MonitorColors.alarm
+    else -> "Strap off" to MonitorColors.dim
 }
 
 @Composable
@@ -221,7 +220,7 @@ private fun HrvCard() {
     val recent by MonitorHub.recent.collectAsState()
     val s = LocalCardScale.current
     FitColumn(Modifier.fillMaxSize()) {
-        fixed { CardTitle("HRV", MonitorColors.rmssd, "2 min") { Text(heart.hrvQuality, color = MonitorColors.label, fontSize = s.sp(11f), maxLines = 1) } }
+        fixed { CardTitle("HRV", MonitorColors.rmssd, "2 min") { Text(rememberStrap().let { if (it != Strap.Live) it.word() else heart.hrvQuality }, color = MonitorColors.label, fontSize = s.sp(11f), maxLines = 1) } }
         flex(minDp = 56f) { BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth > maxHeight * 1.5f
             val items = listOf(
@@ -272,7 +271,7 @@ private fun LoadCard() {
     val load = heart.load
     val color = loadColor(load.score)
     FitColumn(Modifier.fillMaxSize()) {
-        fixed { CardTitle("Load", if (LocalOverlayMode.current) trendColor(recent.trend(Metric.Load)) else MonitorColors.load, "0–100") { Text(loadStatus(load), color = if (load.score == null) MonitorColors.warn else color, fontSize = LocalCardScale.current.sp(12f), fontWeight = FontWeight.Bold, maxLines = 1) } }
+        fixed { CardTitle("Load", if (LocalOverlayMode.current) trendColor(recent.trend(Metric.Load)) else MonitorColors.load, "0–100") { val strap = rememberStrap(); val off = strap != Strap.Live && load.score == null; Text(if (off) strap.word() else loadStatus(load), color = if (off) MonitorColors.dim else if (load.score == null) MonitorColors.warn else color, fontSize = LocalCardScale.current.sp(12f), fontWeight = FontWeight.Bold, maxLines = 1) } }
         flex { BigReading(
             load.score?.toString() ?: "--", trendColor(recent.trend(Metric.Load)), Modifier.fillMaxSize(),
             maxChars = 3, trend = recent.values(Metric.Load), trendStrength = recent.trend(Metric.Load), band = metricBand(Metric.Load)
@@ -761,6 +760,8 @@ fun StressCard() {
     val color = st.score?.let { percentBandColor(it) } ?: MonitorColors.dim
     val voiceOn by com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.announce.collectAsState()
     val relaxOn by com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.relax.collectAsState()
+    // 0.58: he said he's aroused: the same number reads as arousal (pink), not strain.
+    val aroused by com.pulsepointlabs.sarahmonitor.core.ArousalContext.active.collectAsState()
     FitColumn(Modifier.fillMaxSize()) {
         fixed { CardTitle("Stress", if (LocalOverlayMode.current) color else StressColor, "0–100") {
             // Only when there's room: the title always wins over the speaker toggle.
@@ -778,8 +779,8 @@ fun StressCard() {
                 )
             }
             Text(
-                if (st.moving) "Moving" else st.level?.label ?: "Learning",
-                color = if (st.moving) MonitorColors.label else color, fontSize = s.sp(12f), fontWeight = FontWeight.Bold, maxLines = 1
+                if (aroused != null && st.score != null) "Aroused" else if (st.moving) "Moving" else st.level?.label ?: rememberStrap().let { if (it != Strap.Live) it.word() else "Learning" },
+                color = if (aroused != null && st.score != null) com.pulsepointlabs.sarahmonitor.response.ClimaxPink else if (st.moving) MonitorColors.label else color, fontSize = s.sp(12f), fontWeight = FontWeight.Bold, maxLines = 1
             )
         } }
         flex { BigReading(

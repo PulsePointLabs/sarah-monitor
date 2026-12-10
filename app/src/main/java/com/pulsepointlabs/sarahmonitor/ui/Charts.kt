@@ -219,10 +219,12 @@ fun TrendChart(
             // As many gridlines as fit with a label's height of clear space between them (no stacked "10 8 5 3 0").
             val fit = ((bottom - top) / (labelPx * 2.2f)).toInt().coerceIn(1, 6)
             val ticks = niceTicks(lo, hi, fit)
-            ticks.forEach { v ->
+            // 0.58: a label only where it can't touch another one or the time labels (a short chart had its 10 on its 0).
+            val keep = AxisLabels.keep(ticks.map { yFor(it) + labelPx * 0.35f }, labelPx * 1.25f, size.height - 2f * density - labelPx * 1.1f)
+            ticks.forEachIndexed { i, v ->
                 val y = yFor(v)
                 drawLine(MonitorColors.trendGrid, Offset(left, y), Offset(right, y), strokeWidth = 1f)
-                drawLabel("%.${if (span < 3) 1 else 0}f".format(v), left - 4f * density, y + labelPx * 0.35f, MonitorColors.label.toArgb(), labelSp, alignRight = true)
+                if (keep[i]) drawLabel("%.${if (span < 3) 1 else 0}f".format(v), left - 4f * density, y + labelPx * 0.35f, MonitorColors.label.toArgb(), labelSp, alignRight = true)
             }
             // Vertical grid every eighth of the window (faint), so times can be read off the line.
             for (k in 1..7) {
@@ -230,7 +232,8 @@ fun TrendChart(
                 drawLine(MonitorColors.trendGrid.copy(alpha = MonitorColors.trendGrid.alpha * 0.6f), Offset(x, top), Offset(x, bottom), strokeWidth = 1f)
             }
             val fmt = if (endMs - startMs > 20 * 60 * 60 * 1000L) dayClock else clock
-            listOf(startMs, (startMs + endMs) / 2, endMs).forEachIndexed { i, t ->
+            // No data yet: the times would sit on top of the "Collecting…" note.
+            if (values.isNotEmpty()) listOf(startMs, (startMs + endMs) / 2, endMs).forEachIndexed { i, t ->
                 val text = if (i == 2 && System.currentTimeMillis() - endMs < 60_000L) "now" else Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).format(fmt)
                 drawLabel(text, xFor(t), size.height - 2f * density, MonitorColors.label.toArgb(), labelSp, alignRight = i == 2, center = i == 1)
             }
@@ -320,10 +323,12 @@ fun PelvicWaveform(
             fun xFor(t: Long) = left + (t - start).toFloat() / windowMs.toFloat() * (right - left)
             fun yFor(kpa: Double) = bottom - ((kpa * k - lo) / (hi - lo)).toFloat() * (bottom - top)
             fun yAt(display: Double) = bottom - ((display - lo) / (hi - lo)).toFloat() * (bottom - top)
-            niceTicks(lo, hi, ((bottom - top) / (labelPx * 2.2f)).toInt().coerceIn(1, 4)).forEach { v ->
+            val pTicks = niceTicks(lo, hi, ((bottom - top) / (labelPx * 2.2f)).toInt().coerceIn(1, 4))
+            val pKeep = AxisLabels.keep(pTicks.map { yAt(it) + labelPx * 0.35f }, labelPx * 1.25f, size.height)
+            pTicks.forEachIndexed { i, v ->
                 val y = yAt(v)
                 drawLine(MonitorColors.trendGrid, Offset(left, y), Offset(right, y), strokeWidth = 1f)
-                drawLabel(if (k == 1.0 || hi - lo < 6) "%.1f".format(v) else "%.0f".format(v), left - 4f * density, y + labelPx * 0.35f, MonitorColors.label.toArgb(), labelSp, alignRight = true)
+                if (pKeep[i]) drawLabel(if (k == 1.0 || hi - lo < 6) "%.1f".format(v) else "%.0f".format(v), left - 4f * density, y + labelPx * 0.35f, MonitorColors.label.toArgb(), labelSp, alignRight = true)
             }
             drawLine(MonitorColors.label.copy(alpha = 0.6f), Offset(left, yFor(0.0)), Offset(right, yFor(0.0)), strokeWidth = 1.2f)
             val ty = yFor(thresholdKpa)
@@ -364,6 +369,23 @@ fun PelvicWaveform(
         if (points.none { it.aboveRestKpa != null }) {
             Text("Waiting for pressure…", color = MonitorColors.warn, fontSize = s.sp(14f), fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center))
         }
+    }
+}
+
+/** Which axis labels to draw so none touch. Pure; unit-tested. */
+object AxisLabels {
+    /**
+     * [baselines] are where each label's text would sit (px, any order). Keeps a label only when it is at least
+     * [minGap] from every label kept and sits above [floor] (where the time labels start); the top one wins.
+     */
+    fun keep(baselines: List<Float>, minGap: Float, floor: Float): List<Boolean> {
+        val out = MutableList(baselines.size) { false }
+        val kept = mutableListOf<Float>()
+        baselines.indices.sortedBy { baselines[it] }.forEach { i ->
+            val y = baselines[i]
+            if (y <= floor && kept.all { kotlin.math.abs(it - y) >= minGap }) { out[i] = true; kept += y }
+        }
+        return out
     }
 }
 

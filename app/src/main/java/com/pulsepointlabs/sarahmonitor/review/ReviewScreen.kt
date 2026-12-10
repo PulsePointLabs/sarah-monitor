@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -473,10 +474,11 @@ fun ReviewScreen(
                 }
             } else {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SummaryCard(d, flags)
-                    DetailsCard(com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(d.session.details), category) { editingDetails = true }
+                    // 0.58: the charts first (it opened on a wall of pills with the charts below the fold).
                     charts()
                     viewBanner()
+                    SummaryCard(d, flags)
+                    DetailsCard(com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(d.session.details), category) { editingDetails = true }
                     episodesCard()
                     flagsCard()
                     EventsCard(d, selectedMarker, sessionId, onFocus = ::focus, onEdit = { editing = it }, onAdd = { addingAt = cursor ?: d.endMs }, onDelete = ::deleteMarker, inView = inView)
@@ -661,27 +663,32 @@ private fun Actions(
     fun buttons(m: () -> Modifier) {
         if (onResume != null) button("↻ Continue", "↻ Continue", com.pulsepointlabs.sarahmonitor.ui.Intent.Go, m(), filled = true, onClick = onResume)
         if (onJoin != null) button("⇤ Join previous", "⇤ Join", com.pulsepointlabs.sarahmonitor.ui.Intent.Caution, m(), onClick = onJoin)
-        button("✦ Ask AI", "✦ Ask AI", com.pulsepointlabs.sarahmonitor.ui.Intent.Primary, m(), onClick = onAskAi)
-        // One button, two exports.
-        Box(m()) {
+        button("✦ Ask Sarah", "✦ Ask Sarah", com.pulsepointlabs.sarahmonitor.ui.Intent.Primary, m(), onClick = onAskAi)
+        // 0.58: exports and Delete under one ⋮ (Delete sat one slip of the finger from Export), Delete last and in red.
+        Box {
             var open by remember { mutableStateOf(false) }
-            button("Export ▾", "Export ▾", com.pulsepointlabs.sarahmonitor.ui.Intent.Quiet, if (compact) Modifier.fillMaxWidth() else Modifier, onClick = { open = true })
+            Box(
+                Modifier.size(38.dp).background(MonitorColors.label.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
+                    .border(1.dp, MonitorColors.label.copy(alpha = 0.6f), RoundedCornerShape(10.dp)).clickable { open = true },
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Default.MoreVert, contentDescription = "Export or delete", tint = MonitorColors.label, modifier = Modifier.size(20.dp)) }
             androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 androidx.compose.material3.DropdownMenuItem(
-                    text = { Column { Text("CSV", fontSize = 15.sp, fontWeight = FontWeight.Bold); Text("One row per second", fontSize = 13.sp, color = MonitorColors.label) } },
+                    text = { Column { Text("Export CSV", fontSize = 15.sp, fontWeight = FontWeight.Bold); Text("One row per second", fontSize = 13.sp, color = MonitorColors.label) } },
                     onClick = { open = false; onCsv() }
                 )
                 androidx.compose.material3.DropdownMenuItem(
-                    text = { Column { Text("Research ZIP", fontSize = 15.sp, fontWeight = FontWeight.Bold); Text("Every sample, events, sensor log, README", fontSize = 13.sp, color = MonitorColors.label) } },
+                    text = { Column { Text("Export research ZIP", fontSize = 15.sp, fontWeight = FontWeight.Bold); Text("Every sample, events, sensor log, README", fontSize = 13.sp, color = MonitorColors.label) } },
                     onClick = { open = false; onResearch() }
+                )
+                androidx.compose.material3.HorizontalDivider(color = MonitorColors.panelBorder)
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("Delete session…", fontSize = 15.sp, color = MonitorColors.alarm, fontWeight = FontWeight.Bold) },
+                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MonitorColors.alarm) },
+                    onClick = { open = false; onDelete() }
                 )
             }
         }
-        Box(
-            Modifier.size(38.dp).background(MonitorColors.alarm.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
-                .border(1.dp, MonitorColors.alarm.copy(alpha = 0.7f), RoundedCornerShape(10.dp)).clickable(onClick = onDelete),
-            contentAlignment = Alignment.Center
-        ) { Icon(Icons.Default.Delete, contentDescription = "Delete session", tint = MonitorColors.alarm, modifier = Modifier.size(20.dp)) }
     }
     if (compact) Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { buttons { Modifier.weight(1f) } }
     else androidx.compose.foundation.layout.FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { buttons { Modifier } }

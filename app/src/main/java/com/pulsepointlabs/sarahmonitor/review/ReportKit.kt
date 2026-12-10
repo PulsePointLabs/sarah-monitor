@@ -48,7 +48,49 @@ fun FactChip(label: String?, value: String, color: Color, modifier: Modifier = M
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChipRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+    // 0.58: rows balanced (8 chips wrap 4 + 4, never 7 + 1 with one stranded on its own line).
+    androidx.compose.ui.layout.Layout(content, modifier) { measurables, c ->
+        val gap = 6.dp.roundToPx()
+        val loose = c.copy(minWidth = 0, minHeight = 0)
+        val placeables = measurables.map { it.measure(loose) }
+        val rows = ChipRows.balance(placeables.map { it.width }, if (c.hasBoundedWidth) c.maxWidth else Int.MAX_VALUE, gap)
+        val heights = rows.map { r -> r.maxOfOrNull { placeables[it].height } ?: 0 }
+        val width = if (c.hasBoundedWidth) c.maxWidth else rows.maxOfOrNull { r -> r.sumOf { placeables[it].width } + gap * (r.size - 1) } ?: 0
+        val height = heights.sum() + gap * (rows.size - 1).coerceAtLeast(0)
+        layout(width.coerceAtLeast(c.minWidth), height.coerceIn(c.minHeight, c.maxHeight)) {
+            var y = 0
+            rows.forEachIndexed { ri, r ->
+                var x = 0
+                r.forEach { i -> val p = placeables[i]; p.place(x, y + (heights[ri] - p.height) / 2); x += p.width + gap }
+                y += heights[ri] + gap
+            }
+        }
+    }
+}
+
+/** How a row of chips wraps. Pure; unit-tested. */
+object ChipRows {
+    /** Greedy wrap of [widths] at [max]: the rows, as indices. */
+    fun greedy(widths: List<Int>, max: Int, gap: Int): List<List<Int>> {
+        val rows = mutableListOf<MutableList<Int>>()
+        var used = 0
+        widths.forEachIndexed { i, w ->
+            if (rows.isEmpty() || (rows.last().isNotEmpty() && used + gap + w > max)) { rows += mutableListOf<Int>(); used = 0 }
+            used += (if (rows.last().isEmpty()) 0 else gap) + w
+            rows.last() += i
+        }
+        return rows
+    }
+
+    /** As few rows as greedy wrapping needs, but as even as possible: the narrowest width that still needs no more rows. */
+    fun balance(widths: List<Int>, max: Int, gap: Int): List<List<Int>> {
+        if (widths.isEmpty()) return emptyList()
+        val want = greedy(widths, max, gap)
+        if (want.size <= 1) return want
+        var lo = widths.max(); var hi = max
+        while (lo < hi) { val mid = (lo + hi) / 2; if (greedy(widths, mid, gap).size <= want.size) hi = mid else lo = mid + 1 }
+        return greedy(widths, lo, gap)
+    }
 }
 
 /** Label / value rows in two columns (details, quality): never a run of dot-joined text. */

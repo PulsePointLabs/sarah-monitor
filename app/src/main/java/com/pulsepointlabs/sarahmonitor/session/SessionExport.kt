@@ -320,7 +320,7 @@ object SessionExport {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { context.startActivity(Intent(base).setPackage(CHATGPT_PACKAGE)) }.onFailure {
-            runCatching { context.startActivity(Intent.createChooser(base, "Ask AI about this session")) }.onFailure {
+            runCatching { context.startActivity(Intent.createChooser(base, "Ask Sarah about this session")) }.onFailure {
                 Toast.makeText(context, "No app available to share this session", Toast.LENGTH_SHORT).show()
             }
         }

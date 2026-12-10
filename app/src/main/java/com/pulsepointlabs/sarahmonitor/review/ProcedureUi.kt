@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -86,12 +88,16 @@ private fun PTiles(tiles: List<Triple<String, String, Color>>) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             tiles.chunked(cols).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    row.forEach { (label, value, c) ->
+                    row.forEach { (raw, value, c) ->
+                        val (label, n) = SampleCount.split(raw)
                         Column(
                             Modifier.weight(1f).background(c.copy(alpha = 0.10f), RoundedCornerShape(10.dp)).border(1.dp, c.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
-                            Text(label, color = MonitorColors.label, fontSize = 13.sp, maxLines = 1)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(label, color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                                n?.let { NBadge(it) }
+                            }
                             Text(value, color = c, fontSize = if (value.length > 11) 18.sp else 26.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 2)
                         }
                     }
@@ -104,12 +110,31 @@ private fun PTiles(tiles: List<Triple<String, String, Color>>) {
 
 @Composable
 private fun PChip(text: String, c: Color) {
-    Text(text, color = c, fontSize = 13.sp, modifier = Modifier.background(c.copy(alpha = 0.12f), RoundedCornerShape(8.dp)).border(1.dp, c.copy(alpha = 0.5f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
+    val (label, n) = SampleCount.split(text)
+    Row(
+        Modifier.background(c.copy(alpha = 0.12f), RoundedCornerShape(8.dp)).border(1.dp, c.copy(alpha = 0.5f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(label, color = c, fontSize = 13.sp)
+        n?.let { NBadge(it) }
+    }
 }
 
+/** 0.58: how many it's based on, as a small gray badge (was "(n=2)" inside every pill). */
 @Composable
-private fun SmallN(n: Int) {
-    if (n < ProcedureTrends.SMALL_N) Text("Trend, not proof: n = $n so far.", color = MonitorColors.warn, fontSize = 13.sp)
+private fun NBadge(n: Int) {
+    Text(
+        "$n", color = MonitorColors.label, fontSize = 13.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.background(MonitorColors.label.copy(alpha = 0.16f), RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 1.dp)
+            .semantics { contentDescription = "based on $n" }
+    )
+}
+
+
+/** "HR rise +12 (n=3)" → "HR rise +12" and 3. Pure; unit-tested. */
+object SampleCount {
+    private val N = Regex("\\s*\\(n=(\\d+)\\)")
+    fun split(text: String): Pair<String, Int?> = N.find(text)?.let { m -> text.removeRange(m.range).trim() to m.groupValues[1].toInt() } ?: (text to null)
 }
 
 // ---- Procedure ---------------------------------------------------------------------------------------------------
@@ -346,8 +371,12 @@ fun TrendsTab(t: ProcedureTrends?) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (t == null) { Text("Working out trends across your sessions…", color = MonitorColors.label, fontSize = 15.sp); return@Column }
         PCard("Across your last ${t.sessions} session${if (t.sessions == 1) "" else "s"}") {
-            Text("Every number shows how many it's based on (n). A handful of sessions shows a trend to watch, not proof.", color = MonitorColors.label, fontSize = 15.sp, lineHeight = 21.sp)
-            SmallN(t.sessions)
+            // 0.58: said once, here (it repeated under every block).
+            Text(
+                "The small gray number on each item is how many it's based on." +
+                    (if (t.sessions < ProcedureTrends.SMALL_N) " With ${t.sessions} so far, these are trends to watch, not proof." else ""),
+                color = MonitorColors.label, fontSize = 15.sp, lineHeight = 21.sp
+            )
         }
         if (t.methods.isNotEmpty()) PCard("How you stimulate") {
             MethodBars(t, Modifier.fillMaxWidth().height((44 * t.methods.size + 20).dp))
@@ -361,7 +390,6 @@ fun TrendsTab(t: ProcedureTrends?) {
                         m.nearPer10Min?.let { PChip("near climax %.1f per 10 min (n=${m.segments})".format(it), ClimaxPink) }
                         PChip("climaxes ${m.climaxes} (n=${m.segments})", ClimaxPink)
                     }
-                    SmallN(m.segments)
                 }
             }
         }
@@ -369,7 +397,6 @@ fun TrendsTab(t: ProcedureTrends?) {
             t.combos.chunked(2).forEach { pair ->
                 Text(pair.joinToString(" vs ") { it.label }, color = MonitorColors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 pair.forEach { c ->
-                    Text(c.label + " (n=${c.sessions})", color = MonitorColors.label, fontSize = 13.sp)
                     PTiles(listOf(
                         Triple("Climaxed (n=${c.sessions})", "${c.climaxes} of ${c.sessions}", ClimaxPink),
                         Triple("Time to climax (n=${c.timeToClimaxN})", c.timeToClimaxMin?.let { "${it.roundToInt()} min" } ?: "--", ClimaxPink),
@@ -377,7 +404,6 @@ fun TrendsTab(t: ProcedureTrends?) {
                         Triple("Near-climax notes (n=${c.sessions})", c.nearPerSession?.let { "%.1f".format(it) } ?: "--", MonitorColors.load)
                     ))
                 }
-                SmallN(pair.minOf { it.sessions })
             }
         }
         if (t.landmarks.isNotEmpty()) PCard("Landmarks: this time vs before") {
@@ -409,7 +435,7 @@ private fun MethodBars(t: ProcedureTrends, modifier: Modifier) {
         val left = t.methods.maxOf { paint.measureText(cap(it.method)) } + 12f
         val hi = max(t.methods.mapNotNull { it.hrRise }.maxOrNull() ?: 0.0, 10.0).toFloat()
         val rowH = (size.height - 20f) / t.methods.size
-        fun label(m: com.pulsepointlabs.sarahmonitor.session.MethodTrend) = (m.hrRise?.let { "HR ${signed(it)}" } ?: "HR --") + "  n=${m.hrRiseN}"
+        fun label(m: com.pulsepointlabs.sarahmonitor.session.MethodTrend) = (m.hrRise?.let { "HR ${signed(it)}" } ?: "HR --") + "  (${m.hrRiseN})"
         val room = t.methods.maxOf { paint.measureText(label(it)) } + 16f
         t.methods.forEachIndexed { i, m ->
             val y = i * rowH + rowH / 2

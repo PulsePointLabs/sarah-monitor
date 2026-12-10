@@ -74,6 +74,13 @@ object MonitorHub {
     val sessionDetails: StateFlow<com.pulsepointlabs.sarahmonitor.session.SessionDetails> = _sessionDetails
     /** Set when a session stops that should get a wrap-up (sexual / exploration): the stopped session's id. */
     val wrapUp = MutableStateFlow<String?>(null)
+    /** 0.58: a recording with nothing arriving: "End the session?" (see [com.pulsepointlabs.sarahmonitor.session.OrphanWatch]). */
+    val endAsk = MutableStateFlow<com.pulsepointlabs.sarahmonitor.session.OrphanWatch.Ask?>(null)
+    @Volatile private var keptUntil = 0L
+    /** He answered "Keep going". */
+    fun keepRecording() { keptUntil = System.currentTimeMillis() + com.pulsepointlabs.sarahmonitor.session.OrphanWatch.KEEP_MS; endAsk.value = null }
+    /** He answered "End it": ends where the data stopped. */
+    fun endOrphan() { val a = endAsk.value; endAsk.value = null; if (recorder.active.value != null) stopSession(false, a?.lastDataAt?.let { maxOf(it, recorder.active.value?.startTimeMs ?: it) }) {} }
     /** Setup prepared ahead of an OBS recording: the session starts with it when OBS starts recording. */
     data class PendingSetup(val category: com.pulsepointlabs.sarahmonitor.session.SessionCategory, val details: com.pulsepointlabs.sarahmonitor.session.SessionDetails)
     val pendingSetup = MutableStateFlow<PendingSetup?>(null)
@@ -266,11 +273,15 @@ object MonitorHub {
                     e.parsedBy != "claude" -> "\n(sorted by keywords: Claude ${com.pulsepointlabs.sarahmonitor.core.ClaudeText.lastProblem ?: "unavailable"})"
                     else -> ""
                 }
-                // In-app banner while the app is in front; the system toast only when it isn't (e.g. OBS in front on DeX).
-                if (com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings.appInFront.value) {
-                    val askClimax = (e.types.any { it in CLIMAX_TYPES }) && !plainClimax
-                    // "I reached orgasm" after the fact: it's placed at the climax; offer the wrap-up instead of Undo.
-                    val wrapUpOffer = e.types.any { it in CLIMAX_TYPES } && com.pulsepointlabs.sarahmonitor.session.VoiceCommand.afterTheFact(raw)
+                val askClimax = (e.types.any { it in CLIMAX_TYPES }) && !plainClimax
+                // "I reached orgasm" after the fact: it's placed at the climax; offer the wrap-up instead of Undo.
+                val wrapUpOffer = e.types.any { it in CLIMAX_TYPES } && com.pulsepointlabs.sarahmonitor.session.VoiceCommand.afterTheFact(raw)
+                // 0.58: the small pill at the bottom says what was saved and how it was tagged, then goes. The big banner
+                // covered the screen mid-session; it's kept only when there's a question for him (climax? wrap-up?) or
+                // the pill is already gone.
+                val inPill = !askClimax && !wrapUpOffer && com.pulsepointlabs.sarahmonitor.session.ListenState.filed("$filed|${e.note}")
+                if (inPill) Unit
+                else if (com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings.appInFront.value) {
                     val sid = recorder.active.value?.id
                     val foot = listOfNotNull(
                         if (askClimax) "Climax? Tap Yes on the Phase card." else null,
@@ -283,8 +294,8 @@ object MonitorHub {
                         chips = com.pulsepointlabs.sarahmonitor.ui.noticeChips(typeLabel, bucketChip, numbers),
                         reply = e.answer, event = true, voice = true
                     )
-                } else if (!com.pulsepointlabs.sarahmonitor.session.ListenState.filed("Logged · $filed")) android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    // 0.53: the listening pill says what was filed when it's up; this toast only when it isn't.
+                } else android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    // The pill was gone and the app isn't in front: a toast says what was filed.
                     android.widget.Toast.makeText(appContext, "✓ Sarah logged: $filed\n“${e.note}”$how", android.widget.Toast.LENGTH_LONG).show()
                 }
             },
@@ -362,6 +373,26 @@ object MonitorHub {
                 }
                 if (set != _sensorsInUse.value) _sensorsInUse.value = set
                 delay(2_000L)
+            }
+        }
+        // 0.58: a recording nobody is in (app restarted mid-session, strap left off): ask, then end it at the last data.
+        scope.launch {
+            while (isActive) {
+                delay(30_000L)
+                val s = recorder.active.value
+                if (s == null) { endAsk.value = null; continue }
+                val beat = heart.value.updatedAtMs
+                val saved = runCatching { recorder.lastDataAt(s.id) }.getOrNull()
+                val last = listOfNotNull(beat, saved).maxOrNull()
+                when (val st = com.pulsepointlabs.sarahmonitor.session.OrphanWatch.step(s.id, s.startTimeMs, last, System.currentTimeMillis(), endAsk.value, keptUntil)) {
+                    com.pulsepointlabs.sarahmonitor.session.OrphanWatch.Step.Fine -> if (endAsk.value != null) endAsk.value = null
+                    is com.pulsepointlabs.sarahmonitor.session.OrphanWatch.Step.AskNow -> endAsk.value = st.ask
+                    is com.pulsepointlabs.sarahmonitor.session.OrphanWatch.Step.EndNow -> {
+                        endAsk.value = null
+                        DiagnosticsStore.breadcrumb(app, "session", "Ended a recording with no data since ${java.util.Date(st.at)}")
+                        if (recorder.active.value?.id == s.id) stopSession(false, maxOf(st.at, s.startTimeMs)) {}
+                    }
+                }
             }
         }
         // Climax logic follows what the session involves (a procedure without a sexual activity has none).
@@ -487,6 +518,7 @@ object MonitorHub {
                     shallow = resp.breathShallow
                 ))
                 _stress.value = st
+                ArousalContext.refresh()
                 stressVoice.onStress(reading.timestampMs, st, stressQuietReason(category, resp))
                 sleepEngine.onBreath(resp.breathsPerMin)
                 recorder.onHeart(snapshot, heartEngine.lastRr, st.score, resp.breathsPerMin,
@@ -838,6 +870,8 @@ object MonitorHub {
         if (!liveOrArmed() && StressVoiceSettings.onlyRecording.value) return "Waiting for a recording"
         // 0.53.1: strap off the chest: no reading of his to talk about.
         if (_heart.value.contact == false) return "The strap isn't on skin"
+        // 0.58: he said he's aroused (watching porn, turned on...): a tight HRV is arousal, not stress.
+        if (ArousalContext.active.value != null) return "Quiet: you said you're aroused"
         // Masturbation or sex is part of this session (whatever its type): arousal reads as stress, so she stays out of it.
         if (category != null && com.pulsepointlabs.sarahmonitor.session.Activity.climaxLogic(category, _sessionDetails.value)) return "Quiet in sexual sessions"
         return when (category) {

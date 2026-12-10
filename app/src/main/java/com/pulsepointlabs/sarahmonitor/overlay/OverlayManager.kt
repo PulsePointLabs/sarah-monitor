@@ -559,7 +559,9 @@ class OverlayManager(private val base: Context) {
                     ) {
                         when {
                             kind.card == null -> PlusButton()
-                            mini -> MiniOverlay(kind, compact = profile == OverlayProfile.Phone, alignWith = pills, modifier = Modifier.fillMaxSize()) { fitMini(kind, it) }
+                            // 0.58: minimized = name, number, arrow and word on every screen (the unit and a second reading made
+                            // DeX pills as wide as a tile).
+                            mini -> MiniOverlay(kind, compact = true, alignWith = pills, modifier = Modifier.fillMaxSize()) { fitMini(kind, it) }
                             // One look at every size: it grows (bigger number, more readings, a bigger trend)
                             // instead of switching to a different card.
                             else -> TinyOverlay(kind, Modifier.fillMaxSize())

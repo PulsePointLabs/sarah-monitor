@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -97,7 +98,7 @@ class ListeningOverlay(private val base: Context, private val scope: CoroutineSc
         scope.launch {
             ListenState.state.collectLatest { s ->
                 when (s.phase) {
-                    Phase.Done -> { delay(ListenState.DONE_MS); ListenState.offIfStill(s.seq) }
+                    Phase.Done -> { delay(if (s.doneText != null) ListenState.SAVED_MS else ListenState.DONE_MS); ListenState.offIfStill(s.seq) }
                     Phase.Working -> { delay(ListenState.WORKING_MAX_MS); ListenState.offIfStill(s.seq) }
                     Phase.Heard -> { delay(15_000L); ListenState.offIfStill(s.seq) }
                     else -> Unit
@@ -131,7 +132,7 @@ class ListeningOverlay(private val base: Context, private val scope: CoroutineSc
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             // Phone: above the chat box and the navigation bar. DeX: just above the taskbar.
-            y = ((if (big) 40 else 104) * density).roundToInt()
+            y = ((if (big) 24 else 96) * density).roundToInt()
             title = "Sarah listening"
         }
         val o = PillOwner().also { it.start() }
@@ -188,10 +189,11 @@ fun ListeningPillHost(big: Boolean, modifier: Modifier = Modifier) {
  */
 @Composable
 fun ListeningPill(s: ListenState.State, working: String, big: Boolean, animate: Boolean = true) {
-    val h = if (big) 56.dp else 48.dp
-    val ring = if (big) 34.dp else 28.dp
-    val title = if (big) 17.sp else 15.sp
-    val small = if (big) 14.sp else 13.sp
+    // 0.58: small and out of the way (the old one was tall and wide enough to cover controls).
+    val h = if (big) 44.dp else 40.dp
+    val ring = if (big) 24.dp else 22.dp
+    val title = if (big) 15.sp else 14.sp
+    val small = 13.sp
     val left = if (s.phase == Phase.Listening) ListenState.secondsLeft(s.quietMs, s.needMs) else null
     val fraction = if (s.phase == Phase.Listening) ListenState.ringFraction(s.quietMs, s.needMs) else 1f
     val accent by animateColorAsState(
@@ -217,39 +219,36 @@ fun ListeningPill(s: ListenState.State, working: String, big: Boolean, animate: 
             .clickable(tap, indication = null, enabled = s.phase == Phase.Listening) {
                 ListenState.keepListening(); tappedAt = System.currentTimeMillis()
             }
-            .height(h)
-            .widthIn(min = if (big) 220.dp else 180.dp, max = if (big) 420.dp else 320.dp)
-            .padding(start = 10.dp, end = 18.dp)
+            .heightIn(min = h)
+            .widthIn(min = 120.dp, max = if (big) 380.dp else 300.dp)
+            .padding(start = 9.dp, end = 14.dp)
             .semantics { contentDescription = "Sarah is " + phaseWords(s, working) },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (big) 12.dp else 10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         PillRing(s, fraction, accent, ring, animate)
         Column(Modifier.weight(1f, fill = false)) {
             AnimatedContent(phaseTitle(s, working), transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) }, label = "pillTitle") { t ->
                 Text(t, color = MonitorColors.text, fontSize = title, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
+            // One small line under the title, only when it says something: the last seconds of a pause, or the note that was saved.
             val sub = when {
                 plus -> "More time to talk"
-                s.phase == Phase.Listening && left != null -> "Stopping in ${"%.0f".format(kotlin.math.ceil(left))} s · tap for more"
-                s.phase == Phase.Done -> s.doneText
+                s.phase == Phase.Listening && left != null && left <= 4.0 -> "${"%.0f".format(kotlin.math.ceil(left))} s · tap for more"
+                s.phase == Phase.Done -> ListenState.savedParts(s.doneText)?.second?.let { "“$it”" }
                 else -> null
             }
-            if (sub != null) Text(sub, color = if (plus) MonitorColors.good else MonitorColors.label, fontSize = small, maxLines = 1)
-        }
-        if (s.phase == Phase.Listening && s.startedAt > 0) {
-            var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-            if (animate) LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(500L) } }
-            Text(ListenState.elapsed(now - s.startedAt), color = MonitorColors.dim, fontSize = small, fontWeight = FontWeight.Medium)
+            if (sub != null) Text(sub, color = if (plus) MonitorColors.good else MonitorColors.label, fontSize = small, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
     }
 }
 
 private fun phaseTitle(s: ListenState.State, working: String): String = when (s.phase) {
-    Phase.Listening -> if (s.answering) "Listening for your answer" else if (s.quietMs >= ListenState.SHOW_COUNTDOWN_AFTER_MS) "Still listening" else "Listening"
+    Phase.Listening -> if (s.answering) "Your answer…" else "Listening"
     Phase.Heard -> "Got it"
-    Phase.Working -> working.takeIf { it.endsWith("…") && it.length <= 32 && !it.startsWith("Listening") } ?: "Working on it…"
-    Phase.Done -> "Got it"
+    Phase.Working -> "Saving…"
+    Phase.Done -> ListenState.savedParts(s.doneText)?.first?.let { "Saved · $it" } ?: "Got it"
     Phase.Off -> ""
 }
 

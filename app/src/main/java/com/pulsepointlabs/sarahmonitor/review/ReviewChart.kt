@@ -509,11 +509,13 @@ private fun DrawScope.drawChart(
     val tickCount = ((bottom - top) / (labelPx * 1.8f)).toInt().coerceIn(1, 4)
     // Axis and reference labels are drawn last, on a dark backing, so a line never runs through them (0.55).
     val tags = mutableListOf<() -> Unit>()
-    niceTicks(lo, hi, tickCount).forEach { v ->
+    val ticks = niceTicks(lo, hi, tickCount)
+    val keep = com.pulsepointlabs.sarahmonitor.ui.AxisLabels.keep(ticks.map { yFor(it) - 3f * density }, labelPx * 1.25f, Float.MAX_VALUE)
+    ticks.forEachIndexed { i, v ->
         val y = yFor(v)
         drawLine(MonitorColors.trendGrid, Offset(left, y), Offset(right, y), strokeWidth = 1f)
         val text = com.pulsepointlabs.sarahmonitor.session.SessionAnalysis.num(v, if (span < 4 && decimals > 0) 1 else 0)
-        tags += { drawTag(text, left + 3f * density, y - 3f * density, MonitorColors.label.toArgb(), labelSp) }
+        if (keep[i]) tags += { drawTag(text, left + 3f * density, y - 3f * density, MonitorColors.label.toArgb(), labelSp) }
     }
     if (showTimeAxis) {
         timeTicks(vp.startMs, vp.endMs).forEach { t ->

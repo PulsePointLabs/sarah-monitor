@@ -97,6 +97,7 @@ fun levelColor(level: Int): Color = when (level) {
     1 -> MonitorColors.rmssd
     2 -> MonitorColors.load
     3 -> MonitorColors.alarm
+    StateWord.AROUSED -> com.pulsepointlabs.sarahmonitor.response.ClimaxPink
     else -> MonitorColors.label
 }
 
@@ -459,12 +460,13 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
         OverlayKind.Stress -> {
             val st by MonitorHub.stress.collectAsState()
             val recent by MonitorHub.recent.collectAsState()
+            val aroused by com.pulsepointlabs.sarahmonitor.core.ArousalContext.active.collectAsState()
             // Fixed slots: a missing driver shows "--" instead of reshuffling the readings.
             val slots = StressComponent.slots(st.components, ctx.tension)
             val t = recent.trend(Metric.Stress).takeIf { st.score != null }
             Live(
                 shape, StressColor, st.score?.toString() ?: "--", numberColor(st.score != null, t), t,
-                word = StateWords.stress(st.score),
+                word = StateWords.stress(st.score, aroused != null),
                 chips = StressChips.KEYS.associate { (key, label) ->
                     val score = slots.firstOrNull { it.key == key }?.score
                     label to ChipValue(score?.toString() ?: "--", StateWords.stress(score).color())

@@ -63,6 +63,23 @@ data class ClimaxReport(
 }
 
 /** A logged moment with what the body was doing around it. */
+/**
+ * 0.58: does his own mark agree with the detector's phase at that moment? His "near climax" sat beside "Phase: Building"
+ * and the page contradicted itself. null = the mark says nothing about the phase. Pure; unit-tested.
+ */
+object MomentPhase {
+    fun agrees(types: Set<String>, phase: com.pulsepointlabs.sarahmonitor.response.ResponsePhase?): Boolean? {
+        val implied = when {
+            "orgasm" in types || "ejaculation" in types -> setOf(com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Climax)
+            "near" in types -> with(com.pulsepointlabs.sarahmonitor.response.ResponsePhase.entries) { filter { it.name in setOf("Approaching", "EasingOff", "Plateau", "Climax") }.toSet() }
+            "plateau" in types -> com.pulsepointlabs.sarahmonitor.response.ResponsePhase.entries.filter { it.name in setOf("Plateau", "Approaching") }.toSet()
+            "resolution" in types -> setOf(com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Recovery)
+            else -> return null
+        }
+        return phase != null && phase in implied
+    }
+}
+
 data class Moment(
     val marker: MarkerEntity,
     val phase: ResponsePhase?,

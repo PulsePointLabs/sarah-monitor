@@ -422,6 +422,7 @@ Put each circle on the actual structure. If you can't place one accurately, leav
             })
             .put("this_session_notes", ProcedureLog.timeline(events, resp.sessionStartMs, now, max = 30))
             .apply { com.pulsepointlabs.sarahmonitor.core.WhatHesDoing.forSarah(events, now)?.let { put("what_he_is_doing", it) } }
+            .apply { com.pulsepointlabs.sarahmonitor.core.ArousalContext.forSarah(now)?.let { put("arousal_context", it) } }
             .apply {
                 // The note he just made is already in the list; the one before it is what "since last time" means.
                 events.maxByOrNull { it.timestampMs }

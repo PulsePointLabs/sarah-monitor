@@ -122,6 +122,13 @@ object VoiceCommand {
     private val RULES: List<Pair<Regex, Pair<String, String>>> = listOf(
         // The pressure sensor itself (not a session device): "the probe slipped out", "re-seating the sensor".
         Regex("\\b(probe|sensor|civet)\\b.{0,40}\\b(slip(?:ped|ping|s)?|fell|fall(?:ing|s)?|came|com(?:e|ing) out|moved|dislodg|deflat|re-?seat|re-?inflat|pop(?:ped)?)|\\b(slip(?:ped)?|re-?seat(?:ed|ing)?|re-?inflat(?:ed|ing)?)\\b.{0,30}\\b(probe|sensor|civet)\\b") to ("sensor_issue" to "general"),
+        // 0.58, like Sarah v1's video-sync tagging: what he's doing to himself is stimulation (with the erection or
+        // finding alongside when he names one), and settling in on the table is a position change, not a symptom.
+        Regex("\\b(strok(?:e|es|ing|ed)|jerk(?:ing)? off|masturbat\\w*|(?:with|using) (?:my |the )?(?:fingers?|fingertips|hand|palm|sleeve|vibrator|toy|wand)|sleeve|vibrat\\w*|fleshlight|wand|frenulum|corona|along the shaft|mid-?shaft|firmer touch|lighter touch)") to ("stimulation" to "stimulation"),
+        Regex("\\b(erection (?:is )?(?:beginning|starting|building|developing|forming|coming|returning|full|partial)|(?:full|partial|half|firm|moderate|strong|weak|good|decent|solid) erection|(?:mostly|fully|partially|half|semi|getting|becoming|become|get) erect\\b|getting hard|semi-?hard|half[- ]hard|rock hard|fully hard|boner|chub|ehs ?[1-4])") to ("erection" to "body_finding"),
+        Regex("\\bpreseminal") to ("finding" to "body_finding"),
+        Regex("\\b(recovering|coming down|afterglow|post-?orgasm|after (?:the )?(?:orgasm|climax))") to ("resolution" to "resolution"),
+        Regex("\\b(position(?:ing|ed)? (?:myself|me)|reposition(?:ing|ed)?|(?:on|onto|off) the (?:exam )?table|lithotomy|semi-?fowler|supine|lying (?:back|down)|lay(?:ing)? back|sitting up|sat up|propped|pillow|getting comfortable|for comfort|footrests?|stirrups?)") to ("position" to "activity"),
         // What he took, how he feels, what he's doing (the all-day log).
         Regex("\\b(indica|sativa|weed|cannabis|marijuana|thc|edible|gumm(?:y|ies)|beers?|wine|liquor|whiske?y|bourbon|vodka|drunk|buzzed|tipsy|coffee|caffeine|espresso|energy drink|cold brew|nicotine|vape|vaping|zyns?|cigarettes?|medication|meds)\\b") to ("substance" to "substance_use"),
         Regex("\\b(relax(?:ed|ing)?|calm|anxious|anxiety|stressed|irritable|tired|exhausted|wired|overstimulated|jittery|focused|foggy|content|happy|sad|down|chill|mellow|intoxicated|stoned|high|sleepy|restless)\\b") to ("state" to "mood"),
@@ -208,7 +215,7 @@ object VoiceCommand {
      * (Before 0.36 "near climax" logged an orgasm and wrecked the session.) Pure; unit-tested.
      */
     fun guardClimax(command: String, types: Set<String>, allowed: Set<String>): Set<String> {
-        val c = command.lowercase().replace('’', '\'')
+        val c = preseminal(command.lowercase().replace('’', '\''))
         val explicit = explicitClimax(c)
         val words = CLIMAX_WORD.findAll(c).toList()
         val plain = words.any { !qualified(c, it.range) }
@@ -233,9 +240,18 @@ object VoiceCommand {
         GearType.Lubricant to Regex("\\b(lube|lubricant)\\b"), GearType.Vibrator to Regex("\\b(vibrator|wand)\\b")
     )
 
+    // 0.58 (checked on his real notes): "pre-ejaculate at the meatus" is a body finding, not a climax or near climax.
+    private val PRE_EJACULATE = Regex("\\bpre-?\\s?(?:ejaculat\\w*|cum|seminal)|\\bprecum\\b")
+    private fun preseminal(lower: String) = lower.replace(PRE_EJACULATE, "preseminal fluid")
+    // "I have not started masturbating", "not touching yet": no stimulation in that sentence.
+    private val STIM_NOT = Regex("\\b(?:not|haven't|have not|hasn't|didn't|no|before)\\b[^.,;!?]{0,25}\\b(?:start\\w*|strok\\w*|masturbat\\w*|touch\\w*|stimulat\\w*)")
+
     fun parseLocal(command: String, allowed: Set<String>, gear: List<GearItem>): SpokenEvent {
-        val lower = command.lowercase()
-        val hits = RULES.filter { (r, _) -> r.containsMatchIn(lower) }.map { it.second }.filter { it.first in allowed }
+        val lower = preseminal(command.lowercase().replace('’', '\''))
+        val sentences = lower.split(Regex("(?<=[.!?;])\\s+"))
+        val hits = RULES.filter { (r, t) ->
+            if (t.first == "stimulation") sentences.any { it.isNotBlank() && r.containsMatchIn(it) && !STIM_NOT.containsMatchIn(it) } else r.containsMatchIn(lower)
+        }.map { it.second }.filter { it.first in allowed }
         // Nothing matched: a plain Event. (Falling back to the first offered type filed everything in a sexual
         // session as a Symptom.)
         val types = SensorPlacement.fix(guardClimax(command, hits.map { it.first }.distinct().take(3).toSet().ifEmpty { setOf("event") }, allowed), command, allowed)
@@ -331,7 +347,7 @@ This session is: ${sessionType ?: "not stated"}. Pick types that fit this kind o
 Allowed event types (id: label — what it means):
 ${allowed.joinToString("\n") { "- ${it.id}: ${it.label}" + (it.hint.takeIf { h -> h.isNotBlank() }?.let { h -> " — $h" } ?: "") }}
 Climax rules (these matter most): use orgasm or ejaculation ONLY when he says a climax IS happening right now or just happened ("I'm cumming", "orgasm now", "I came"). Near, close, almost, about to, getting there, not yet, backing off, easing off = near, never orgasm. His near-climax builds are involuntary (they ease off on their own); never call them edging. Talking about climaxes or near-climaxes in general ("I have near-climax episodes") is a note, not a climax or near event. Erection words ("near full erection", "getting hard") are about the erection (finding), not near climax.
-Choosing types: read the whole note for what he means, not single words. Pick the one type that best fits; add a second (at most three) only when the note clearly covers two different things, for example what he is doing and how he feels ("getting ready to resume chores, feeling fairly relaxed" = activity + state). Never use recovery for simply feeling relaxed or calm. Substance use (cannabis such as indica or sativa, alcohol such as beer, caffeine, nicotine, a medication) is substance, including how strongly he feels it ("feeling pretty buzzed from the beer", "overstimulated from the caffeine" = substance + state); note what it is in "measures".
+Choosing types: read the whole note for what he means, not single words. Pick the one type that best fits; add a second (at most three) only when the note clearly covers two different things, for example what he is doing and how he feels ("getting ready to resume chores, feeling fairly relaxed" = activity + state). Never use recovery for simply feeling relaxed or calm. Tag every part of the note, the way his earlier Sarah's video review did: "erection starting to build, stroking gently along the shaft with my fingertips" = stimulation + erection; "positioning myself on the table to get comfortable" = position (never symptom); "switching to the sleeve, feeling warm at the base" = stimulation + sensation. Substance use (cannabis such as indica or sativa, alcohol such as beer, caffeine, nicotine, a medication) is substance, including how strongly he feels it ("feeling pretty buzzed from the beer", "overstimulated from the caffeine" = substance + state); note what it is in "measures".
 Devices in use (id: label): ${gear.joinToString("; ") { "${it.id}: ${it.label}" }.ifBlank { "none" }}.
 The CIVET rectal pressure probe/sensor is the measuring instrument, not one of these devices: if he is talking about the probe, the sensor or a balloon without naming the catheter, set "device" to null. Putting the sensor in, seating or inflating it, and deflating or taking it out as planned is "sensor_placement" ("inserting the sensor", "sensor fully inserted and inflated", "removing the sensor"): routine, never a problem. Use "sensor_issue" (if allowed) ONLY when something went wrong: it slipped, moved, fell or came out by itself, lost air, or had to be re-seated or re-inflated. Notes about lube, prep or the sensor are getting ready, not stimulation: give them no "stim_method" or "activity" stroking.
 Buckets: ${BUCKETS.joinToString(", ")}.

@@ -120,6 +120,9 @@ class SessionRecorder(context: Context, private val scope: CoroutineScope) {
         live
     }
 
+    /** When the session last got any data (saved or still buffered), or null for none. */
+    suspend fun lastDataAt(id: String): Long? = withContext(Dispatchers.IO) { dao.lastDataAt(id) }
+
     /** Saves a session's details (live or past) without racing the summary refresh. */
     suspend fun updateDetails(id: String, json: String?) = withContext(Dispatchers.IO) { mutex.withLock { dao.setDetails(id, json) } }
 
@@ -416,8 +419,11 @@ object MarkerTypes {
         Type("question", "Asked Sarah", Group.Voice, "a question for Sarah")
     )
 
-    /** Offered in every session type: what he took and how he feels matter whatever the session. */
-    private val EVERYWHERE = setOf("event", "substance", "state", "symptom")
+    /**
+     * Offered in every session type: what he took and how he feels matter whatever the session. 0.58: so does how he's
+     * positioned (exam table, semi-Fowler, lithotomy): "positioning myself on the table" was filed as a plain event.
+     */
+    private val EVERYWHERE = setOf("event", "substance", "state", "symptom", "position")
     fun inGroup(group: Group): List<Type> = all.filter { it.group == group }
 
     /** Types offered for a session with these groups: its own groups, the sensor types, and substance / feeling / symptom. */

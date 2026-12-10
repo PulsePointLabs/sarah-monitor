@@ -244,6 +244,9 @@ interface SessionDao {
     @Query("DELETE FROM markers WHERE id = :id") suspend fun deleteMarker(id: String)
 
     @Query("SELECT * FROM hr_samples WHERE sessionId = :id ORDER BY timestampMs") suspend fun getHr(id: String): List<HrSampleEntity>
+    /** 0.58: when a session last got anything (beats, pressure, a note), to catch one left running. */
+    @Query("SELECT MAX(t) FROM (SELECT MAX(timestampMs) AS t FROM hr_samples WHERE sessionId = :id UNION ALL SELECT MAX(timestampMs) FROM pelvic_samples WHERE sessionId = :id UNION ALL SELECT MAX(timestampMs) FROM markers WHERE sessionId = :id)")
+    suspend fun lastDataAt(id: String): Long?
     @Query("SELECT * FROM rr_samples WHERE sessionId = :id ORDER BY timestampMs, id") suspend fun getRr(id: String): List<RrEntity>
     @Query("SELECT * FROM pelvic_samples WHERE sessionId = :id ORDER BY timestampMs") suspend fun getPelvic(id: String): List<PelvicSampleEntity>
     @Query("SELECT * FROM markers WHERE sessionId = :id ORDER BY timestampMs") suspend fun getMarkers(id: String): List<MarkerEntity>

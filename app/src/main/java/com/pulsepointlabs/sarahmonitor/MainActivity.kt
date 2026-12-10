@@ -92,6 +92,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -511,6 +512,13 @@ private fun MonitorScreen(
             )
             if (!focusMode) Spacer(Modifier.size(8.dp))
             val openReview = reviewId
+            // 0.58: strap off = one banner with a Connect button, and the live boards dim (instead of every card
+            // saying something different).
+            val strap = com.pulsepointlabs.sarahmonitor.ui.rememberStrap()
+            val liveBoard = openReview == null && screen in setOf(Screen.Monitor, Screen.Response)
+            if (liveBoard) com.pulsepointlabs.sarahmonitor.ui.StrapBanner(strap, onSetUp = { screen = Screen.Settings; reviewId = null },
+                Modifier.padding(bottom = if (strap == com.pulsepointlabs.sarahmonitor.ui.Strap.Live) 0.dp else 8.dp))
+            val boardAlpha = if (liveBoard && strap != com.pulsepointlabs.sarahmonitor.ui.Strap.Live) 0.55f else 1f
             when {
                 focusMode && screen == Screen.Kegel -> com.pulsepointlabs.sarahmonitor.kegel.KegelScreen(Modifier.fillMaxSize(), focusOnly = true)
                 !focusMode && openReview != null -> ReviewScreen(
@@ -525,7 +533,7 @@ private fun MonitorScreen(
                     arranging = arranging,
                     onArrangingChange = { arranging = it },
                     onChange = { if (compact) { fitResponseSlots = it; fitResponseStore.save(it) } else { responseSlots = it; responseStore.save(it) } },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().alpha(boardAlpha),
                     compact = compact,
                     board = responseBoard,
                     onBoardChange = { responseBoard = it; responseBoardStore.save(it) }
@@ -547,7 +555,7 @@ private fun MonitorScreen(
                     arranging = arranging,
                     onArrangingChange = { arranging = it },
                     onChange = { if (compact) { fitSlots = it; fitStore.save(it) } else { slots = it; layoutStore.save(it) } },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().alpha(boardAlpha),
                     compact = compact,
                     board = board,
                     onBoardChange = { board = it; boardStore.save(it) }
@@ -614,6 +622,20 @@ private fun MonitorScreen(
             text = { Text("${p.category.label} is set up and starts when OBS starts recording.", color = MonitorColors.label) },
             confirmButton = { TextButton(onClick = { pendingAsk = false; MonitorHub.pendingSetup.value = null; MonitorHub.startSession(p.category, details = p.details) }) { Text("Start now") } },
             dismissButton = { TextButton(onClick = { pendingAsk = false; MonitorHub.pendingSetup.value = null }) { Text("Cancel setup", color = MonitorColors.alarm) } }
+        )
+    }
+    // 0.58: a recording with nothing coming in. Ends on its own if nobody answers.
+    val endAsk by MonitorHub.endAsk.collectAsState()
+    endAsk?.let { a ->
+        val fmt = remember { java.time.format.DateTimeFormatter.ofPattern("h:mm a") }
+        fun at(t: Long) = java.time.Instant.ofEpochMilli(t).atZone(java.time.ZoneId.systemDefault()).format(fmt)
+        AlertDialog(
+            onDismissRequest = {},
+            containerColor = MonitorColors.panel,
+            title = { Text("End the session?", color = MonitorColors.text) },
+            text = { Text("Nothing has come in since ${at(a.lastDataAt)}. If you don't answer, it ends on its own at ${at(a.endsAt)}, saved up to ${at(a.lastDataAt)}.", color = MonitorColors.label) },
+            confirmButton = { TextButton(onClick = { MonitorHub.endOrphan() }) { Text("End it") } },
+            dismissButton = { TextButton(onClick = { MonitorHub.keepRecording() }) { Text("Keep going") } }
         )
     }
     // Wrap-up after a sexual / exploration session stops.
@@ -735,11 +757,15 @@ internal fun TopBar(
     val civet by MonitorHub.civet.state.collectAsState()
     val omron by MonitorHub.omron.state.collectAsState()
     var menu by remember { mutableStateOf(false) }
+    var photo by remember { mutableStateOf(false) }
+    if (photo) com.pulsepointlabs.sarahmonitor.response.SarahPhotoDialog { photo = false }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        // Three widths: full desktop bar (DeX), medium (tablet / phone landscape) and narrow (phone portrait).
+        // Widths: full desktop bar (a wide DeX window), medium (DeX window / tablet), landscape phone, and portrait phone.
         // Full labeled bar only when everything fits (tabs, record, mark, Sarah, overlays, sensors, card tools).
         val full = maxWidth >= 1360.dp
         val narrow = maxWidth < 600.dp
+        // 0.58: below this the bar keeps only Record, Mark, Sarah and ⋮ (a landscape phone ran off the edge and lost ⋮).
+        val tight = maxWidth < 1100.dp
         // Phone-sized windows use the fit-to-screen board (no free arranging).
         val fit = com.pulsepointlabs.sarahmonitor.ui.isCompactWindow()
         val moreMenu: @Composable () -> Unit = {
@@ -747,27 +773,34 @@ internal fun TopBar(
                 BarIcon(Icons.Default.MoreVert, "More", { menu = true })
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MonitorColors.panel) {
                     val board = screen == Screen.Response
+                    if (tight) {
+                        // What the bar had no room for.
+                        val listen by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.enabled.collectAsState()
+                        val overlays by OverlaySettings.on.collectAsState()
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        DropdownMenuItem(text = { Text("Hands-free Sarah: ${if (listen) "on" else "off"}") }, onClick = { menu = false; com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setEnabled(!listen) })
+                        DropdownMenuItem(text = { Text("Send Sarah a photo") }, onClick = { menu = false; photo = true })
+                        DropdownMenuItem(text = { Text("Overlays: ${if (overlays) "on" else "off"}") }, onClick = { menu = false; OverlaySettings.toggle(ctx); MonitorService.start(ctx) })
+                        val popups by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.popups.collectAsState()
+                        DropdownMenuItem(text = { Text("Sarah's pop-ups: ${if (popups) "on" else "off"}") }, onClick = { menu = false; com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setPopups(!popups) })
+                        androidx.compose.material3.HorizontalDivider(color = MonitorColors.panelBorder)
+                    }
                     DropdownMenuItem(text = { Text("Focus mode (F)") }, onClick = { menu = false; onFocus() })
                     DropdownMenuItem(text = { Text("Picture-in-picture (P)") }, onClick = { menu = false; onPip() })
                     DropdownMenuItem(text = { Text("Picture-in-picture cards…") }, onClick = { menu = false; onPipSettings() })
                     DropdownMenuItem(text = { Text("Cards") }, onClick = { menu = false; if (!board) onScreen(Screen.Monitor); onCards() })
                     if (!fit) DropdownMenuItem(text = { Text(if (arranging) "Done arranging" else "Arrange cards") }, onClick = { menu = false; if (!board) onScreen(Screen.Monitor); onArrange() })
                     DropdownMenuItem(text = { Text("Start fresh") }, onClick = { menu = false; onReset() })
-                    if (narrow) {
-                        // No room for the pop-ups switch in the phone's bar: it lives here.
-                        val popups by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.popups.collectAsState()
-                        DropdownMenuItem(text = { Text("Sarah's pop-ups: ${if (popups) "on" else "off"}") }, onClick = { menu = false; com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setPopups(!popups) })
-                    }
                 }
             }
         }
+        val howlOn = com.pulsepointlabs.sarahmonitor.howl.Howl.state.collectAsState().value.connected
         if (narrow) {
-            // Phone portrait: tabs get the full width on top; clock, record, mark and toggles get their own row.
+            // Phone portrait: tabs get the full width on top; then the clock and the four things he reaches for.
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Tabs(screen, compact = true, fill = true, onScreen = onScreen)
                 Row(Modifier.fillMaxWidth().height(38.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // With Howl connected its button takes the clock's place (the row has no room for both).
-                    val howlOn = com.pulsepointlabs.sarahmonitor.howl.Howl.state.collectAsState().value.connected
                     if (howlOn) com.pulsepointlabs.sarahmonitor.howl.HowlButton({ com.pulsepointlabs.sarahmonitor.howl.HowlSheetState.open.value = true })
                     // On the Response screen Sarah's live feedback takes the clock's place (no room for both).
                     else if (screen == Screen.Response) com.pulsepointlabs.sarahmonitor.response.SarahLiveButton(labeled = false, height = BAR_BUTTON_H)
@@ -775,37 +808,46 @@ internal fun TopBar(
                     Spacer(Modifier.weight(1f))
                     RecordButton(recording, now, compact = false, onClick = onRecord)
                     MarkButton(enabled = recording != null, compact = true, onClick = onMark)
-                    com.pulsepointlabs.sarahmonitor.response.SarahPhotoButton(labeled = false, height = BAR_BUTTON_H)
-                    com.pulsepointlabs.sarahmonitor.response.SarahChatButton(labeled = false, height = BAR_BUTTON_H)
-                    ListenButton(labeled = false)
-                    OverlayToggle()
+                    com.pulsepointlabs.sarahmonitor.response.SarahChatButton(labeled = true, height = BAR_BUTTON_H)
                     moreMenu()
                 }
             }
             return@BoxWithConstraints
         }
-        Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().height(if (full) 44.dp else 50.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (full) Text("Sarah Monitor", color = MonitorColors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            Text(java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalTime().format(clockFormat), color = MonitorColors.label, fontSize = 14.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+            if (!tight) Text(java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalTime().format(clockFormat), color = MonitorColors.label, fontSize = 14.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
             if (full) recording?.let { SessionClock(it.startTimeMs, now) }
-            Tabs(screen, compact = !full, onScreen = onScreen)
-            Spacer(Modifier.weight(1f))
+            // 0.58: icons with their names under them on DeX and landscape (seven bare icons said nothing).
+            // Tabs on the left, everything else pushed to the right edge.
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { Tabs(screen, compact = !full, labeled = !full, onScreen = onScreen) }
+            if (tight) {
+                if (howlOn) com.pulsepointlabs.sarahmonitor.howl.HowlButton({ com.pulsepointlabs.sarahmonitor.howl.HowlSheetState.open.value = true })
+                RecordButton(recording, now, compact = false, onClick = onRecord)
+                MarkButton(enabled = recording != null, compact = true, onClick = onMark)
+                com.pulsepointlabs.sarahmonitor.response.SarahChatButton(labeled = false, height = BAR_BUTTON_H)
+                if (screen == Screen.Response) com.pulsepointlabs.sarahmonitor.response.SarahLiveButton(labeled = false, height = BAR_BUTTON_H)
+                moreMenu()
+                return@Row
+            }
             com.pulsepointlabs.sarahmonitor.howl.HowlButton({ com.pulsepointlabs.sarahmonitor.howl.HowlSheetState.open.value = true })
-            BarIcon(androidx.compose.material.icons.Icons.Default.Fullscreen, "Focus mode (F)", onFocus)
-            // Picture-in-picture: tap for its menu (start, or choose cards and shape).
-            Box {
-                var pipMenu by remember { mutableStateOf(false) }
-                BarIcon(androidx.compose.material.icons.Icons.Default.PictureInPictureAlt, "Picture-in-picture (P)", { pipMenu = true })
-                DropdownMenu(expanded = pipMenu, onDismissRequest = { pipMenu = false }, containerColor = MonitorColors.panel) {
-                    DropdownMenuItem(text = { Text("Start picture-in-picture (P)") }, onClick = { pipMenu = false; onPip() })
-                    DropdownMenuItem(text = { Text("Choose cards and shape…") }, onClick = { pipMenu = false; onPipSettings() })
+            if (full) {
+                BarIcon(androidx.compose.material.icons.Icons.Default.Fullscreen, "Focus mode (F)", onFocus)
+                // Picture-in-picture: tap for its menu (start, or choose cards and shape).
+                Box {
+                    var pipMenu by remember { mutableStateOf(false) }
+                    BarIcon(androidx.compose.material.icons.Icons.Default.PictureInPictureAlt, "Picture-in-picture (P)", { pipMenu = true })
+                    DropdownMenu(expanded = pipMenu, onDismissRequest = { pipMenu = false }, containerColor = MonitorColors.panel) {
+                        DropdownMenuItem(text = { Text("Start picture-in-picture (P)") }, onClick = { pipMenu = false; onPip() })
+                        DropdownMenuItem(text = { Text("Choose cards and shape…") }, onClick = { pipMenu = false; onPipSettings() })
+                    }
                 }
             }
             RecordButton(recording, now, compact = false, onClick = onRecord)
             MarkButton(enabled = recording != null, compact = !full, onClick = onMark)
             com.pulsepointlabs.sarahmonitor.response.SarahPhotoButton(labeled = full, height = BAR_BUTTON_H)
             com.pulsepointlabs.sarahmonitor.response.SarahChatButton(labeled = full, height = BAR_BUTTON_H)
-            ListenButton(labeled = true)
+            ListenButton(labeled = full)
             if (screen == Screen.Response) com.pulsepointlabs.sarahmonitor.response.SarahLiveButton(labeled = full, height = BAR_BUTTON_H)
             PopupsToggle()
             OverlayToggle()
@@ -901,7 +943,7 @@ private fun SessionClock(startMs: Long, now: Long) {
 }
 
 @Composable
-private fun Tabs(screen: Screen, compact: Boolean, fill: Boolean = false, onScreen: (Screen) -> Unit) {
+private fun Tabs(screen: Screen, compact: Boolean, fill: Boolean = false, labeled: Boolean = false, onScreen: (Screen) -> Unit) {
     Row((if (fill) Modifier.fillMaxWidth() else Modifier).border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(8.dp))) {
         // Devices now live in Settings (dropdowns), so there's no Sensors tab.
         Screen.entries.filter { it != Screen.Sensors }.forEach { s ->
@@ -911,10 +953,10 @@ private fun Tabs(screen: Screen, compact: Boolean, fill: Boolean = false, onScre
                 (if (fill) Modifier.weight(1f) else Modifier)
                     .background(if (on) MonitorColors.label else Color.Transparent, RoundedCornerShape(8.dp))
                     .clickable { onScreen(s) }
-                    .padding(horizontal = if (compact) 10.dp else 10.dp, vertical = 5.dp),
+                    .padding(horizontal = if (labeled) 8.dp else 10.dp, vertical = if (labeled) 2.dp else 5.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (compact) {
+                if (compact) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
                         when (s) {
                             Screen.Monitor -> Icons.Default.MonitorHeart
@@ -926,8 +968,9 @@ private fun Tabs(screen: Screen, compact: Boolean, fill: Boolean = false, onScre
                             Screen.Sensors -> Icons.Default.Bluetooth
                             Screen.Settings -> Icons.Default.Settings
                         },
-                        contentDescription = s.label, tint = tint, modifier = Modifier.size(18.dp)
+                        contentDescription = s.label, tint = tint, modifier = Modifier.size(if (labeled) 17.dp else 18.dp)
                     )
+                    if (labeled) Text(s.label, color = tint, fontSize = 13.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 } else {
                     Text(s.label, color = tint, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }

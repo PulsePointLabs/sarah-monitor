@@ -9,6 +9,8 @@ data class StateWord(val text: String, val level: Int) {
     companion object {
         const val LOW = -1
         const val NEUTRAL = 9
+        /** Pink: he said he's aroused, so the reading is arousal, not strain. */
+        const val AROUSED = 8
     }
 }
 
@@ -43,6 +45,9 @@ object StateWords {
         score < 75 -> StateWord("Elevated", 2)
         else -> StateWord("High", 3)
     }
+
+    /** Stress while he's said he's aroused: the same number, read as arousal. */
+    fun stress(score: Int?, aroused: Boolean): StateWord? = if (aroused && score != null) StateWord("Aroused", StateWord.AROUSED) else stress(score)
 
     /** Stress, 0–100, on the stress estimator's own bands (25 / 50 / 70): its word and its color now agree. */
     fun stress(score: Int?): StateWord? = when {

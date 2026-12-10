@@ -115,7 +115,7 @@ class BoardShotTest {
             com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Listening, t, 0, 4_000, 0.4f, answering = true),
             com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Heard, t),
             com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Working, t),
-            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Done, t, doneText = "Logged · Activity + How I feel")
+            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Done, t, doneText = "Stimulation + Erection|Erection building, stroking lightly along the shaft with my fingers")
         )
         listOf(false to ("pill-phone" to (411 to 560)), true to ("pill-dex" to (900 to 640))).forEach { (big, n) ->
             shot(n.first, n.second.first, n.second.second) {
@@ -201,14 +201,14 @@ class BoardShotTest {
         grid("overlay-3-wide-280x70", 1000, 360, 280, 70)
         grid("overlay-4-medium-200x120", 1000, 420, 200, 120)
         grid("overlay-5-large-320x220", 1360, 720, 320, 220)
-        minimized("overlay-6-pills-dex", compact = false)
+        minimized("overlay-6-pills-dex", compact = true)
         minimized("overlay-7-pills-phone", compact = true)
         // A tenser moment: HRV down, load and stress up.
         val fresh = System.currentTimeMillis() + 600_000L
         flow<HeartSnapshot>("_heart").value = flow<HeartSnapshot>("_heart").value.copy(heartRate = 131, rmssdMs = 18.4, sdnnMs = 27.0,
             load = PhysiologicalStressReading(score = 68), updatedAtMs = fresh)
         flow<StressReading>("_stress").value = flow<StressReading>("_stress").value.copy(score = 81, level = null)
-        minimized("overlay-8-pills-dex-tense", compact = false)
+        minimized("overlay-8-pills-dex-tense", compact = true)
     }
 
     /** Minimized pills, one per overlay, stacked the way they sit in a corner (all sharing their columns). */

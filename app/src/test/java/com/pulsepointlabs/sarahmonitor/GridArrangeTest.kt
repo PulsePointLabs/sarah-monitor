@@ -11,7 +11,7 @@ import org.junit.Test
 
 /** 0.42.2: moving and resizing on the DeX boards lands where he puts it and moves only what's in the way. */
 class GridArrangeTest {
-    private val board = GridLayoutEngine.responseLayout.filter { it.visible }
+    private val board = TestBoards.response.filter { it.visible }
     private fun at(l: List<CardSlot>, t: CardType) = l.first { it.type == t }
 
     private fun assertTidy(l: List<CardSlot>) {

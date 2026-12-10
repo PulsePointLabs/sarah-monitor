@@ -52,6 +52,7 @@ private val dayFmt = DateTimeFormatter.ofPattern("EEE MMM d, yyyy")
 @Composable
 fun SessionsScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
     val sessions by remember { MonitorHub.recorder.dao.observeSessions() }.collectAsState(initial = null)
+    var showShort by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     BoxWithConstraints(modifier) {
         val columns = when {
             maxWidth >= 1200.dp -> 3
@@ -72,7 +73,23 @@ fun SessionsScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(list, key = { it.id }) { SessionCard(it) { onOpen(it.id) } }
+                // 0.58: sub-minute recordings with nothing in them fold into one row at the bottom.
+                val (shorts, real) = list.partition { SessionList.isShortTest(it) }
+                items(real, key = { it.id }) { SessionCard(it) { onOpen(it.id) } }
+                if (shorts.isNotEmpty()) {
+                    item(key = "short-tests", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        Row(
+                            Modifier.fillMaxWidth().background(MonitorColors.panel, RoundedCornerShape(12.dp)).border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(12.dp))
+                                .clickable { showShort = !showShort }.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("Short tests", color = MonitorColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("${shorts.size} under a minute, no data", color = MonitorColors.label, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            Text(if (showShort) "Hide ▴" else "Show ▾", color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (showShort) items(shorts, key = { it.id }) { SessionCard(it) { onOpen(it.id) } }
+                }
             }
         }
     }
@@ -108,23 +125,28 @@ private fun SessionCard(s: SessionEntity, onClick: () -> Unit) {
             val home by com.pulsepointlabs.sarahmonitor.home.HomeBase.acked.collectAsState()
             if (!s.active && home.containsKey(s.id)) Tag("✓ PC", MonitorColors.good)
             category?.let { Tag(it.label, if (it.sexual && it != com.pulsepointlabs.sarahmonitor.session.SessionCategory.Hybrid) androidx.compose.ui.graphics.Color(0xFFFF7AB6) else MonitorColors.sdnn) }
-            Text("${start.format(dayFmt)} · ${clockLabel(s.startTimeMs)}", color = MonitorColors.label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${start.format(dayFmt)} · ${clockLabel(s.startTimeMs)}", color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         // Same height either way so cards line up; says why it's empty instead of a blank gap.
         if (s.hrSparkline.isBlank()) Box(Modifier.fillMaxWidth().height(34.dp), contentAlignment = Alignment.CenterStart) {
-            Text(if (s.active) "Heart rate appears here once the H10 is sending" else "No heart rate in this session", color = MonitorColors.dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (s.active) "Heart rate appears here once the H10 is sending" else "No heart rate in this session", color = MonitorColors.dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         } else Sparkline(s.hrSparkline, Modifier.fillMaxWidth().height(34.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Stat("Avg HR", s.averageHr?.let { "%.0f".format(it) }, MonitorColors.hr, Modifier.weight(1f))
-            Stat("Min", s.minHr?.toString(), MonitorColors.sdnn, Modifier.weight(1f))
-            Stat("Max", s.maxHr?.toString(), MonitorColors.alarm, Modifier.weight(1f))
-            Stat("RMSSD", s.rmssdMs?.let { "%.1f".format(it) }, MonitorColors.rmssd, Modifier.weight(1f))
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Stat("Events", s.markerCount.toString(), MonitorColors.text, Modifier.weight(1f))
-            Stat("Max ${com.pulsepointlabs.sarahmonitor.core.Pressure.label}", s.pelvicMaxKpa?.let { com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(it) }, MonitorColors.pelvic, Modifier.weight(1f))
-            Stat("Contract.", s.pelvicPulseCount?.toString(), MonitorColors.pelvic, Modifier.weight(1f))
-            Stat("Hold", s.pelvicLongestHoldS?.let { "%.0f s".format(it) }, MonitorColors.pelvic, Modifier.weight(1f))
+        // 0.58: only the numbers this session has (rows of dashes said nothing).
+        val stats = listOfNotNull(
+            s.averageHr?.let { Triple("Avg HR", "%.0f".format(it), MonitorColors.hr) },
+            s.minHr?.let { Triple("Min", "$it", MonitorColors.sdnn) },
+            s.maxHr?.let { Triple("Max", "$it", MonitorColors.alarm) },
+            s.rmssdMs?.let { Triple("RMSSD", "%.1f".format(it), MonitorColors.rmssd) },
+            s.markerCount.takeIf { it > 0 }?.let { Triple("Events", "$it", MonitorColors.text) },
+            s.pelvicMaxKpa?.let { Triple("Max ${com.pulsepointlabs.sarahmonitor.core.Pressure.label}", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(it), MonitorColors.pelvic) },
+            s.pelvicPulseCount?.let { Triple("Contract.", "$it", MonitorColors.pelvic) },
+            s.pelvicLongestHoldS?.let { Triple("Hold", "%.0f s".format(it), MonitorColors.pelvic) }
+        )
+        stats.chunked(4).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEach { (l, v, c) -> Stat(l, v, c, Modifier.weight(1f)) }
+                repeat(4 - row.size) { Box(Modifier.weight(1f)) }
+            }
         }
     }
 }
@@ -132,7 +154,7 @@ private fun SessionCard(s: SessionEntity, onClick: () -> Unit) {
 @Composable
 private fun Tag(text: String, color: androidx.compose.ui.graphics.Color) {
     Text(
-        text, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+        text, color = color, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
         modifier = Modifier.background(color.copy(alpha = 0.12f), RoundedCornerShape(5.dp)).border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 1.dp)
     )
 }
@@ -143,7 +165,7 @@ private fun Stat(label: String, value: String?, color: androidx.compose.ui.graph
     Column(
         modifier.background(color.copy(alpha = if (value == null) 0.04f else 0.1f), RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 3.dp)
     ) {
-        Text(label, color = MonitorColors.label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(value ?: "--", color = if (value == null) MonitorColors.dim else color, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
@@ -167,4 +189,11 @@ private fun Sparkline(csv: String, modifier: Modifier) {
         drawPath(path, MonitorColors.hr, style = Stroke(width = 2f * density / 2f + 0.5f, cap = StrokeCap.Round))
         drawLine(MonitorColors.trendGrid, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = 1f)
     }
+}
+
+/** Pure; unit-tested. */
+object SessionList {
+    /** A recording under a minute with nothing in it: a test press, folded away in the list. */
+    fun isShortTest(s: SessionEntity): Boolean =
+        !s.active && s.durationMs < 60_000L && s.averageHr == null && s.markerCount == 0 && s.pelvicMaxKpa == null
 }
