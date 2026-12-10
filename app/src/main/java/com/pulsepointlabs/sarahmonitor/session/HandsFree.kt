@@ -129,6 +129,8 @@ object VoiceCommand {
         Regex("\\bpreseminal") to ("finding" to "body_finding"),
         Regex("\\b(recovering|coming down|afterglow|post-?orgasm|after (?:the )?(?:orgasm|climax))") to ("resolution" to "resolution"),
         Regex("\\b(position(?:ing|ed)? (?:myself|me)|reposition(?:ing|ed)?|(?:on|onto|off) the (?:exam )?table|lithotomy|semi-?fowler|supine|lying (?:back|down)|lay(?:ing)? back|sitting up|sat up|propped|pillow|getting comfortable|for comfort|footrests?|stirrups?)") to ("position" to "activity"),
+        // 0.59: voiding, wherever it happens ("stream started… final few dribbles… finished").
+        Regex("\\b(urinat\\w*|peeing|pee\\b|void(?:ing|ed)?\\b|(?:the )?stream (?:start|stop|end|began|begun|slow)\\w*|dribbl\\w*|hesitan\\w*|empty(?:ing)? (?:my|the) bladder)") to ("void" to "activity"),
         // What he took, how he feels, what he's doing (the all-day log).
         Regex("\\b(indica|sativa|weed|cannabis|marijuana|thc|edible|gumm(?:y|ies)|beers?|wine|liquor|whiske?y|bourbon|vodka|drunk|buzzed|tipsy|coffee|caffeine|espresso|energy drink|cold brew|nicotine|vape|vaping|zyns?|cigarettes?|medication|meds)\\b") to ("substance" to "substance_use"),
         Regex("\\b(relax(?:ed|ing)?|calm|anxious|anxiety|stressed|irritable|tired|exhausted|wired|overstimulated|jittery|focused|foggy|content|happy|sad|down|chill|mellow|intoxicated|stoned|high|sleepy|restless)\\b") to ("state" to "mood"),
@@ -347,7 +349,7 @@ This session is: ${sessionType ?: "not stated"}. Pick types that fit this kind o
 Allowed event types (id: label — what it means):
 ${allowed.joinToString("\n") { "- ${it.id}: ${it.label}" + (it.hint.takeIf { h -> h.isNotBlank() }?.let { h -> " — $h" } ?: "") }}
 Climax rules (these matter most): use orgasm or ejaculation ONLY when he says a climax IS happening right now or just happened ("I'm cumming", "orgasm now", "I came"). Near, close, almost, about to, getting there, not yet, backing off, easing off = near, never orgasm. His near-climax builds are involuntary (they ease off on their own); never call them edging. Talking about climaxes or near-climaxes in general ("I have near-climax episodes") is a note, not a climax or near event. Erection words ("near full erection", "getting hard") are about the erection (finding), not near climax.
-Choosing types: read the whole note for what he means, not single words. Pick the one type that best fits; add a second (at most three) only when the note clearly covers two different things, for example what he is doing and how he feels ("getting ready to resume chores, feeling fairly relaxed" = activity + state). Never use recovery for simply feeling relaxed or calm. Tag every part of the note, the way his earlier Sarah's video review did: "erection starting to build, stroking gently along the shaft with my fingertips" = stimulation + erection; "positioning myself on the table to get comfortable" = position (never symptom); "switching to the sleeve, feeling warm at the base" = stimulation + sensation. Substance use (cannabis such as indica or sativa, alcohol such as beer, caffeine, nicotine, a medication) is substance, including how strongly he feels it ("feeling pretty buzzed from the beer", "overstimulated from the caffeine" = substance + state); note what it is in "measures".
+Choosing types: read the whole note for what he means, not single words. Pick the one type that best fits; add a second (at most three) only when the note clearly covers two different things, for example what he is doing and how he feels ("getting ready to resume chores, feeling fairly relaxed" = activity + state). Never use recovery for simply feeling relaxed or calm. Tag every part of the note, the way his earlier Sarah's video review did: "erection starting to build, stroking gently along the shaft with my fingertips" = stimulation + erection; "positioning myself on the table to get comfortable" = position (never symptom); "stream started, still urinating, final few dribbles" = void (voiding), never a plain event; "switching to the sleeve, feeling warm at the base" = stimulation + sensation. Substance use (cannabis such as indica or sativa, alcohol such as beer, caffeine, nicotine, a medication) is substance, including how strongly he feels it ("feeling pretty buzzed from the beer", "overstimulated from the caffeine" = substance + state); note what it is in "measures".
 Devices in use (id: label): ${gear.joinToString("; ") { "${it.id}: ${it.label}" }.ifBlank { "none" }}.
 The CIVET rectal pressure probe/sensor is the measuring instrument, not one of these devices: if he is talking about the probe, the sensor or a balloon without naming the catheter, set "device" to null. Putting the sensor in, seating or inflating it, and deflating or taking it out as planned is "sensor_placement" ("inserting the sensor", "sensor fully inserted and inflated", "removing the sensor"): routine, never a problem. Use "sensor_issue" (if allowed) ONLY when something went wrong: it slipped, moved, fell or came out by itself, lost air, or had to be re-seated or re-inflated. Notes about lube, prep or the sensor are getting ready, not stimulation: give them no "stim_method" or "activity" stroking.
 Buckets: ${BUCKETS.joinToString(", ")}.
@@ -424,9 +426,11 @@ class HandsFree(
     private var restart: Job? = null
     /** Lets media go again if a note somehow never finishes. */
     private var holdWatchdog: Job? = null
+    /** Each word of the note being handled, with its clock time (for times inside a play-by-play). */
+    @Volatile private var noteWords: List<PlayByPlay.Word> = emptyList()
     private val ears = LocalEars(
         context, scope,
-        onPhrase = { pcm, at, offline, ambient -> phrase(pcm, at, offline, ambient) },
+        onPhrase = { pcm, at, offline, ambient, words -> noteWords = words; phrase(pcm, at, offline, ambient) },
         onWake = {
             // One clear signal the moment she hears her name: she goes quiet, music/video pauses, listening tone.
             hush()
@@ -656,6 +660,9 @@ class HandsFree(
     }
 
     private suspend fun handle(command: String, at: Long, raw: String, heardBy: String) {
+        // 0.59: a play-by-play keeps when each part was said ("stream started" at its own second), under the note.
+        val times = PlayByPlay.stamps(raw, noteWords)
+        fun timed(e: SpokenEvent) = if (times == null) e else e.copy(note = e.note.trimEnd() + "\n" + times)
         if (VoiceCommand.endsSession(command)) {
             commit()
             endCue()
@@ -736,26 +743,26 @@ class HandsFree(
             commit()
             say(reply ?: "Sorry, I couldn't work that out just now.")
             val sorted = sorting.await()
-            mark(at, sorted.copy(types = (sorted.types - "event") + "question", question = true, answer = reply), raw, heardBy)
+            mark(at, timed(sorted.copy(types = (sorted.types - "event") + "question", question = true, answer = reply)), raw, heardBy)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             return
         }
         if (HandsFreeSettings.talk.value) {
             // Talk mode: she answers like herself, repeating any numbers (read on the phone, so she needn't wait).
             _status.value = _status.value.copy(message = "Writing it down…")
-            val reply = chat(command, "", ProcedureLog.parseLocal(command).spoken().ifBlank { null })
+            val reply = chat(if (times == null) command else "$command\n[When he said each part:\n$times]", "", ProcedureLog.parseLocal(command).spoken().ifBlank { null })
             commit()
             endCue()
             if (reply != null) say(reply)
             val sorted = sorting.await()
             if (reply == null) say(sorted.confirm)
-            mark(at, sorted.copy(answer = reply), raw, heardBy)
+            mark(at, timed(sorted.copy(answer = reply)), raw, heardBy)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             return
         } else {
             val sorted = sorting.await()
             commit()
-            mark(at, sorted, raw, heardBy)
+            mark(at, timed(sorted), raw, heardBy)
             endCue()
             if (HandsFreeSettings.sayBack.value) say(sorted.confirm)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)

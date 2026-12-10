@@ -58,7 +58,9 @@ object MonitorHub {
     val session: StateFlow<SessionEntity?> get() = recorder.active
 
     private lateinit var heartEngine: HeartEngine
-    private val pelvicProcessor = PelvicProcessor()
+    private val pelvicProcessor = PelvicProcessor().apply { autoSeat = true }
+    /** Contractions of the last 20 minutes (what Sarah reads); from [LivePelvicSignal]. */
+    private val pelvicPeaks = ArrayDeque<com.pulsepointlabs.sarahmonitor.core.PelvicPulsePeak>()
     private val trendRecorder = TrendRecorder()
 
     private val arousal = ArousalEngine()
@@ -205,6 +207,53 @@ object MonitorHub {
 
     private val _pelvic = MutableStateFlow(PelvicSnapshot())
     val pelvic: StateFlow<PelvicSnapshot> = _pelvic
+
+    /**
+     * 0.59: what the CIVET showed, for Sarah (she said she could only see the chest strap). The last 10 minutes in
+     * 30-second rows with clock times, each contraction, and right now. Null when the sensor hasn't sent anything in
+     * that time.
+     */
+    fun pelvicForSarah(now: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): org.json.JSONObject? {
+        val p = _pelvic.value
+        val (bins, _) = pelvicProcessor.history()
+        val since = now - 10 * 60_000L
+        val recentBins = bins.filter { it.startMs >= since }
+        val fresh = p.trace.lastOrNull()?.let { now - it.timestampMs < 5_000L } == true
+        if (!fresh && recentBins.isEmpty()) return null
+        val clock = java.time.format.DateTimeFormatter.ofPattern("h:mm:ss a", java.util.Locale.US)
+        fun at(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(zone).format(clock)
+        fun mm(kpa: Double?) = kpa?.let { Math.round(it * 7.50062 * 10) / 10.0 }
+        val peaks = synchronized(pelvicPeaks) { pelvicPeaks.filter { it.peakMs >= since } }
+        return org.json.JSONObject().apply {
+            put("what_it_is", "CIVET rectal pressure probe; mmHg above his relaxed rest (pelvic floor and abdominal pressure)")
+            put("sensor", if (fresh) (if (p.quality.usable) "in and reading" else p.seat.label.lowercase() + ", " + p.quality.label.lowercase()) else "not sending right now")
+            if (fresh && p.quality.usable) {
+                put("now_above_rest_mmhg", mm(p.aboveRestKpa))
+                p.toneKpa?.let { put("tone_now_mmhg", mm(it)) }
+                put("contractions_last_minute", p.livePulses)
+                if (p.expelling) put("expulsion_pattern_now", true)
+            }
+            p.restKpa?.let { put("rest_mmhg", Math.round(it * 7.50062)) }
+            // 30 s rows: peak and average above rest, and the contractions in each.
+            put("last_10_minutes", org.json.JSONArray().apply {
+                recentBins.groupBy { (it.startMs - since) / 30_000L }.toSortedMap().values.forEach { g ->
+                    val start = g.first().startMs; val end = start + 30_000L
+                    val usable = g.filter { it.usable }
+                    put(org.json.JSONObject().put("at", at(start)).apply {
+                        if (usable.isEmpty()) put("sensor", g.last().seat.label.lowercase())
+                        else {
+                            put("peak_mmhg", mm(usable.mapNotNull { it.maxAboveKpa }.maxOrNull()))
+                            put("average_mmhg", mm(usable.mapNotNull { it.meanAboveKpa }.average().takeIf { !it.isNaN() }))
+                            put("contractions", peaks.count { it.peakMs in start until end })
+                        }
+                    })
+                }
+            })
+            if (peaks.isNotEmpty()) put("contractions_last_10_minutes", org.json.JSONArray().apply {
+                peaks.takeLast(40).forEach { put(org.json.JSONObject().put("at", at(it.peakMs)).put("height_mmhg", mm(it.amplitudeKpa))) }
+            })
+        }
+    }
 
     private val recentRecorder = RecentHistoryRecorder()
     private val _recent = MutableStateFlow(RecentHistory())
@@ -565,16 +614,28 @@ object MonitorHub {
         scope.launch {
             var lastPublish = 0L
             civet.samples.collect { sample ->
-                val snapshot = pelvicProcessor.ingest(sample.timestampMs, sample.pressureKpa)
-                trendRecorder.addPelvic(sample.timestampMs, snapshot.aboveRestKpa)
-                recorder.onPelvic(sample.timestampMs, sample.pressureKpa, snapshot.aboveRestKpa, snapshot.holding, snapshot.quality.name)
+                val raw = pelvicProcessor.ingest(sample.timestampMs, sample.pressureKpa)
+                // 0.59: trends show only pressure that may be analyzed (inflating read as 200 mmHg "squeezes").
+                trendRecorder.addPelvic(sample.timestampMs, raw.usableAboveRestKpa)
+                recorder.onPelvic(sample.timestampMs, sample.pressureKpa, raw.aboveRestKpa, raw.holding, raw.quality.name)
                 if (recorder.active.value != null) pelvicSeen = true
                 pelvicProcessor.drainEvents().forEach { recorder.onSensorEvent(it.timestampMs, "civet", it.kind, it.detail) }
-                audio.onPelvic(sample.timestampMs, snapshot)
+                audio.onPelvic(sample.timestampMs, raw)
                 // Only pressure that may be analyzed reaches the arousal read (not preview, calibration or a fault).
-                arousal.onPelvic(sample.timestampMs, snapshot.usableAboveRestKpa, snapshot.holding, snapshot.pulseCount, snapshot.lastPulse)
+                arousal.onPelvic(sample.timestampMs, raw.usableAboveRestKpa, raw.holding, raw.pulseCount, raw.lastPulse)
                 // Tone and pulses (pulses ride on held tone); the expulsion pattern sends the gauge straight up.
-                livePelvic.add(sample.timestampMs, snapshot.usableAboveRestKpa, snapshot.thresholdKpa / 5)
+                livePelvic.add(sample.timestampMs, raw.usableAboveRestKpa, raw.thresholdKpa / 5)
+                synchronized(pelvicPeaks) {
+                    val lastKnown = pelvicPeaks.lastOrNull()?.peakMs ?: Long.MIN_VALUE
+                    livePelvic.recent(sample.timestampMs, 60_000L).filter { it.peakMs > lastKnown }.forEach { pelvicPeaks.addLast(it) }
+                    while (pelvicPeaks.isNotEmpty() && sample.timestampMs - pelvicPeaks.first().peakMs > 20 * 60_000L) pelvicPeaks.removeFirst()
+                }
+                // One contraction count everywhere: the pulse reader that sees pulses riding on held tone.
+                val snapshot = raw.copy(
+                    toneKpa = livePelvic.tone?.takeIf { raw.quality.usable },
+                    livePulses = livePelvic.recent(sample.timestampMs, 60_000L).size,
+                    expelling = livePelvic.train != null || livePelvic.starting
+                )
                 val wasExpulsion = _response.value.expulsion
                 arousal.onPelvicSignal(sample.timestampMs, livePelvic.tone, livePelvic.recent(sample.timestampMs, 60_000L), livePelvic.train, livePelvic.starting)
                 if ((livePelvic.train != null || livePelvic.starting) && !wasExpulsion) _response.value = arousal.current()
@@ -582,7 +643,7 @@ object MonitorHub {
                 if (sample.monotonicMs - lastPublish >= 33L || snapshot.capture != null) {
                     lastPublish = sample.monotonicMs
                     _pelvic.value = snapshot
-                    if (recentRecorder.add(Metric.Pelvic, sample.timestampMs, snapshot.aboveRestKpa)) _recent.value = recentRecorder.snapshot()
+                    if (recentRecorder.add(Metric.Pelvic, sample.timestampMs, snapshot.usableAboveRestKpa)) _recent.value = recentRecorder.snapshot()
                 }
             }
         }

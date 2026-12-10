@@ -501,17 +501,20 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
             val p by MonitorHub.pelvic.collectAsState()
             val recent by MonitorHub.recent.collectAsState()
             val fresh = p.trace.lastOrNull()?.let { System.currentTimeMillis() - it.timestampMs < 2_000L } == true
-            val above = p.aboveRestKpa.takeIf { fresh }
+            // 0.59: the same number as the card, and only pressure that may be read (an inflating sensor read 200).
             val usable = p.quality.usable
-            val t = recent.trend(Metric.Pelvic).takeIf { above != null && usable }
+            val above = p.aboveRestKpa.takeIf { fresh && usable }
+            val t = recent.trend(Metric.Pelvic).takeIf { above != null }
             Live(
                 shape, MonitorColors.pelvic, if (above != null) Pressure.fmt(above) else "--",
-                when { above == null -> MonitorColors.dim; usable -> directionColor(t); else -> MonitorColors.label }, t,
-                word = StateWords.pelvic(above?.let(Pressure::value), p.quality.name, usable),
+                if (above == null) MonitorColors.dim else directionColor(t), t,
+                word = if (!fresh) StateWord("Off", StateWord.NEUTRAL)
+                    else if (p.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Out) StateWord("Not in", StateWord.NEUTRAL)
+                    else StateWords.pelvic(above?.let(Pressure::value), p.quality.name, usable),
                 chips = mapOf(
-                    "Pulses" to ChipValue("${p.pulsesLastMinute}/min"),
-                    "Max" to ChipValue(Pressure.fmt(p.sessionMax), p.sessionMax?.let { metricBand(Metric.Pelvic)(Pressure.value(it)) }),
-                    "Hold" to ChipValue(p.holdSeconds?.takeIf { p.holding }?.let { "${it.roundToInt()} s" } ?: "--")
+                    "Pulses" to ChipValue(if (above != null) "${p.livePulses}/min" else "--"),
+                    "Tone" to ChipValue(Pressure.fmt(p.toneKpa?.takeIf { above != null })),
+                    "30 s peak" to ChipValue(Pressure.fmt(p.max30s?.takeIf { above != null }), p.max30s?.takeIf { above != null }?.let { metricBand(Metric.Pelvic)(Pressure.value(it)) })
                 ),
                 series = recent.values(Metric.Pelvic).map(Pressure::value), band = metricBand(Metric.Pelvic)
             )

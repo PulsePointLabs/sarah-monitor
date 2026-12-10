@@ -328,7 +328,7 @@ fun PelvicWaveform(
             pTicks.forEachIndexed { i, v ->
                 val y = yAt(v)
                 drawLine(MonitorColors.trendGrid, Offset(left, y), Offset(right, y), strokeWidth = 1f)
-                if (pKeep[i]) drawLabel(if (k == 1.0 || hi - lo < 6) "%.1f".format(v) else "%.0f".format(v), left - 4f * density, y + labelPx * 0.35f, MonitorColors.label.toArgb(), labelSp, alignRight = true)
+                if (pKeep[i]) drawLabel((if (k == 1.0 || hi - lo < 6) "%.1f".format(v) else "%.0f".format(v)).let { t -> if (t.trimStart('-').all { it == '0' || it == '.' }) t.trimStart('-') else t }, left - 4f * density, y + labelPx * 0.35f, MonitorColors.label.toArgb(), labelSp, alignRight = true)
             }
             drawLine(MonitorColors.label.copy(alpha = 0.6f), Offset(left, yFor(0.0)), Offset(right, yFor(0.0)), strokeWidth = 1.2f)
             val ty = yFor(thresholdKpa)

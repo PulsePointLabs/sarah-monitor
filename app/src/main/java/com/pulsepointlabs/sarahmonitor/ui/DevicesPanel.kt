@@ -177,13 +177,14 @@ private fun CivetSection(onMessage: (String) -> Unit) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(d.name ?: "Unnamed device", color = if (d.likelyCivet) MonitorColors.pelvic else MonitorColors.text, fontSize = 14.sp, maxLines = 1)
-                            Text("${d.address} · signal ${d.rssi} dBm", color = MonitorColors.label, fontSize = 12.sp)
+                            Text("${d.address} · signal ${d.rssi} dBm", color = MonitorColors.label, fontSize = 13.sp)
                         }
                         TextButton(onClick = { client.connect(d) }) { Text("Connect") }
                     }
                 }
             }
         }
+        if (state == ConnectionState.Connected) CivetSteps()
         if (state == ConnectionState.Connected) Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
                 checked = confirmZero,
@@ -194,11 +195,48 @@ private fun CivetSection(onMessage: (String) -> Unit) {
             TextButton(enabled = confirmZero, onClick = {
                 client.hardwareZero { ok, message ->
                     if (ok) MonitorHub.noteSensorEvent("civet", "hardware_zero", "hardware zero sent (sensor deflated, outside the body)")
-                    onMessage(if (ok) "Hardware zero sent. Capture a new rest." else message ?: "Zero failed")
+                    onMessage(if (ok) "Hardware zero sent. Rest sets itself once it's in and inflated." else message ?: "Zero failed")
                 }
                 confirmZero = false
             }) { Text("Hardware zero") }
         }
+    }
+}
+
+/**
+ * 0.59: what to do with the CIVET, step by step, with the step it's on lit up. Nothing to press: the app sees the
+ * sensor go in, inflate and settle, and sets rest and starts logging by itself.
+ */
+@Composable
+private fun CivetSteps() {
+    val p by MonitorHub.pelvic.collectAsState()
+    val seat = p.seat
+    val now = when {
+        p.quality.fault -> -1
+        seat == com.pulsepointlabs.sarahmonitor.core.Seat.Seated -> 2
+        seat == com.pulsepointlabs.sarahmonitor.core.Seat.Settling -> 1
+        else -> 0
+    }
+    val steps = listOf(
+        "Out of the body, deflated" to "Reads room pressure. Nothing is logged.",
+        "Put it in and inflate it" to "It sees the pressure rise.",
+        "Hold still a few seconds" to "Rest sets itself and logging starts."
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        steps.forEachIndexed { i, (step, what) ->
+            val on = i == now
+            val done = i < now
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (done) "✓" else "${i + 1}", color = if (on || done) MonitorColors.pelvic else MonitorColors.dim, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Column {
+                    Text(step, color = if (on) MonitorColors.text else MonitorColors.label, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+                    if (on) Text(what, color = MonitorColors.label, fontSize = 13.sp)
+                }
+            }
+        }
+        if (now == 2) Text("Seated. Rest ${com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(p.restKpa)}. Logging.", color = MonitorColors.good, fontSize = 13.sp)
+        if (now == -1) Text(p.message ?: "Check the sensor.", color = MonitorColors.alarm, fontSize = 13.sp)
+        Text("Taking it out is fine any time: it goes back to step 1 quietly. Adding air re-seats it.", color = MonitorColors.dim, fontSize = 13.sp)
     }
 }
 

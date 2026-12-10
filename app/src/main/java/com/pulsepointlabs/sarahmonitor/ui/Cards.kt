@@ -418,7 +418,7 @@ private fun PelvicTrendCard() {
     val pelvic by MonitorHub.pelvic.collectAsState()
     val recent by MonitorHub.recent.collectAsState()
     TrendCardFrame("Pressure trend", MonitorColors.pelvic, com.pulsepointlabs.sarahmonitor.core.Pressure.label, current = {
-        LiveValue(null, pelvic.aboveRestKpa?.let { com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(it) }, 4, trendColor(recent.trend(Metric.Pelvic)))
+        LiveValue(null, pelvic.usableAboveRestKpa?.let { com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(it) }, 4, trendColor(recent.trend(Metric.Pelvic)))
     }) { start, end ->
         TrendChart(
             series = listOf(Series("Above rest", MonitorColors.pelvic, trends.map { it.timestampMs to it.pelvic?.let(com.pulsepointlabs.sarahmonitor.core.Pressure::value) })),
@@ -428,107 +428,82 @@ private fun PelvicTrendCard() {
     }
 }
 
+/**
+ * The pelvic card (0.59 rewrite). One number: pressure above rest, when it may be read. Otherwise one word for where
+ * the sensor is (not in, settling, check it). The live wave, then three numbers that mean something on any screen:
+ * contractions a minute, tone and the 30-second peak. Seating, rest and logging run by themselves; the only buttons
+ * are for a fault.
+ */
 @Composable
 private fun PelvicCard() {
     val p by MonitorHub.pelvic.collectAsState()
     val state by MonitorHub.civet.state.collectAsState()
-    val error by MonitorHub.civet.error.collectAsState()
     val s = LocalCardScale.current
     val actions = LocalCardActions.current
-    val fresh = p.trace.lastOrNull()?.let { System.currentTimeMillis() - it.timestampMs < 2_000L } == true
-    val (link, linkColor) = linkLabel(state, fresh)
-    val holdText = when {
-        p.holding -> "hold ${fmt(p.holdSeconds, 1)}s"
-        p.lastPulse != null -> "last ${fmt(p.lastPulse!!.durationS, 1)}s"
-        else -> "hold --"
-    }
-    val recent by MonitorHub.recent.collectAsState()
-    // Not logging or faulted: the number is still shown (for positioning) but grayed, so it doesn't read as data.
-    val color = if (p.quality.usable) trendColor(recent.trend(Metric.Pelvic)) else MonitorColors.label
     val overlay = LocalOverlayMode.current
-    val connected = state == ConnectionState.Connected || state == ConnectionState.Stale
+    val recent by MonitorHub.recent.collectAsState()
+    val fresh = p.trace.lastOrNull()?.let { System.currentTimeMillis() - it.timestampMs < 2_000L } == true
+    val reading = fresh && p.quality.usable
+    val look = pelvicLook(state, fresh, p)
+    val color = if (reading) trendColor(recent.trend(Metric.Pelvic)) else MonitorColors.label
     FitColumn(Modifier.fillMaxSize()) {
-        fixed { CardTitle(if (s.widthDp < 230f) "Pelvic" else "Pelvic pressure", if (overlay) color else MonitorColors.pelvic, com.pulsepointlabs.sarahmonitor.core.Pressure.label) { Text(link, color = linkColor, fontSize = s.sp(11f), maxLines = 1) } }
-        flex { BigReading(
-            value = if (fresh) com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.aboveRestKpa) else "--",
-            color = color,
-            maxChars = 4,
-            trend = recent.values(Metric.Pelvic).map(com.pulsepointlabs.sarahmonitor.core.Pressure::value),
-            trendStrength = recent.trend(Metric.Pelvic),
-            band = metricBand(Metric.Pelvic),
-            modifier = Modifier.fillMaxSize()
-        ) }
-        // In a fault the stats are meaningless and the warning matters: chips give way first.
-        val faulted = p.quality.fault
-        fixed(drop = if (faulted) 3 else 1) { Chips {
-            if (p.referenceKpa != null) StatChip("of ref", p.percentOfReference?.takeIf { fresh }?.let { "${"%.0f".format(it)}%" } ?: "--", MonitorColors.pelvic, reserve = "000%")
-            StatChip("30s avg", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.average30s), reserve = "00.0")
-            StatChip("30s max", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.max30s), reserve = "00.0")
-            StatChip("max", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.sessionMax), reserve = "00.0")
-            StatChip(if (p.holding) "hold" else "last", holdText.substringAfter(' '), if (p.holding) MonitorColors.pelvic else MonitorColors.text, reserve = "00.0s")
-            StatChip("pulses", "${p.pulsesLastMinute}/min", reserve = "00/min")
-            if (s.roomy) StatChip("longest", p.longestHoldS?.let { "${fmt(it, 1)}s" } ?: "--", reserve = "00.0s")
-        } }
-        if (!s.compact) flex(weight = 1.1f, minDp = 50f, drop = 3) {
-            PelvicWaveform(
-                points = p.trace,
-                thresholdKpa = p.thresholdKpa,
-                referenceKpa = p.referenceKpa,
-                windowMs = if (p.holding) 10_000L else 20_000L,
+        fixed { CardTitle("Pelvic", if (overlay) look.color else MonitorColors.pelvic, com.pulsepointlabs.sarahmonitor.core.Pressure.label) { if (reading || overlay) Text(look.word, color = look.color, fontSize = s.sp(13f), maxLines = 1) } }
+        flex {
+            if (reading) BigReading(
+                value = com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.aboveRestKpa),
+                color = color, maxChars = 4,
+                trend = recent.values(Metric.Pelvic).map(com.pulsepointlabs.sarahmonitor.core.Pressure::value),
+                trendStrength = recent.trend(Metric.Pelvic),
+                band = metricBand(Metric.Pelvic),
                 modifier = Modifier.fillMaxSize()
-            )
+            ) else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(look.big, color = look.color, fontSize = s.sp(22f), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
+            }
+        }
+        if (reading || p.quality.fault) fixed(drop = if (p.quality.fault) 3 else 1) { Chips {
+            StatChip("pulses", "${p.livePulses}/min", if (p.expelling) MonitorColors.bp else MonitorColors.text, reserve = "00/min")
+            StatChip("tone", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.toneKpa), reserve = "00.0")
+            StatChip("30 s peak", com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.max30s), reserve = "00.0")
+            if (s.roomy && p.referenceKpa != null) StatChip("of ref", p.percentOfReference?.let { "${"%.0f".format(it)}%" } ?: "--", MonitorColors.pelvic, reserve = "000%")
+        } }
+        if (!s.compact && reading) flex(weight = 1.1f, minDp = 50f, drop = 3) {
+            PelvicWaveform(points = p.trace, thresholdKpa = p.thresholdKpa, referenceKpa = p.referenceKpa,
+                windowMs = 20_000L, modifier = Modifier.fillMaxSize())
         }
         val capture = p.capture
         val status = when {
-            capture != null -> "${capture.message} ${"%.0f".format(kotlin.math.ceil(capture.remainingS))}s"
-            // Narrow cards get the short reason; the buttons below say what to do.
-            p.quality.fault -> if (s.widthDp < 320f) "⚠ ${p.quality.label}" else p.message ?: p.quality.label
-            error != null && !fresh -> error!!
-            p.message != null -> p.message!!
-            !p.logging && p.restSource == RestSource.None -> "Preview, not logging. Relax for auto rest or capture rest."
-            !p.logging -> "Preview, not logging · ${if (p.restSource == RestSource.Captured) "rest ${com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(p.restKpa)}" else "auto rest"}"
-            p.sustained -> "Sustained elevation, not counted as a contraction"
-            p.restSource == RestSource.Auto -> "Logging · auto rest"
-            p.restSource == RestSource.Captured -> "Logging · rest ${com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(p.restKpa)} · threshold ${com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.thresholdKpa)}"
+            capture != null -> "${capture.message} ${"%.0f".format(kotlin.math.ceil(capture.remainingS))} s"
+            p.expelling -> "Expulsion pattern"
+            p.sustained -> "Held up a while: tone, not counted as a contraction"
+            !reading -> look.hint
             else -> ""
         }
-        val statusColor = when {
-            p.quality.fault -> MonitorColors.alarm
-            capture != null || p.sustained -> MonitorColors.warn
-            else -> MonitorColors.label
-        }
-        fixed(drop = if (faulted) 0 else 2) { StatusLine(status, statusColor) }
-        // The one action that matters right now, full width so it stays reachable on the narrow phone card.
-        if (actions != null && !overlay && connected && fresh && capture == null) {
-            when {
-                p.quality.fault -> fixed {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ActionPill("New rest", MonitorColors.pelvic, true, Modifier.weight(1f)) {
-                            MonitorHub.startPelvicCapture(CaptureKind.Rest)?.let(actions.onMessage)
-                        }
-                        ActionPill("Resume", MonitorColors.alarm, false, Modifier.weight(1f)) { MonitorHub.resumePelvic()?.let(actions.onMessage) }
-                    }
-                }
-                !p.logging && p.restSource != RestSource.None -> fixed {
-                    ActionPill("Start logging", MonitorColors.pelvic, true, Modifier.fillMaxWidth()) {
-                        MonitorHub.startPelvicLogging()?.let(actions.onMessage)
-                    }
-                }
-            }
-        }
-        if (actions != null && !s.compact) fixed(drop = 4) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
-                MiniButton("Capture rest", MonitorColors.pelvic) {
-                    MonitorHub.startPelvicCapture(CaptureKind.Rest)?.let(actions.onMessage)
-                }
-                if (p.logging) MiniButton("Reference hold", MonitorColors.pelvic) {
-                    MonitorHub.startPelvicCapture(CaptureKind.Reference)?.let(actions.onMessage)
-                }
-                if (p.logging) MiniButton("Stop logging", MonitorColors.label) { MonitorHub.stopPelvicLogging() }
-                else if (p.restSource == RestSource.Captured) MiniButton("Auto rest", MonitorColors.label) { MonitorHub.clearPelvicCalibration() }
+        fixed(drop = if (p.quality.fault) 0 else 2) { StatusLine(status, if (p.quality.fault) MonitorColors.alarm else look.color) }
+        // A fault is the only time he has to do anything.
+        if (actions != null && !overlay && fresh && capture == null && p.quality.fault) fixed {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ActionPill("New rest", MonitorColors.pelvic, true, Modifier.weight(1f)) { MonitorHub.startPelvicCapture(CaptureKind.Rest)?.let(actions.onMessage) }
+                ActionPill("Resume", MonitorColors.alarm, false, Modifier.weight(1f)) { MonitorHub.resumePelvic()?.let(actions.onMessage) }
             }
         }
     }
+}
+
+/** How the pelvic sensor reads right now, in words: the title word, the big word when there's no number, and a hint. */
+data class PelvicLook(val word: String, val big: String, val hint: String, val color: Color)
+
+/** Pure; unit-tested. */
+fun pelvicLook(state: ConnectionState, fresh: Boolean, p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot): PelvicLook = when {
+    state == ConnectionState.NotConfigured -> PelvicLook("Not set up", "Not set up", "Pair the CIVET in Settings, Devices", MonitorColors.dim)
+    state == ConnectionState.Scanning || state == ConnectionState.Connecting || state == ConnectionState.Reconnecting ->
+        PelvicLook("Connecting…", "Connecting…", "Turn the CIVET on", MonitorColors.warn)
+    !fresh -> PelvicLook("Off", "No signal", "Turn the CIVET on", MonitorColors.dim)
+    p.quality.fault -> PelvicLook("Check sensor", "Check sensor", p.message ?: p.quality.label, MonitorColors.alarm)
+    p.capture != null -> PelvicLook("Calibrating", "Hold still", p.capture.message, MonitorColors.warn)
+    p.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Out -> PelvicLook("Not in", "Not in", "Reads room pressure. Put it in and inflate it.", MonitorColors.dim)
+    p.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Settling -> PelvicLook("Settling", "Settling…", p.message ?: "Hold still a few seconds once it's inflated.", MonitorColors.warn)
+    p.quality.usable -> PelvicLook("Live", "", "", MonitorColors.good)
+    else -> PelvicLook(p.quality.label, "Waiting", p.message ?: "", MonitorColors.dim)
 }
 
 /** A full-width card action: big enough to hit on a phone, never truncated (labels are kept short). */

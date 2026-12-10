@@ -19,6 +19,15 @@ data class PelvicPulse(val onsetMs: Long, val endMs: Long, val peakKpa: Double) 
 
 enum class RestSource { None, Auto, Captured }
 
+/**
+ * Where the sensor is, read from the pressure alone (0.59). Room pressure = out of the body or not inflated; a rise
+ * from there = being placed / inflated; steady for a few seconds = seated (rest set by itself).
+ */
+enum class Seat(val label: String) { Unknown("Waiting for pressure"), Out("Not in or not inflated"), Settling("Settling"), Seated("Seated") }
+
+/** Five seconds of pressure, for Sarah and the trend: peak and mean above rest, and whether it could be analyzed. */
+data class PelvicBin(val startMs: Long, val maxAboveKpa: Double?, val meanAboveKpa: Double?, val usable: Boolean, val seat: Seat)
+
 enum class CaptureKind { Rest, Reference }
 
 data class CaptureStatus(val kind: CaptureKind, val remainingS: Double, val message: String)
@@ -53,7 +62,14 @@ data class PelvicSnapshot(
     /** The user switched pressure logging on (contractions and statistics count only then). */
     val logging: Boolean = false,
     /** The current hold has lasted longer than a contraction can: sustained elevation, origin unknown. */
-    val sustained: Boolean = false
+    val sustained: Boolean = false,
+    /** Where the sensor is (only tracked with automatic seating on). */
+    val seat: Seat = Seat.Unknown,
+    /** Tone (slow part, kPa above rest) and contractions in the last minute, from [LivePelvicSignal] (pulses on held tone count). */
+    val toneKpa: Double? = null,
+    val livePulses: Int = 0,
+    /** The expulsion pattern is showing. */
+    val expelling: Boolean = false
 ) {
     /** Above-rest pressure only when it may be analyzed (null while previewing, calibrating or faulted). */
     val usableAboveRestKpa: Double? get() = aboveRestKpa?.takeIf { quality.usable }
@@ -105,13 +121,37 @@ class PelvicProcessor {
     /** Rest was re-based this session (samples after it are stored as [PressureQuality.Rebased]). */
     private var rebased = false
 
+    /**
+     * 0.59: the sensor's seating is read from the pressure, so he doesn't have to press anything. Room pressure means
+     * out or deflated (never analyzed, never an alarm); a steady level after inflating sets rest and starts logging.
+     * Off by default so the manual workflow (and its tests) stays exactly as it was; the app switches it on.
+     */
+    var autoSeat = false
+    private var seat = Seat.Unknown
+    private var ambientSince: Long? = null
+    private val settle = ArrayDeque<Pair<Long, Double>>()
+    /** Since when a steady level well above rest has held (air added: re-seat). */
+    private var highSteadySince: Long? = null
+    private val bins = ArrayDeque<PelvicBin>()
+    private val binValues = mutableListOf<Double>()
+    private var binUsable = 0
+    private var binCount = 0
+    private var binStart: Long? = null
+    private val history = ArrayDeque<PelvicPulse>()
+
     @Synchronized
     fun reset() {
         trace.clear(); pulses.clear(); capture = null; captureValues.clear(); integrity.reset()
         holdOnsetMs = null; belowSinceMs = null; holdPeak = 0.0
         pulseCount = 0; sessionMax = null; longestHold = null; lastTimestamp = null; message = null
         logging = false; fault = null; stabilizeUntilMs = null; autoRestFromMs = Long.MIN_VALUE; recoveredSince = null; rebased = false
+        seat = Seat.Unknown; ambientSince = null; settle.clear(); highSteadySince = null
+        bins.clear(); binValues.clear(); binUsable = 0; binCount = 0; binStart = null; history.clear()
     }
+
+    /** The last [HISTORY_MS] in five-second bins plus the contractions in it (what Sarah reads). */
+    @Synchronized
+    fun history(): Pair<List<PelvicBin>, List<PelvicPulse>> = bins.toList() to history.toList()
 
     /** Clears session statistics (counts, maxima) but keeps rest, reference and the logging state. */
     @Synchronized
@@ -199,7 +239,7 @@ class PelvicProcessor {
     /** Everything needed to describe the calibration at a moment (session start). */
     @Synchronized
     fun describeState(): String =
-        "quality ${quality(lastTimestamp ?: 0L, currentRestOrNull()).name}; logging ${if (logging) "on" else "off"}; " +
+        "seat ${if (autoSeat) seat.name else "manual"}; quality ${quality(lastTimestamp ?: 0L, currentRestOrNull()).name}; logging ${if (logging) "on" else "off"}; " +
             "rest ${currentRestOrNull()?.let { "%.2f".format(it) } ?: "none"} (${if (capturedRest != null) "captured" else "auto"})" +
             (restNoise?.let { "; rest noise ±${"%.2f".format(it)}" } ?: "") + (reference?.let { "; reference ${"%.2f".format(it)}" } ?: "")
 
@@ -218,10 +258,14 @@ class PelvicProcessor {
             event(timestampMs, "signal_gap", if (backwards) "clock went backwards" else "no pressure for ${"%.1f".format(gapMs / 1000.0)} s; stabilizing")
         }
         handleCapture(timestampMs, pressureKpa, gap)
+        if (autoSeat) seatStep(timestampMs, pressureKpa)
 
         val rest = currentRest(timestampMs, pressureKpa)
         val above = rest?.let { pressureKpa - it }
-        val issue = integrity.update(timestampMs, pressureKpa, above, rest, restNoise, capturedRest != null)
+        // Out or settling: the integrity checks would call a planned removal a displacement.
+        // A fall to room pressure is the sensor coming out (quiet), not a displacement alarm, from the first sample.
+        val placing = autoSeat && (seat != Seat.Seated || pressureKpa < AMBIENT_KPA)
+        val issue = if (placing) { integrity.reset(); null } else integrity.update(timestampMs, pressureKpa, above, rest, restNoise, capturedRest != null)
         val stabilizing = stabilizeUntilMs?.let { timestampMs < it } == true
         if (!stabilizing && stabilizeUntilMs != null) {
             stabilizeUntilMs = null
@@ -252,6 +296,7 @@ class PelvicProcessor {
         }
 
         val quality = quality(timestampMs, rest)
+        bin(timestampMs, above, quality)
         trace.addLast(PelvicPoint(timestampMs, pressureKpa, above, gap, quality))
         while (trace.isNotEmpty() && timestampMs - trace.first().timestampMs > TRACE_MS) trace.removeFirst()
 
@@ -266,6 +311,7 @@ class PelvicProcessor {
 
     private fun quality(t: Long, rest: Double?): PressureQuality = when {
         capture != null -> PressureQuality.Calibrating
+        autoSeat && (seat == Seat.Out || seat == Seat.Settling) -> PressureQuality.Placement
         fault != null -> fault!!
         !logging -> PressureQuality.Preview
         rest == null || stabilizeUntilMs?.let { t < it } == true -> PressureQuality.Stabilizing
@@ -383,6 +429,8 @@ class PelvicProcessor {
                 // Longer than a contraction can last: sustained elevation (posture, tone or drift), not a pulse.
                 if (pulse.durationS >= MIN_PULSE_S && pulse.durationS <= MAX_CONTRACTION_S) {
                     pulses.addLast(pulse)
+                    history.addLast(pulse)
+                    while (history.isNotEmpty() && pulse.endMs - history.first().endMs > HISTORY_MS) history.removeFirst()
                     pulseCount++
                     longestHold = max(longestHold ?: pulse.durationS, pulse.durationS)
                 }
@@ -439,12 +487,105 @@ class PelvicProcessor {
             trace = trace.toList(),
             quality = quality,
             logging = logging,
-            sustained = holdS != null && holdS > MAX_CONTRACTION_S
+            sustained = holdS != null && holdS > MAX_CONTRACTION_S,
+            seat = seat
         )
+    }
+
+    /**
+     * Seating from pressure alone. Room pressure for [OUT_MS] = out or deflated. A rise from there = placing; once it
+     * holds steady for [SETTLE_MS] the rest is that level and logging starts. Air added while seated (a steady level
+     * [REINFLATE_KPA] above rest for [REINFLATE_MS]) re-seats the same way. Pure on its inputs; unit-tested.
+     */
+    private fun seatStep(t: Long, kpa: Double) {
+        if (kpa < AMBIENT_KPA) {
+            val since = ambientSince ?: t.also { ambientSince = it }
+            if (seat != Seat.Out && (seat == Seat.Unknown || t - since >= OUT_MS)) {
+                val was = seat
+                seat = Seat.Out
+                settle.clear(); highSteadySince = null
+                abortHold()
+                if (was == Seat.Seated || was == Seat.Settling) {
+                    fault = null
+                    message = "Sensor out or deflated. It starts again by itself once it's back in and inflated."
+                    event(t, "sensor_out", "pressure at room level (${Pressure.record(kpa)})")
+                } else message = "Sensor reads room pressure: put it in and inflate it."
+            }
+            return
+        }
+        ambientSince = null
+        // A little above room level before it counts as going in, so it doesn't flicker at the edge.
+        if (seat == Seat.Out && kpa < AMBIENT_KPA * 1.5) return
+        if (seat == Seat.Out || seat == Seat.Unknown) {
+            seat = Seat.Settling
+            settle.clear()
+            message = "Sensor going in. Hold still a few seconds once it's inflated."
+            event(t, "sensor_placing", "pressure rose to ${Pressure.record(kpa)}")
+        }
+        settle.addLast(t to kpa)
+        while (settle.isNotEmpty() && t - settle.first().first > SETTLE_MS) settle.removeFirst()
+        val span = settle.last().first - settle.first().first
+        val values = settle.map { it.second }
+        val mean = values.average()
+        val sd = sqrt(values.sumOf { (it - mean) * (it - mean) } / values.size)
+        val steady = span >= SETTLE_MS - 200 && values.size >= MIN_CAPTURE_SAMPLES && sd <= MAX_REST_NOISE_KPA
+        when (seat) {
+            // Steady but low: it's in, not inflated yet (going in uninflated reads 5-15 mmHg).
+            Seat.Settling -> if (steady && capture == null) {
+                if (mean >= MIN_SEATED_KPA) seated(t, mean, sd, "seated") else message = "Sensor's in. Inflate it, then hold still a few seconds."
+            }
+            Seat.Seated -> {
+                val rest = capturedRest
+                val high = rest != null && mean - rest >= REINFLATE_KPA && sd <= MAX_REST_NOISE_KPA && span >= SETTLE_MS - 200
+                highSteadySince = if (high) highSteadySince ?: t else null
+                if (highSteadySince != null && t - highSteadySince!! >= REINFLATE_MS) seated(t, mean, sd, "re-inflated")
+            }
+            else -> Unit
+        }
+    }
+
+    private fun seated(t: Long, mean: Double, sd: Double, why: String) {
+        seat = Seat.Seated
+        capturedRest = mean
+        restNoise = sd
+        rebased = false
+        fault = null
+        stabilizeUntilMs = null
+        highSteadySince = null
+        integrity.reset()
+        abortHold()
+        logging = true
+        message = "Sensor ${if (why == "seated") "seated" else "re-inflated"}. Rest ${Pressure.withUnit(mean)}. Logging."
+        event(t, "rest_auto", "$why: rest ${Pressure.record(mean)} ±${Pressure.record(sd)}; logging on")
+    }
+
+    private fun bin(t: Long, above: Double?, quality: PressureQuality) {
+        val start = binStart ?: t.also { binStart = it }
+        if (t - start >= BIN_MS) {
+            val usable = binCount > 0 && binUsable * 2 >= binCount
+            bins.addLast(PelvicBin(start, binValues.maxOrNull(), binValues.takeIf { it.isNotEmpty() }?.average(), usable, seat))
+            while (bins.isNotEmpty() && t - bins.first().startMs > HISTORY_MS) bins.removeFirst()
+            binValues.clear(); binUsable = 0; binCount = 0; binStart = t
+        }
+        binCount++
+        if (quality.usable && above != null) { binUsable++; binValues += above }
     }
 
     companion object {
         const val MIN_THRESHOLD_KPA = 0.3
+        /** Below this the sensor reads room pressure: out of the body or not inflated (the CIVET reads about 0 in air). */
+        const val AMBIENT_KPA = 0.8
+        /** Room pressure this long = out (a brief dip, like a push or a cough, isn't). */
+        const val OUT_MS = 1_500L
+        /** An inflated sensor rests well above this (about 30 mmHg); lower and steady = in but not inflated. */
+        const val MIN_SEATED_KPA = 4.0
+        /** Steady this long after inflating sets the rest by itself. */
+        const val SETTLE_MS = 5_000L
+        /** Air added while seated: a steady level this far above rest for [REINFLATE_MS] re-seats (no contraction holds that still). */
+        const val REINFLATE_KPA = 8.0
+        const val REINFLATE_MS = 10_000L
+        const val BIN_MS = 5_000L
+        const val HISTORY_MS = 20 * 60_000L
         const val GAP_MS = 1_000L
         /** A gap this long (link stall or reconnect) makes the signal re-stabilize before it counts again. */
         const val RECONNECT_GAP_MS = 3_000L

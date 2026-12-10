@@ -1,0 +1,65 @@
+package com.pulsepointlabs.sarahmonitor.session
+
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/**
+ * Times inside a long spoken note (0.59). A play-by-play ("stand by… stream started… still going… done") used to be
+ * saved as one note at the time he started talking, so when something happened inside it was lost. The phone's own
+ * recognizer times every word; each sentence of the transcript gets the time its first words were said.
+ *
+ * Pure; unit-tested.
+ */
+object PlayByPlay {
+    data class Word(val atMs: Long, val word: String)
+    data class Line(val atMs: Long, val text: String)
+
+    /** A note gets times only when it runs this long and has at least two sentences. */
+    const val MIN_SPAN_MS = 8_000L
+
+    private val SENTENCE = Regex("(?<=[.!?])\\s+")
+    private fun norm(w: String) = w.lowercase().replace(Regex("[^a-z0-9']"), "")
+
+    /** Sentences of [text] with the time each began, or empty when it isn't a play-by-play. */
+    fun lines(text: String, words: List<Word>): List<Line> {
+        val sentences = text.trim().split(SENTENCE).map { it.trim() }.filter { s -> s.any { it.isLetterOrDigit() } }
+        if (sentences.size < 2 || words.size < 4) return emptyList()
+        val heard = words.sortedBy { it.atMs }
+        if (heard.last().atMs - heard.first().atMs < MIN_SPAN_MS) return emptyList()
+        val keys = heard.map { norm(it.word) }
+        val total = sentences.sumOf { it.length }.coerceAtLeast(1)
+        var cursor = 0
+        var chars = 0
+        val out = mutableListOf<Line>()
+        for (s in sentences) {
+            val sw = s.split(Regex("\\s+")).map(::norm).filter { it.isNotEmpty() }
+            // Where its first words were heard (the cloud and the phone hear slightly differently: two words in a
+            // row, else one word of three or more letters, from where the last sentence was found).
+            var hit = -1
+            for (i in cursor until keys.size) {
+                val two = sw.size >= 2 && i + 1 < keys.size && keys[i] == sw[0] && keys[i + 1] == sw[1]
+                val one = sw.isNotEmpty() && sw[0].length >= 3 && keys[i] == sw[0]
+                if (two || one) { hit = i; break }
+                if (i - cursor > 25) break
+            }
+            val at = if (hit >= 0) heard[hit].atMs.also { cursor = hit + 1 }
+                else {
+                    // Not found: placed by how far through the note it is.
+                    val first = heard.first().atMs; val last = heard.last().atMs
+                    (first + (last - first) * chars / total).coerceAtLeast(out.lastOrNull()?.atMs ?: first)
+                }
+            out += Line(at, s)
+            chars += s.length
+        }
+        return out
+    }
+
+    /** "9:41:07 PM  Stream started." one per line, to add under the note; null when it isn't a play-by-play. */
+    fun stamps(text: String, words: List<Word>, zone: ZoneId = ZoneId.systemDefault()): String? {
+        val l = lines(text, words).ifEmpty { return null }
+        val f = DateTimeFormatter.ofPattern("h:mm:ss a", Locale.US)
+        return l.joinToString("\n") { "${Instant.ofEpochMilli(it.atMs).atZone(zone).format(f)}  ${it.text}" }
+    }
+}

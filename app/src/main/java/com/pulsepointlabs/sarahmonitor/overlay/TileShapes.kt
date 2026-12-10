@@ -47,7 +47,7 @@ object TileShapes {
         )
         OverlayKind.Pelvic -> TileShape(
             "PELVIC", Pressure.label, "00.0", arrows = true, wordTemplate = "Check sensor",
-            chips = listOf(TileChip("Pulses", "00/min"), TileChip("Max", "00.0"), TileChip("Hold", "00 s")),
+            chips = listOf(TileChip("Pulses", "00/min"), TileChip("Tone", "00.0"), TileChip("30 s peak", "00.0")),
             trend = TileTrend.Spark, pillChip = TileChip("Pulses", "00/min")
         )
         OverlayKind.Phase -> TileShape(

@@ -373,6 +373,7 @@ object MarkerTypes {
         Type("symptom", "Symptom", Group.General, "a physical symptom: headache, nausea, palpitations, dizziness, pain, cramping, tingling, shortness of breath"),
         Type("activity", "Activity", Group.General, "what he is doing or about to do: chores, walking, working, eating, showering, gaming, watching something, going to bed"),
         Type("position", "Position change", Group.General, "lying down, sitting up, standing, changing posture"),
+        Type("void", "Voiding", Group.General, "urinating, peeing, voiding: hesitancy, the stream starting or stopping, dribbling, the clearing squeeze at the end, how much came out"),
         Type("intake", "Intake", Group.General, "food, water or other non-psychoactive drink"),
         Type("substance", "Substance", Group.General, "a psychoactive substance taken or felt: cannabis (indica, sativa, hybrid; smoked, vaped, edible), alcohol (beer, wine, liquor), caffeine (coffee, energy drink, soda), nicotine (vape, pouch, cigarette), a medication or supplement; also how strongly he feels it (buzzed, high, intoxicated, wired, overstimulated, coming down)"),
         Type("state", "How I feel", Group.General, "his mood or mental/energy state: relaxed, calm, anxious, stressed, irritable, tired, wired, overstimulated, focused, foggy, content, low, good"),
@@ -422,8 +423,9 @@ object MarkerTypes {
     /**
      * Offered in every session type: what he took and how he feels matter whatever the session. 0.58: so does how he's
      * positioned (exam table, semi-Fowler, lithotomy): "positioning myself on the table" was filed as a plain event.
+     * 0.59: so does voiding ("stream started… finished" was filed as a plain event).
      */
-    private val EVERYWHERE = setOf("event", "substance", "state", "symptom", "position")
+    private val EVERYWHERE = setOf("event", "substance", "state", "symptom", "position", "void")
     fun inGroup(group: Group): List<Type> = all.filter { it.group == group }
 
     /** Types offered for a session with these groups: its own groups, the sensor types, and substance / feeling / symptom. */

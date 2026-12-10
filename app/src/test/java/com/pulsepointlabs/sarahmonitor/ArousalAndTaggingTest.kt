@@ -66,6 +66,26 @@ class ArousalAndTaggingTest {
         assertTrue(pre.toString(), pre.none { it in setOf("near", "orgasm", "ejaculation") })
         assertTrue("erection" in tags("Using the sleeve now with a moderate erection."))
         assertTrue("resolution" in tags("Coming down now, breathing slowing."))
+        // 0.59: voiding is its own tag, not a plain event.
+        assertTrue("void" in tags("Stand by. Stream started. Still going. Last few dribbles, and done."))
+        assertTrue("void" in tags("Urinating now."))
+        assertFalse("void" in tags("Pressure is steady, no urge."))
+    }
+
+    @Test fun playByPlayKeepsWhenEachPartWasSaid() {
+        val t0 = 1_800_000_000_000L
+        val words = listOf("stand" to 0, "by" to 400, "stream" to 6_000, "started" to 6_400, "still" to 14_000, "going" to 14_300,
+            "and" to 22_000, "done" to 22_300).map { (w, ms) -> com.pulsepointlabs.sarahmonitor.session.PlayByPlay.Word(t0 + ms, w) }
+        val lines = com.pulsepointlabs.sarahmonitor.session.PlayByPlay.lines("Stand by. Stream started. Still going. And done.", words)
+        assertEquals(listOf(0L, 6_000L, 14_000L, 22_000L), lines.map { it.atMs - t0 })
+        // The cloud heard a word the phone didn't: placed in order, not dropped.
+        val fuzzy = com.pulsepointlabs.sarahmonitor.session.PlayByPlay.lines("Stand by. Okay, the stream started. And done.", words)
+        assertEquals(3, fuzzy.size)
+        assertTrue(fuzzy.zipWithNext().all { (a, b) -> a.atMs <= b.atMs })
+        // A short note gets no times.
+        assertNull(com.pulsepointlabs.sarahmonitor.session.PlayByPlay.stamps("One. Two.", words.take(4)))
+        val stamped = com.pulsepointlabs.sarahmonitor.session.PlayByPlay.stamps("Stand by. Stream started. And done.", words, java.time.ZoneOffset.UTC)!!
+        assertTrue(stamped, stamped.lines()[1].endsWith("  Stream started."))
     }
 
     @Test fun pillSaysWhatWasSaved() {

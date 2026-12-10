@@ -117,7 +117,8 @@ class LocalEars(
     private val scope: CoroutineScope,
     /** pcm (16 kHz), when the phrase started (wall clock), what the offline recogniser heard, and whether it was
      *  picked up without her name (always-listening mode). */
-    private val onPhrase: (pcm: ShortArray, startedAtMs: Long, offlineText: String, ambient: Boolean) -> Unit,
+    /** [words]: each word the phone heard with its clock time (0.59: play-by-play notes get times per sentence). */
+    private val onPhrase: (pcm: ShortArray, startedAtMs: Long, offlineText: String, ambient: Boolean, words: List<PlayByPlay.Word>) -> Unit,
     private val onWake: () -> Unit,
     private val onNothing: () -> Unit,
     private val onProblem: (String) -> Unit,
@@ -136,7 +137,7 @@ class LocalEars(
     private val onResume: () -> Boolean = { false }
 ) {
     /** The note that just ended, which he may still carry on with. */
-    private class Ended(val start: Long, val text: String, val silent: Boolean, val atMs: Long, val loudDb: Double)
+    private class Ended(val start: Long, val text: String, val silent: Boolean, val atMs: Long, val loudDb: Double, val words: List<PlayByPlay.Word>)
 
     companion object {
         const val RATE = 16_000
@@ -309,6 +310,7 @@ class LocalEars(
         route.input?.let { rec.preferredDevice = it }
         if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); MicRoute.close(context, route); throw IllegalStateException("Couldn't open the microphone") }
         val recognizer = org.vosk.Recognizer(model, RATE.toFloat())
+        runCatching { recognizer.setWords(true) }
         val wakeOnly = runCatching { org.vosk.Recognizer(model, RATE.toFloat(), WAKE_GRAMMAR) }.getOrNull()
         val ring = PcmRing(MAX_PHRASE_MS / 1000 + 10)
         val startedAt = System.currentTimeMillis()
@@ -330,6 +332,19 @@ class LocalEars(
         var utteranceStart: Long? = null      // onset of the speech the recogniser is currently hearing
         var capturing: Long? = null           // start sample of a phrase being captured
         var captureText = StringBuilder()
+        var captureWords = mutableListOf<PlayByPlay.Word>()
+        var resetAt = 0L                      // ring sample when the recogniser was last reset
+        // Word times from the recogniser: seconds since it was made or since its last reset (versions differ), so
+        // the one that lands inside this note is used.
+        fun wordsIn(json: String): List<PlayByPlay.Word> = runCatching {
+            val arr = JSONObject(json).optJSONArray("result") ?: return@runCatching emptyList()
+            val lo = (capturing ?: ring.written) - RATE * 5L
+            (0 until arr.length()).map { arr.getJSONObject(it) }.map { w ->
+                val sample = (w.optDouble("start") * RATE).toLong()
+                val abs = if (sample in lo..ring.written) sample else resetAt + sample
+                PlayByPlay.Word(wallAt(abs), w.optString("word"))
+            }
+        }.getOrDefault(emptyList())
         var partialNow = ""                   // what the recogniser is hearing right now (not yet final)
         var silent = false                    // this note began without her name (always listening): no tone, no media pause
         var lastPartial = ""                  // the recogniser's latest partial between notes (for the sound tracker)
@@ -340,7 +355,7 @@ class LocalEars(
         val external = route.external
         com.pulsepointlabs.sarahmonitor.session.BodySounds.setSource(external, route.label)
         fun begin(from: Long, text: String, quietly: Boolean = false) {
-            capturing = maxOf(0L, from - LEAD_IN); captureText = StringBuilder(text); partialNow = ""
+            capturing = maxOf(0L, from - LEAD_IN); captureText = StringBuilder(text); partialNow = ""; captureWords = mutableListOf()
             wordsSeen = wordCount(text); wordlessMs = 0; noteLoud = -100.0; ended = null
             silent = quietly
             if (!quietly) onWake()
@@ -421,14 +436,15 @@ class LocalEars(
                 // one decides alone, and only on her name spelled right.
                 val grammarVouches = !grammarListening || grammarSaidName
                 val final = recognizer.acceptWaveForm(bytes, n * 2)
-                val nowText = if (final) JSONObject(recognizer.result).optString("text") else JSONObject(recognizer.partialResult).optString("partial")
+                val finalJson = if (final) recognizer.result else null
+                val nowText = if (finalJson != null) JSONObject(finalJson).optString("text") else JSONObject(recognizer.partialResult).optString("partial")
                 // He'd only paused: what he says next, before she's answered or filed the note, joins it (one note,
                 // one reply), instead of her cutting in and the rest of the thought becoming a second note.
                 ended?.let { e ->
                     if (capturing != null || System.currentTimeMillis() - e.atMs > RESUME_MS) ended = null
                     else if (continues(nowText, loudest - e.loudDb) && onResume()) {
                         ended = null
-                        capturing = e.start; captureText = StringBuilder(e.text); partialNow = ""
+                        capturing = e.start; captureText = StringBuilder(e.text); partialNow = ""; captureWords = e.words.toMutableList()
                         silent = e.silent; wordsSeen = wordCount(e.text); wordlessMs = 0; quietMs = 0
                         noteLoud = e.loudDb; utteranceStart = null; lastPartial = ""
                     }
@@ -441,6 +457,7 @@ class LocalEars(
                     if (capturing != null) { heardChange = text.isNotBlank(); captureText.append(' ').append(text); partialNow = "" }
                     else if (wakeAgreed(text, grammarVouches, grammarSaidName)) begin(utteranceStart ?: onsetSample, text)
                     else if (ambientOk() && ambientStarts(text, loudest - noiseFloor)) begin(utteranceStart ?: onsetSample, text, quietly = true)
+                    if (capturing != null && finalJson != null) captureWords += wordsIn(finalJson)
                     utteranceStart = null; grammarNameAt = 0L; lastPartial = ""
                 } else {
                     val partial = nowText
@@ -473,8 +490,10 @@ class LocalEars(
                     answering = false
                     // Phrase over: everything up to a little after the last speech.
                     val end = ring.written - (quietMs - 300).coerceAtLeast(0) * RATE / 1000
-                    val heard = (captureText.toString() + " " + JSONObject(recognizer.finalResult).optString("text")).trim().replace(Regex("\\s+"), " ")
-                    recognizer.reset()
+                    val lastJson = recognizer.finalResult
+                    captureWords += wordsIn(lastJson)
+                    val heard = (captureText.toString() + " " + JSONObject(lastJson).optString("text")).trim().replace(Regex("\\s+"), " ")
+                    recognizer.reset(); resetAt = ring.written
                     capturing = null; utteranceStart = null; partialNow = ""; lastPartial = ""
                     val wasSilent = silent; silent = false
                     if (wakeOnly(heard) || heard.isBlank()) { if (!wasSilent) { ListenState.off(); onNothing() } }
@@ -483,8 +502,9 @@ class LocalEars(
                     else if (wasSilent && contentWords(heard) < 2) Unit
                     else {
                         if (!wasSilent) ListenState.heard()
-                        ended = Ended(start, heard, wasSilent, System.currentTimeMillis(), noteLoud)
-                        onPhrase(ring.slice(start, end), wallAt(start + LEAD_IN), heard, wasSilent)
+                        val words = captureWords.toList()
+                        ended = Ended(start, heard, wasSilent, System.currentTimeMillis(), noteLoud, words)
+                        onPhrase(ring.slice(start, end), wallAt(start + LEAD_IN), heard, wasSilent, words)
                     }
                 }
             }

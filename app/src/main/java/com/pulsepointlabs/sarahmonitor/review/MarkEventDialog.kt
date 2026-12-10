@@ -143,6 +143,7 @@ fun markerColor(types: String): Color = when (MarkerTypes.split(types).firstOrNu
     "sensor_placement" -> MonitorColors.label
     "activity" -> MonitorColors.sdnn
     "position" -> Color(0xFF7DD3FC)
+    "void" -> Color(0xFFFDE68A)
     "intake" -> MonitorColors.glucose
     "substance" -> Color(0xFFF0ABFC)
     "state" -> Color(0xFF5EEAD4)
@@ -634,7 +635,7 @@ private fun RightNow(feedback: String?, onFeedback: (String?) -> Unit) {
     val pelvic by MonitorHub.pelvic.collectAsState()
     val recent by MonitorHub.recent.collectAsState()
     // Nothing connected: no empty box.
-    if (stress.score == null && heart.heartRate == null && heart.load.score == null && heart.rmssdMs == null && response.breathsPerMin == null && pelvic.aboveRestKpa == null) return
+    if (stress.score == null && heart.heartRate == null && heart.load.score == null && heart.rmssdMs == null && response.breathsPerMin == null && pelvic.usableAboveRestKpa == null) return
     fun arrow(m: com.pulsepointlabs.sarahmonitor.core.Metric): String { val t = recent.trend(m); return if (t > 0.25) " ↑" else if (t < -0.25) " ↓" else "" }
     @Composable
     fun chip(label: String, value: String, color: Color) = Row(
@@ -654,7 +655,7 @@ private fun RightNow(feedback: String?, onFeedback: (String?) -> Unit) {
             heart.load.score?.let { chip("Load", "$it${arrow(com.pulsepointlabs.sarahmonitor.core.Metric.Load)}", MonitorColors.load) }
             heart.rmssdMs?.let { chip("HRV", "${fmt(it, 0)} ms", MonitorColors.rmssd) }
             response.breathsPerMin?.let { chip("Breathing", "${it.toInt()}/min", MonitorColors.pelvic) }
-            pelvic.aboveRestKpa?.let { chip("Pelvic", com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(it), MonitorColors.pelvic) }
+            pelvic.usableAboveRestKpa?.let { chip("Pelvic", com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(it), MonitorColors.pelvic) }
             if (response.phase != com.pulsepointlabs.sarahmonitor.response.ResponsePhase.Baseline) chip("Phase", response.phase.label, Color(0xFFFF7AB6))
         }
         if (stress.score != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

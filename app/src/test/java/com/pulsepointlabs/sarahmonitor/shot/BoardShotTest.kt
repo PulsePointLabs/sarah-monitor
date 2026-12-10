@@ -273,18 +273,29 @@ class BoardShotTest {
             val t = live - (200 - i) * 100L
             com.pulsepointlabs.sarahmonitor.core.PelvicPoint(t, 6.0 + 0.4 * kotlin.math.sin(i / 6.0), 0.4 * kotlin.math.sin(i / 6.0), false)
         }
-        flow<PelvicSnapshot>("_pelvic").value = PelvicSnapshot(pressureKpa = 6.2, aboveRestKpa = 0.2, restKpa = 6.0,
-            restSource = com.pulsepointlabs.sarahmonitor.core.RestSource.Auto, trace = trace, logging = false,
-            quality = com.pulsepointlabs.sarahmonitor.core.PressureQuality.Preview)
-        shot("pelvic-preview-phone", 411, 780) { Dashboard(FitLayout.monitorDefaults, false, {}, {}, Modifier.fillMaxSize(), compact = true) }
-        shot("pelvic-preview-landscape", 891, 340) { Dashboard(FitLayout.monitorDefaults, false, {}, {}, Modifier.fillMaxSize(), compact = true) }
-        shot("pelvic-preview-dex", 1360, 700) { Dashboard(GridLayoutEngine.defaultLayout, false, {}, {}, Modifier.fillMaxSize(), compact = false) }
-        flow<PelvicSnapshot>("_pelvic").value = PelvicSnapshot(pressureKpa = 0.9, aboveRestKpa = -5.1, restKpa = 6.0,
+        val h10State = com.pulsepointlabs.sarahmonitor.ble.BluetoothHrClient::class.java.getDeclaredField("_state").apply { isAccessible = true }
+            .get(MonitorHub.h10) as MutableStateFlow<com.pulsepointlabs.sarahmonitor.ble.ConnectionState>
+        h10State.value = com.pulsepointlabs.sarahmonitor.ble.ConnectionState.Connected
+        fun all(name: String) {
+            shot("pelvic-$name-phone", 411, 780) { Dashboard(FitLayout.monitorDefaults, false, {}, {}, Modifier.fillMaxSize(), compact = true) }
+            shot("pelvic-$name-landscape", 891, 340) { Dashboard(FitLayout.monitorDefaults, false, {}, {}, Modifier.fillMaxSize(), compact = true) }
+            shot("pelvic-$name-dex", 1360, 700) { Dashboard(GridLayoutEngine.defaultLayout, false, {}, {}, Modifier.fillMaxSize(), compact = false) }
+        }
+        flow<PelvicSnapshot>("_pelvic").value = PelvicSnapshot(pressureKpa = 24.0, trace = trace, quality = com.pulsepointlabs.sarahmonitor.core.PressureQuality.Placement, seat = com.pulsepointlabs.sarahmonitor.core.Seat.Settling,
+            message = "Inflated. Hold still a few seconds while it settles.")
+        all("settling")
+        flow<PelvicSnapshot>("_pelvic").value = PelvicSnapshot(pressureKpa = 25.6, aboveRestKpa = 1.4, restKpa = 24.2, max30s = 2.9, sessionMax = 5.6,
+            restSource = com.pulsepointlabs.sarahmonitor.core.RestSource.Auto, trace = trace, logging = true, seat = com.pulsepointlabs.sarahmonitor.core.Seat.Seated,
+            quality = com.pulsepointlabs.sarahmonitor.core.PressureQuality.Valid, toneKpa = 0.9, livePulses = 6)
+        all("live")
+        flow<PelvicSnapshot>("_pelvic").value = PelvicSnapshot(pressureKpa = 18.9, aboveRestKpa = -5.3, restKpa = 24.2, seat = com.pulsepointlabs.sarahmonitor.core.Seat.Seated,
             restSource = com.pulsepointlabs.sarahmonitor.core.RestSource.Captured, trace = trace, logging = true, sessionMax = 4.2, pulseCount = 7,
             quality = com.pulsepointlabs.sarahmonitor.core.PressureQuality.SuspectedDisplacement,
-            message = "Possible CIVET sensor displacement. Check the probe, then capture rest or tap Resume.")
-        shot("pelvic-fault-phone", 411, 780) { Dashboard(FitLayout.monitorDefaults, false, {}, {}, Modifier.fillMaxSize(), compact = true) }
-        shot("pelvic-fault-landscape", 891, 340) { Dashboard(FitLayout.monitorDefaults, false, {}, {}, Modifier.fillMaxSize(), compact = true) }
-        shot("pelvic-fault-dex", 1360, 700) { Dashboard(GridLayoutEngine.defaultLayout, false, {}, {}, Modifier.fillMaxSize(), compact = false) }
+            message = "Pressure dropped and stayed down. Check the sensor, then tap New rest or Resume.")
+        all("fault")
+        val air = trace.map { it.copy(pressureKpa = -0.3, aboveRestKpa = null) }
+        flow<PelvicSnapshot>("_pelvic").value = PelvicSnapshot(pressureKpa = -0.3, trace = air, quality = com.pulsepointlabs.sarahmonitor.core.PressureQuality.Placement, seat = com.pulsepointlabs.sarahmonitor.core.Seat.Out,
+            message = "Sensor out or deflated: reading room pressure.")
+        all("out")
     }
 }
