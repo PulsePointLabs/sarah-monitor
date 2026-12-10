@@ -159,11 +159,12 @@ object TileLayout {
         fun heroPx(boxW: Float, boxH: Float): Float = max(0f, min(boxH * fill, boxW / (em + arrowEm)))
 
         // Try every arrangement (readings beside the number in 1–3 columns, or in rows under it) and keep the one
-        // that shows the most readings while the number keeps at least two thirds of the size it could have on its own; ties
+        // that shows the most readings while the number keeps at least two thirds (four fifths on a short tile) of the size it could have on its own; ties
         // go to the bigger number. So a small overlay is all number, a wide one puts its readings beside it, and a
         // tall one stacks them under it: no empty half.
         val alone = heroPx(innerW, bodyH)
-        val floorPx = max(MIN_HERO, alone * 0.65f)
+        // On a short tile, four fifths: at two thirds a small HR tile shrank its own number to fit two readings beside it.
+        val floorPx = max(MIN_HERO, alone * (if (small) 0.8f else 0.65f))
         val maxRows = floor((bodyH + CHIP_GAP) / (chipH + CHIP_GAP)).toInt().coerceAtLeast(0)
         var best = Arrangement(heroW = innerW, px = alone, chips = emptyList(), side = false, cols = 1, colW = 0f, rows = 0)
         fun consider(a: Arrangement) {

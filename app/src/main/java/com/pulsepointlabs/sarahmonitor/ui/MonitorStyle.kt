@@ -377,7 +377,8 @@ fun TrendArrows(strength: Double, modifier: Modifier, invert: Boolean = false) {
         val step = h / 3.6f
         val stroke = (w * 0.16f).coerceAtLeast(2f)
         val thresholds = floatArrayOf(0.12f, 0.4f, 0.7f)
-        val alphas = FloatArray(3) { i -> ((mag - thresholds[i]) / 0.15f).coerceIn(0f, 1f) }
+        // A chevron is either clearly there or not drawn: one fading in at 10% read as a ghost arrow beside "14".
+        val alphas = FloatArray(3) { i -> if (mag < thresholds[i]) 0f else (0.6f + 0.4f * ((mag - thresholds[i]) / 0.15f)).coerceIn(0.6f, 1f) }
         // The visible group (one, two or three chevrons, fading in) is centered on the number's middle line.
         val shown = alphas.sum()
         val span = (shown - 1f).coerceAtLeast(0f) * step

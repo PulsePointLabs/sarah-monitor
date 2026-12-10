@@ -64,7 +64,8 @@ object ProcedureReports {
         "vibrator" to Regex("\\b(vibrator|wand|hitachi)\\b"),
         "prostate toy" to Regex("\\b(prostate (?:toy|massager)|aneros)\\b"),
         "e-stim" to Regex("\\b(e-?stim|howl)\\b"),
-        "hand" to Regex("\\b(hand|by hand|stroking with my hand|my hand)\\b")
+        // Fingers on the glans and plain "masturbating" are hand work too (Dec 7: only the sleeve showed up).
+        "hand" to Regex("\\b(hand|by hand|stroking with my hand|my hand|fingers?|fingertips|masturbat\\w*|jerking off)\\b")
     )
 
     private val NOT_FLUID = setOf("balloon", "prep", "insert")
@@ -172,7 +173,7 @@ object ProcedureReports {
         ns.forEach { n ->
             if (gettingReady(n)) return@forEach
             val method = n.measures.stimMethod?.lowercase() ?: METHOD_WORDS.firstOrNull { it.second.containsMatchIn(n.words) }?.first?.takeIf { "stimulation" in n.types || Regex("\\b(switch|switching|using|with the|now|start|starting)\\b").containsMatchIn(n.words) }
-            if (method != null) changes += Triple(n.m.timestampMs, method, n.measures.stimSite)
+            if (method != null && !(changes.lastOrNull()?.let { it.second == method && it.third == n.measures.stimSite } ?: false)) changes += Triple(n.m.timestampMs, method, n.measures.stimSite)
             if ("pause" in n.types) changes += Triple(n.m.timestampMs, "pause", null)
         }
         d.sensorEvents.filter { it.device == "howl" && it.kind == "state" }.forEach { e ->

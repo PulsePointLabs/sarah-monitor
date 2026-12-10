@@ -169,9 +169,9 @@ object SessionReports {
             if (last != null && last.phase == p.phase) rawPhases[rawPhases.lastIndex] = last.copy(endMs = p.timestampMs + 5_000L)
             else rawPhases += PhaseSpan(p.phase, p.timestampMs, p.timestampMs + 5_000L)
         }
-        val phases = smoothPhases(rawPhases, stimulationStart(d, markers))
         val restHr = timeline.mapNotNull { it.baseline }.minOrNull()
         val climax = climax(d, markers, trains, peaks, restHr, ::toneAt)
+        val phases = alignClimax(smoothPhases(rawPhases, stimulationStart(d, markers)), climax?.takeIf { it.confirmed }?.let { minOf(it.atMs, it.reportedAtMs ?: it.atMs) })
         fun spanAt(t: Long) = phases.lastOrNull { t >= it.startMs }
         fun hrNear(t: Long) = d.hr.minByOrNull { abs(it.timestampMs - t) }?.takeIf { abs(it.timestampMs - t) <= 10_000L }?.bpm?.toDouble()
         val urethral = Activity.of(SessionCategory.of(d.session.category), SessionDetails.parse(d.session.details)).any { it == Activity.Foley || it == Activity.StraightCath || it == Activity.Sounding }
@@ -240,9 +240,11 @@ object SessionReports {
      * steady stroking the strap saw. Getting the sensor in, lube and settling come before it. Null = can't tell.
      */
     fun stimulationStart(d: SessionData, markers: List<MarkerEntity>): Long? {
-        val sexual = setOf("stimulation", "arousal", "plateau", "near", "orgasm", "ejaculation", "sensation", "erection")
+        // "Sensation" alone isn't stimulation: lube going on, a test squeeze for the monitor (his real Dec 7 session
+        // started the clock at the lidocaine note, six minutes early). Prep words in the note rule it out too.
+        val sexual = setOf("stimulation", "arousal", "plateau", "near", "orgasm", "ejaculation", "erection")
         val prep = setOf("prep", "sensor_placement", "sensor_issue", "insert", "seated", "balloon")
-        val byNote = markers.firstOrNull { m -> val t = MarkerTypes.split(m.types); t.any { it in sexual } && t.none { it in prep } }?.timestampMs
+        val byNote = markers.firstOrNull { m -> val t = MarkerTypes.split(m.types); t.any { it in sexual } && t.none { it in prep } && !PREP_WORDS.containsMatchIn(m.note) }?.timestampMs
         var run: Long? = null
         var byStroke: Long? = null
         for (h in d.hr) {
@@ -254,6 +256,9 @@ object SessionReports {
         }
         return listOfNotNull(byNote, byStroke).minOrNull()
     }
+
+    /** Getting set up, not touching himself yet. */
+    val PREP_WORDS = Regex("(?i)\\b(lube|lubricant|lidocaine|preparing|prepare|getting (in )?position|not started|insert(ing)?|sensor|balloon|inflat)")
 
     /** Shortest phase the ribbon shows on its own; shorter ones fold into the phase around them. */
     const val MIN_PHASE_MS = 20_000L
@@ -297,6 +302,24 @@ object SessionReports {
             else out += p
         }
         return out
+    }
+
+    /**
+     * The climax span starts no later than the climax he confirmed: the engine can see it a few seconds after he said
+     * "orgasm" (Dec 7: his note sat in "Building", 3 s before "Climax"). Spans it swallows go. Pure; unit-tested.
+     */
+    fun alignClimax(spans: List<PhaseSpan>, atMs: Long?): List<PhaseSpan> {
+        if (atMs == null) return spans
+        val i = spans.indexOfFirst { it.phase == ResponsePhase.Climax }
+        if (i < 0 || atMs >= spans[i].startMs || atMs <= spans.first().startMs) return spans
+        return spans.mapIndexedNotNull { k, p ->
+            when {
+                k == i -> p.copy(startMs = atMs)
+                k < i && p.startMs >= atMs -> null
+                k < i && p.endMs > atMs -> p.copy(endMs = atMs)
+                else -> p
+            }
+        }
     }
 
     /** The climax: a confirmed mark (placed at the body's signature), or a pressure pattern on its own. */

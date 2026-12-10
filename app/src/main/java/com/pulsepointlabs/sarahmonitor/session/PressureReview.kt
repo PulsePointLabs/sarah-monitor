@@ -59,7 +59,7 @@ object PressureReview {
         val endMs = samples.lastOrNull()?.timestampMs ?: 0L
         val placing = SensorPlacement.windows(marks, endMs)
         if (placing.isNotEmpty()) {
-            reopenMisfiledStops(samples, out, placing)
+            reopenMisfiledStops(samples, out, placing, marks)
             samples.forEachIndexed { i, s ->
                 if (placing.any { s.timestampMs in it.startMs..it.endMs } && out[i] != PressureQuality.Preview && out[i] != PressureQuality.Calibrating)
                     out[i] = PressureQuality.Placement
@@ -73,16 +73,25 @@ object PressureReview {
         return out
     }
 
-    /** A live "problem reported" stop that began at a placement note: the samples after placement are analysed again. */
-    private fun reopenMisfiledStops(samples: List<PelvicSampleEntity>, out: Array<PressureQuality>, placing: List<SensorPlacement.Window>) {
+    /**
+     * A live "problem reported" stop that a placement note caused: the samples after placement are analysed again.
+     * The live latch could come back on a minute later (after a recapture), so a stop also counts as misfiled when
+     * the last sensor note before it, problem or placement, was the sensor going in (his real Dec 7 session).
+     */
+    private fun reopenMisfiledStops(samples: List<PelvicSampleEntity>, out: Array<PressureQuality>, placing: List<SensorPlacement.Window>, marks: List<MarkerEntity>) {
         val notes = placing.flatMap { it.markerMs }
+        val sensorNotes = marks.filter { m -> MarkerTypes.split(m.types).let { SensorPlacement.TYPE in it || "sensor_issue" in it } }.sortedBy { it.timestampMs }
+        fun placedLast(t: Long): Boolean {
+            val last = sensorNotes.lastOrNull { it.timestampMs <= t } ?: return false
+            return SensorPlacement.TYPE in MarkerTypes.split(last.types) && "sensor_issue" !in MarkerTypes.split(last.types)
+        }
         var i = 0
         while (i < samples.size) {
             if (samples[i].quality != PressureQuality.ReportedProblem.name) { i++; continue }
             var j = i
             while (j + 1 < samples.size && samples[j + 1].quality == PressureQuality.ReportedProblem.name) j++
             val began = samples[i].timestampMs
-            if (notes.any { began in (it - 2_000L)..(it + 5_000L) }) {
+            if (notes.any { began in (it - 2_000L)..(it + 5_000L) } || placedLast(began)) {
                 for (k in i..j) if (samples[k].aboveRestKpa != null) out[k] = PressureQuality.Valid
             }
             i = j + 1
