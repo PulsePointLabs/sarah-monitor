@@ -750,8 +750,8 @@ class HandsFree(
             val said = VoiceCommand.tidy(command)
             com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", said, "Said", at, via = "voice")
             val reply = if (ProcedureLog.isQuestion(command)) answer(command) else chat(command, "", null)
-            say(reply ?: "Sorry, I couldn't work that out just now.")
-            reply?.let { com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", it) }
+            say(reply ?: noReply(false) ?: "Sorry, I couldn't work that out just now.")
+            reply?.let { com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", it) } ?: failed(at)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = said)
             return
         }
@@ -773,9 +773,10 @@ class HandsFree(
             _status.value = _status.value.copy(message = "Thinking about your question…")
             val reply = answer(command)
             commit()
-            say(reply ?: "Sorry, I couldn't work that out just now.")
+            say(reply ?: noReply(true) ?: "Sorry, I couldn't work that out just now.")
             val sorted = sorting.await()
             mark(at, timed(sorted.copy(types = (sorted.types - "event") + "question", question = true, answer = reply)), raw, heardBy)
+            if (reply == null) failed(at)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             return
         }
@@ -787,8 +788,9 @@ class HandsFree(
             endCue()
             if (reply != null) say(reply)
             val sorted = sorting.await()
-            if (reply == null) say(sorted.confirm)
+            if (reply == null) say(noReply(true) ?: sorted.confirm)
             mark(at, timed(sorted.copy(answer = reply)), raw, heardBy)
+            if (reply == null) failed(at)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             return
         } else {
@@ -805,6 +807,12 @@ class HandsFree(
             sorting.cancel(); throw e
         }
     }
+
+    /** 0.63.2: why she couldn't answer (out of credit, no connection...), said plainly instead of a bare "Logged.". */
+    private fun noReply(logged: Boolean): String? = com.pulsepointlabs.sarahmonitor.response.SarahChat.noReplySpoken(com.pulsepointlabs.sarahmonitor.response.SarahChat.problem, logged)
+
+    /** The chat marks his spoken line as unanswered, with the reason and Retry, like a typed one. */
+    private fun failed(at: Long) = com.pulsepointlabs.sarahmonitor.response.SarahThread.markFailed(at, com.pulsepointlabs.sarahmonitor.response.SarahChat.problem)
 
     /** 0.53: everything she says about a note: the listening pill is done the moment she starts talking. */
     private suspend fun say(text: String) { ListenState.done(); speak(text) }

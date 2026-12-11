@@ -251,7 +251,31 @@ object SarahChat {
         return keepNotebook(o.optString("reply"), "chat")
     }
 
-    /** The JSON object in a reply (code fences and stray words around it ignored), or null. Pure; unit-tested. */
+    /**
+     * Why she couldn't answer, in plain words he can act on (0.63.2: an out-of-credit account showed up as a raw
+     * 400 error in chat and as a bare "Logged." by voice). Null when she chose to stay quiet. Pure; unit-tested.
+     */
+    fun noReplyReason(problem: String?): String? {
+        val p = problem.orEmpty().lowercase()
+        return when {
+            "stay quiet" in p -> null
+            "credit balance" in p || "billing" in p -> "the Anthropic account is out of credit"
+            "no anthropic key" in p -> "there's no Anthropic key saved"
+            "401" in p || "x-api-key" in p || "authentication" in p -> "the Anthropic key was turned down"
+            "529" in p || "overloaded" in p -> "Claude is overloaded right now"
+            "429" in p || "rate limit" in p -> "Claude's rate limit was hit"
+            "timeout" in p || "timed out" in p -> "Claude took too long to answer"
+            "unable to resolve" in p || "failed to connect" in p || "unreachable" in p || "network" in p -> "there's no internet connection"
+            "declined" in p -> "Claude declined to answer that"
+            else -> "Claude didn't answer"
+        }
+    }
+
+    /** What she says out loud when she can't answer a spoken note: why, and that it's still logged. Pure; unit-tested. */
+    fun noReplySpoken(problem: String?, logged: Boolean): String? = noReplyReason(problem)?.let { why ->
+        "I can't answer right now: $why." + if (logged) " Your note is still logged." else ""
+    }
+
     /** The JSON object in a reply, whatever it holds (null when there isn't one). */
     fun parseAnyJson(text: String): JSONObject? {
         val a = text.indexOf('{'); val b = text.lastIndexOf('}')
@@ -259,6 +283,7 @@ object SarahChat {
         return runCatching { JSONObject(text.substring(a, b + 1)) }.getOrNull()
     }
 
+    /** The JSON object in a reply (code fences and stray words around it ignored), or null. Pure; unit-tested. */
     fun parseJsonObject(text: String): JSONObject? {
         val a = text.indexOf('{'); val b = text.lastIndexOf('}')
         if (a < 0 || b <= a) return null

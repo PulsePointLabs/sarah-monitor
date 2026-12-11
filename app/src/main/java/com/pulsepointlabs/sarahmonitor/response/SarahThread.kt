@@ -121,6 +121,12 @@ object SarahThread {
         return true
     }
 
+    /** His line at [t] went unanswered: shown under it in plain words, with Retry. Quiet on purpose isn't a failure. */
+    fun markFailed(t: Long, problem: String?) {
+        val why = SarahChat.noReplyReason(problem) ?: return
+        _failed.value = Failed(t, why)
+    }
+
     /** Asks her again for his last unanswered message. */
     suspend fun retry(c: Context) {
         val f = _failed.value ?: return
@@ -158,7 +164,7 @@ object SarahThread {
             // 0.53: he sent more while she was thinking (the rest of a thought, or a paste right behind "here's what I
             // wrote"): her reply to that one covers both, so this one is dropped instead of answering half of it.
             if (newerFromHim(SarahMemory.all(), t)) return
-            if (reply == null) { _failed.value = Failed(t, SarahChat.problem ?: "no reply"); return }
+            if (reply == null) { markFailed(t, SarahChat.problem); return }
             // An earlier unanswered message stays marked until she answers something.
             _failed.value = null
             finish(reply, spoken = false)
