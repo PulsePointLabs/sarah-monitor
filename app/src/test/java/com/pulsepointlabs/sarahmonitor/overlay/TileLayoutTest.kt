@@ -60,7 +60,7 @@ class TileLayoutTest {
                 val boxes = listOfNotNull(p.hero, p.trend) + p.chips.map { it.box }
                 p.chips.forEach { pc ->
                     val chip = shape.chips[pc.index]
-                    val need = measure(chip.label, p.chipLabelSize, TileFont.Plain) + measure(chip.template, p.chipValueSize, TileFont.Value) + 3 * p.chipPadX + 2f
+                    val need = measure(chip.label, p.chipLabelSize, TileFont.Plain) + measure(chip.template, p.chipValueSize, chip.valueFont) + 3 * p.chipPadX + 2f
                     assertTrue("$at chip ${chip.label} $need > ${pc.box.w}", need <= pc.box.w + tol)
                     assertTrue("$at chip inside", inside(pc.box, w, h))
                 }

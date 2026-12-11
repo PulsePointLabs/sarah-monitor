@@ -25,7 +25,14 @@ enum class TileFont {
 enum class TileTrend { None, Spark, Wave }
 
 /** One small reading, always one line: "Label value". [template] is the widest value it shows, so columns don't jump. */
-data class TileChip(val label: String, val template: String)
+data class TileChip(val label: String, val template: String) {
+    /**
+     * 0.64.2: numbers keep the monospace font (digits line up as they change); words (Still, Vigorous, Shallow, Right
+     * side) use the plain bold one. In monospace "Vigorous" was as wide as a 9-digit number and pushed Moving off
+     * Stress at phone sizes.
+     */
+    val valueFont: TileFont get() = if (template.any { it.isDigit() }) TileFont.Value else TileFont.Word
+}
 
 /**
  * The fixed shape of one overlay (what it can show, never what it shows right now, so nothing jumps as readings
@@ -99,7 +106,27 @@ object TileLayout {
     /** 1 at a small overlay, growing to 2.3 on a big one: text and spacing scale with it. */
     fun scale(w: Float, h: Float): Float = min(w / 170f, h / 100f).coerceIn(1f, 2.3f)
 
+    /**
+     * How much of its own size the big number keeps when readings come in beside or under it (0.64.2: 0.55, was
+     * 0.65). At 0.65 Stress dropped Moving and left the room under its readings empty.
+     */
+    const val HERO_KEEP = 0.55f
+
     fun plan(w: Float, h: Float, shape: TileShape, measure: (String, Float, TileFont) -> Float): TilePlan {
+        // 0.64.2: a slimmer trend when that lets one more reading in (Stress lost Moving to the trend's height); the
+        // trend still fills whatever room is left, so nothing sits empty.
+        val full = planWith(w, h, shape, measure, 1f)
+        if (full.trend == null || full.chips.size == shape.chips.size) return full
+        val slim = planWith(w, h, shape, measure, TREND_SLIM)
+        return if (slim.chips.size > full.chips.size && slim.trend != null) slim else full
+    }
+
+    /** The trend's share of the height when it gives way to a reading (it never goes below its minimum). */
+    const val TREND_SLIM = 0.55f
+    /** The least height a trend keeps when a row of readings takes some of it (or 13% of the overlay, if more). */
+    const val TREND_MIN = 14f
+
+    private fun planWith(w: Float, h: Float, shape: TileShape, measure: (String, Float, TileFont) -> Float, trendScale: Float): TilePlan {
         val s = scale(w, h)
         val small = h < 70f
         val pad = if (small) 4f else 6f * min(s, 1.6f)
@@ -130,8 +157,8 @@ object TileLayout {
         val bodyTop = y0 + headH + gap
         val bodyFull = max(0f, innerH - headH - gap)
         val trendPref = when (shape.trend) {
-            TileTrend.Spark -> (h * 0.2f).coerceIn(12f, 34f * s)
-            TileTrend.Wave -> (h * 0.34f).coerceIn(16f, 70f * s)
+            TileTrend.Spark -> (h * 0.2f * trendScale).coerceIn(12f, 34f * s)
+            TileTrend.Wave -> (h * 0.34f * trendScale).coerceIn(16f, 70f * s)
             TileTrend.None -> 0f
         }
         val keep = when (shape.trend) {
@@ -147,7 +174,7 @@ object TileLayout {
         val chipLabel = 9f * cs
         val chipValue = 10.5f * cs
         val chipPadX = 4f * min(s, 1.6f)
-        val needs = shape.chips.map { measure(it.label, chipLabel, TileFont.Plain) + measure(it.template, chipValue, TileFont.Value) + 3 * chipPadX + 2f }
+        val needs = shape.chips.map { measure(it.label, chipLabel, TileFont.Plain) + measure(it.template, chipValue, it.valueFont) + 3 * chipPadX + 2f }
 
         // The big reading: its width per dp of font size, from its widest value.
         val heroFont = if (shape.heroIsWord) TileFont.HeroWord else TileFont.Hero
@@ -164,7 +191,7 @@ object TileLayout {
         // tall one stacks them under it: no empty half.
         val alone = heroPx(innerW, bodyH)
         // On a short tile, four fifths: at two thirds a small HR tile shrank its own number to fit two readings beside it.
-        val floorPx = max(MIN_HERO, alone * (if (small) 0.8f else 0.65f))
+        val floorPx = max(MIN_HERO, alone * (if (small) 0.8f else HERO_KEEP))
         val maxRows = floor((bodyH + CHIP_GAP) / (chipH + CHIP_GAP)).toInt().coerceAtLeast(0)
         var best = Arrangement(heroW = innerW, px = alone, chips = emptyList(), side = false, cols = 1, colW = 0f, rows = 0)
         fun consider(a: Arrangement) {
@@ -203,7 +230,7 @@ object TileLayout {
         val heroW = best.heroW
         val heroSize = max(4f, best.px)
         val chipBoxes = mutableListOf<PlacedChip>()
-        val used: Float
+        var used: Float
         val heroH: Float
         if (best.side) {
             val blockH = best.rows * chipH + (best.rows - 1) * CHIP_GAP
@@ -226,13 +253,31 @@ object TileLayout {
             heroH = min(bodyH, heroSize * lineK)
             used = heroH
         }
+        // 0.64.2: a reading too wide for the column beside the number (Stress's "Moving  Vigorous" is twice "HRV 74")
+        // gets a full-width row under them, taken from the trend's height (the trend keeps [TREND_MIN]). Before, it
+        // was dropped and the room it needed sat empty.
+        val trendFloor = min(trendPref, max(TREND_MIN, h * 0.13f))
+        if (best.side) {
+            val skipped = shape.chips.indices.filter { it !in best.chips }
+            val room = bodyH - used + (if (showTrend) max(0f, trendPref - trendFloor) else 0f)
+            if (skipped.isNotEmpty() && room >= chipH + CHIP_GAP) {
+                var n = min(skipped.size, 3)
+                while (n > 0 && (innerW - (n - 1) * COL_GAP) / n < skipped.take(n).maxOf { needs[it] }) n--
+                if (n > 0) {
+                    val cellW = (innerW - (n - 1) * COL_GAP) / n
+                    val y = bodyTop + used + CHIP_GAP
+                    skipped.take(n).forEachIndexed { i, chip -> chipBoxes += PlacedChip(chip, TileBox(x0 + i * (cellW + COL_GAP), y, cellW, chipH)) }
+                    used += CHIP_GAP + chipH
+                }
+            }
+        }
         val numberW = if (shape.heroIsWord) heroW else heroSize * em
         val arrowsW = if (arrowEm > 0f) heroSize * ARROWS_EM else 0f
 
         // What's left goes to the trend (it grows into spare height); with no trend the content is centred.
-        val spare = max(0f, bodyH - used)
-        val trend = if (showTrend) TileBox(x0, bodyTop + used + gap, innerW, trendPref + spare) else null
-        val shift = if (trend == null) spare / 2f else 0f
+        val spare = bodyH - used
+        val trend = if (showTrend) TileBox(x0, bodyTop + used + gap, innerW, max(trendFloor, trendPref + spare)) else null
+        val shift = if (trend == null) max(0f, spare) / 2f else 0f
         // Beside its readings the number is centred on their block; above them it sits in its own row.
         val hero = TileBox(x0, bodyTop + shift, heroW, heroH)
         val chips = if (shift == 0f) chipBoxes else chipBoxes.map { it.copy(box = it.box.copy(y = it.box.y + shift)) }
@@ -323,7 +368,7 @@ object PillLayout {
                 val u = if (compact || s.unit.isBlank()) 0f else measure(s.unit, UNIT, TileFont.Plain)
                 unit = max(unit, u)
             }
-            if (!compact) detail = max(detail, measure(s.pillChip.label, DETAIL_LABEL, TileFont.Plain) + 4f + measure(s.pillChip.template, DETAIL_VALUE, TileFont.Value))
+            if (!compact) detail = max(detail, measure(s.pillChip.label, DETAIL_LABEL, TileFont.Plain) + 4f + measure(s.pillChip.template, DETAIL_VALUE, s.pillChip.valueFont))
             s.wordTemplate?.let { word = max(word, measure(it, WORD, TileFont.Word) + (if (compact) 2f else 2 * WORD_PAD_X + 2f)) }
         }
         val arrows = if (compact) C_ARROWS_GAP + C_ARROWS_W else ARROWS_GAP + ARROWS_W

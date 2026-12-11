@@ -508,6 +508,7 @@ object MonitorHub {
                 emgLastPublish = now
                 val snap = emgProcessor.snapshot(now)
                 _emg.value = snap
+                if (snap.fresh && recentRecorder.add(Metric.Emg, now, snap.peakPct)) _recent.value = recentRecorder.snapshot()
                 // Which channel is strongest, and where its electrodes sit.
                 val strongest = snap.channels.withIndex().filter { it.value.pct != null }.maxByOrNull { it.value.pct!! }?.index
                 arousal.onEmg(now, snap.peakPct, strongest?.let { com.pulsepointlabs.sarahmonitor.emg.EmgSettings.placements.value.getOrNull(it) })
@@ -589,6 +590,8 @@ object MonitorHub {
                 recentRecorder.add(Metric.Pnn50, t, snapshot.pnn50Percent)
                 recentRecorder.add(Metric.Load, t, snapshot.load.score?.toDouble())
                 recentRecorder.add(Metric.Stress, t, st.score?.toDouble())
+                recentRecorder.add(Metric.Breath, t, resp.breathsPerMin)
+                recentRecorder.add(Metric.Approach, t, _response.value.approach.toDouble())
                 _recent.value = recentRecorder.snapshot()
             }
         }

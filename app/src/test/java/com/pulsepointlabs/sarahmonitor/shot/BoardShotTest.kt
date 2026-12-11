@@ -104,6 +104,25 @@ class BoardShotTest {
         eventPanel()
     }
 
+    /** 0.64.2: the overlays he uses most at the sizes a phone and DeX give them, live and trending. */
+    @Test fun overlaySweep() {
+        MonitorHub.init(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        feed(); feedHistory(); feedResponse()
+        val kinds = listOf(com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.Stress, com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.HeartRate,
+            com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.Hrv, com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.Respiration, com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.Pelvic)
+        listOf(150 to 95, 190 to 115, 230 to 150, 280 to 180, 340 to 220, 420 to 260).forEach { (w, h) ->
+            val perRow = maxOf(1, 1100 / (w + 8)); val rows = (kinds.size + perRow - 1) / perRow
+            shot("sweep-${w}x$h", 1112, rows * (h + 8) + 12) {
+                androidx.compose.runtime.CompositionLocalProvider(com.pulsepointlabs.sarahmonitor.ui.LocalOverlayMode provides true, com.pulsepointlabs.sarahmonitor.ui.LocalCardActions provides null) {
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                        kinds.forEach { k -> Box(Modifier.size(w.dp, h.dp)) { com.pulsepointlabs.sarahmonitor.overlay.TinyOverlay(k, Modifier.fillMaxSize()) } }
+                    }
+                }
+            }
+        }
+        minimized("sweep-pills", compact = true)
+    }
+
     /** 0.53: the listening pill in each state, phone and DeX sizes. */
     @Test fun listeningPill() {
         MonitorHub.init(androidx.test.core.app.ApplicationProvider.getApplicationContext())
@@ -117,6 +136,22 @@ class BoardShotTest {
             com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Working, t),
             com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Done, t, doneText = "Stimulation + Erection|Erection building, stroking lightly along the shaft with my fingers")
         )
+        // 0.64: the in-app version in the top bar (labeled, DeX) and the icon-sized one (phone), each state.
+        val L = com.pulsepointlabs.sarahmonitor.session.ListenState
+        val steps = listOf<Pair<String, () -> Unit>>(
+            "listening" to { L.listening(t, 900, 2_800, 0.4f, false) }, "heard" to { L.heard() }, "working" to { L.working() }, "done" to { L.done("Erection building") }
+        )
+        steps.forEach { (n, set) ->
+            set()
+            shot("inbar-$n", 520, 70) {
+                androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    com.pulsepointlabs.sarahmonitor.overlay.ListeningInBar(true, 48.dp, animate = false)
+                    com.pulsepointlabs.sarahmonitor.overlay.ListeningInBar(false, 48.dp, animate = false)
+                    com.pulsepointlabs.sarahmonitor.overlay.ListeningInBar(true, 34.dp, animate = false)
+                }
+            }
+        }
+        L.off()
         listOf(false to ("pill-phone" to (411 to 560)), true to ("pill-dex" to (900 to 640))).forEach { (big, n) ->
             shot(n.first, n.second.first, n.second.second) {
                 androidx.compose.foundation.layout.Column(Modifier.fillMaxSize(), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
@@ -137,7 +172,10 @@ class BoardShotTest {
             com.pulsepointlabs.sarahmonitor.core.Metric.Pnn50 to series { i -> 40.0 - i * 0.25 },
             com.pulsepointlabs.sarahmonitor.core.Metric.Load to series { i -> 20.0 + i * 0.45 },
             com.pulsepointlabs.sarahmonitor.core.Metric.Stress to series { i -> 15.0 + i * 0.5 + kotlin.math.sin(i / 3.0) * 4 },
-            com.pulsepointlabs.sarahmonitor.core.Metric.Pelvic to series { i -> 0.3 + (if (i % 20 < 6) 2.5 else 0.2) + i * 0.01 }
+            com.pulsepointlabs.sarahmonitor.core.Metric.Pelvic to series { i -> 0.3 + (if (i % 20 < 6) 2.5 else 0.2) + i * 0.01 },
+            com.pulsepointlabs.sarahmonitor.core.Metric.Breath to series { i -> 13.0 + i * 0.07 + kotlin.math.sin(i / 5.0) * 1.2 },
+            com.pulsepointlabs.sarahmonitor.core.Metric.Approach to series { i -> 30.0 + i * 0.26 },
+            com.pulsepointlabs.sarahmonitor.core.Metric.Emg to series { i -> 20.0 + (i % 30) }
         ))
     }
 

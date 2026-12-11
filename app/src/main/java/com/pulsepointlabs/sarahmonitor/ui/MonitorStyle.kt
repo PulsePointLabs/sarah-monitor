@@ -713,6 +713,9 @@ fun metricBand(metric: com.pulsepointlabs.sarahmonitor.core.Metric): (Double) ->
     com.pulsepointlabs.sarahmonitor.core.Metric.Sdnn -> { v -> when { v < 20 -> MonitorColors.alarm; v < 35 -> MonitorColors.load; v < 50 -> MonitorColors.rmssd; else -> MonitorColors.good } }
     com.pulsepointlabs.sarahmonitor.core.Metric.Pnn50 -> { v -> when { v < 3 -> MonitorColors.alarm; v < 8 -> MonitorColors.load; v < 20 -> MonitorColors.rmssd; else -> MonitorColors.good } }
     com.pulsepointlabs.sarahmonitor.core.Metric.Pelvic -> { v -> when { v < 5 -> MonitorColors.pelvic; v < 15 -> MonitorColors.rmssd; v < 30 -> MonitorColors.load; else -> MonitorColors.alarm } }
+    com.pulsepointlabs.sarahmonitor.core.Metric.Breath -> { v -> com.pulsepointlabs.sarahmonitor.overlay.levelColor(com.pulsepointlabs.sarahmonitor.overlay.StateWords.breathing(v)!!.level) }
+    com.pulsepointlabs.sarahmonitor.core.Metric.Approach -> { v -> percentBandColor(v.roundToIntSafe()) ?: MonitorColors.good }
+    com.pulsepointlabs.sarahmonitor.core.Metric.Emg -> { v -> percentBandColor(v.roundToIntSafe()) ?: MonitorColors.good }
 }
 
 private fun Double.roundToIntSafe(): Int = if (isFinite()) kotlin.math.round(this).toInt() else 0

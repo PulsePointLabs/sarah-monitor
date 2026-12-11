@@ -105,6 +105,7 @@ class CalibrationAndReadAloudTest {
         assertEquals("Listening · 3 s · tap for more", InBarWords.of(listening, 2.4))
         assertEquals("3 s", InBarWords.short(listening, 2.4))
         assertEquals("Saving…", InBarWords.of(ListenState.State(phase = ListenState.Phase.Working), null))
+        assertEquals("Got it", InBarWords.short(ListenState.State(phase = ListenState.Phase.Heard), null))
     }
 
     /** A creep of the resting level no longer reads as one endless squeeze: the squeezes on top still count. */

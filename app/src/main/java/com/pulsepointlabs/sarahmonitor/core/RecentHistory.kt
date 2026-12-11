@@ -5,7 +5,10 @@ enum class Metric(
     /** A change of this size over a minute counts as a strong rise or fall. */
     val fullScale: Double
 ) {
-    Hr(10.0), Rmssd(10.0), Sdnn(10.0), Pnn50(10.0), Load(12.0), Pelvic(1.0), Stress(10.0)
+    Hr(10.0), Rmssd(10.0), Sdnn(10.0), Pnn50(10.0), Load(12.0), Pelvic(1.0), Stress(10.0),
+    /** 0.64.2: breathing, near-climax and EMG keep their history here too (they lived in the overlay window, so
+     *  their trend lines and arrows were wiped every time an overlay was minimized, restored or rotated). */
+    Breath(4.0), Approach(12.0), Emg(20.0)
 }
 
 data class TimedValue(val timestampMs: Long, val value: Double)

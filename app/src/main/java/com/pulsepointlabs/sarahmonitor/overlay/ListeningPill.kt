@@ -311,7 +311,7 @@ private fun PillRing(s: ListenState.State, fraction: Float, accent: Color, size:
  * Null when there's nothing to show (the button shows its usual on/off look then).
  */
 @Composable
-fun ListeningInBar(labeled: Boolean, height: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier): Boolean {
+fun ListeningInBar(labeled: Boolean, height: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, animate: Boolean = true): Boolean {
     val s by ListenState.state.collectAsState()
     val hf by com.pulsepointlabs.sarahmonitor.core.MonitorHub.handsFree.status.collectAsState()
     if (s.phase == Phase.Off) return false
@@ -335,7 +335,7 @@ fun ListeningInBar(labeled: Boolean, height: androidx.compose.ui.unit.Dp, modifi
             .semantics { contentDescription = "Sarah: " + words + " " + hf.message },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        PillRing(s, fraction, accent, 20.dp)
+        PillRing(s, fraction, accent, 20.dp, animate)
         Text(if (labeled) words else InBarWords.short(s, left), color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
@@ -355,7 +355,9 @@ object InBarWords {
     /** Phone width: one word. */
     fun short(s: ListenState.State, left: Double?): String = when (s.phase) {
         Phase.Listening -> if (left != null && left <= 4.0) "${"%.0f".format(kotlin.math.ceil(left))} s" else "Listening"
-        Phase.Heard, Phase.Done -> "Saved"
+        // The same word as the labeled pill: "Got it" until it's actually filed (0.64.2: it said "Saved" too soon).
+        Phase.Heard -> "Got it"
+        Phase.Done -> if (ListenState.savedParts(s.doneText) != null) "Saved" else "Got it"
         Phase.Working -> "Saving"
         Phase.Off -> ""
     }

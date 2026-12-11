@@ -193,7 +193,7 @@ fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
             .background(Brush.verticalGradient(0f to id.copy(alpha = 0.10f * alpha), 0.7f to Color.Transparent), corner)
             // 0.64: the background rises from the bottom in the trend's color, stronger the harder it's moving off
             // its baseline (the same gradient as the number, its arrows and the trend line).
-            .background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to valueColor.copy(alpha = TrendWash.alpha(read.strength) * alpha)), corner)
+            .background(Brush.verticalGradient(0f to valueColor.copy(alpha = TrendWash.alpha(read.strength) * 0.15f * alpha), 0.45f to valueColor.copy(alpha = TrendWash.alpha(read.strength) * 0.45f * alpha), 1f to valueColor.copy(alpha = TrendWash.alpha(read.strength) * alpha)), corner)
             .border(1.dp, id.copy(alpha = 0.4f * alpha), corner)
     ) {
         val w = maxWidth.value
@@ -248,7 +248,7 @@ fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(chip.label, color = CHIP_LABEL, style = style(TileFont.Plain, plan.chipLabelSize), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
-                Text(v.value, color = c ?: MonitorColors.text, style = style(TileFont.Value, plan.chipValueSize), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+                Text(v.value, color = c ?: MonitorColors.text, style = style(chip.valueFont, plan.chipValueSize), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
             }
         }
 
@@ -304,7 +304,7 @@ private fun CompactPill(read: Live, modifier: Modifier, measure: (String, Float,
                 .width(widthDp.dp)
                 .fillMaxHeight()
                 .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), shape)
-                .background(Brush.horizontalGradient(0f to tint.copy(alpha = 0.06f * alpha), 1f to tint.copy(alpha = TrendWash.alpha(read.strength) * 1.4f * alpha)), shape)
+                .background(Brush.horizontalGradient(0f to tint.copy(alpha = TrendWash.alpha(read.strength) * 0.35f * alpha), 1f to tint.copy(alpha = TrendWash.alpha(read.strength) * 1.1f * alpha)), shape)
                 .border(1.dp, tint.copy(alpha = 0.6f * alpha), shape)
                 .padding(horizontal = PillLayout.C_PAD.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -411,7 +411,7 @@ fun MiniOverlay(kind: OverlayKind, compact: Boolean, alignWith: Collection<Overl
                 .width(widthDp.dp)
                 .fillMaxHeight()
                 .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), shape)
-                .background(Brush.horizontalGradient(0f to tint.copy(alpha = 0.06f * alpha), 1f to tint.copy(alpha = TrendWash.alpha(read.strength) * 1.4f * alpha)), shape)
+                .background(Brush.horizontalGradient(0f to tint.copy(alpha = TrendWash.alpha(read.strength) * 0.35f * alpha), 1f to tint.copy(alpha = TrendWash.alpha(read.strength) * 1.1f * alpha)), shape)
                 .border(1.dp, tint.copy(alpha = 0.6f * alpha), shape)
                 .padding(start = (if (compact) PillLayout.C_PAD else PillLayout.PAD_L).dp, end = (if (compact) PillLayout.C_PAD else PillLayout.PAD_R).dp),
             verticalAlignment = Alignment.CenterVertically
@@ -447,7 +447,7 @@ fun MiniOverlay(kind: OverlayKind, compact: Boolean, alignWith: Collection<Overl
                 Row(Modifier.width(cols.detail.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(chip.label, color = MonitorColors.label, style = style(TileFont.Plain, PillLayout.DETAIL_LABEL), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
                     Spacer(Modifier.width(4.dp))
-                    Text(v.value, color = v.color ?: MonitorColors.text, style = style(TileFont.Value, PillLayout.DETAIL_VALUE), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+                    Text(v.value, color = v.color ?: MonitorColors.text, style = style(chip.valueFont, PillLayout.DETAIL_VALUE), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
                 }
             }
             if (cols.word > 0f) {
@@ -470,17 +470,6 @@ private fun Double.safeInt(): Int = if (isFinite()) roundToInt() else 0
 private fun mmss(ms: Long): String { val s = (ms / 1000).coerceAtLeast(0); return "%d:%02d".format(s / 60, s % 60) }
 
 /** Keeps the last few minutes of a value while the overlay is showing (for readings with no history of their own). */
-@Composable
-private fun rememberSeries(key: String, value: Double?, windowMs: Long = 300_000L): List<Double> {
-    val history = remember(key) { ArrayDeque<Pair<Long, Double>>() }
-    val now = System.currentTimeMillis()
-    if (value != null && value.isFinite() && (history.isEmpty() || now - history.last().first >= 2_000L)) {
-        history.addLast(now to value)
-        while (history.isNotEmpty() && now - history.first().first > windowMs) history.removeFirst()
-    }
-    return history.map { it.second }
-}
-
 @Composable
 private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
     val shape = TileShapes.of(kind, ctx) ?: return null
@@ -537,6 +526,9 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
             val st by MonitorHub.stress.collectAsState()
             val recent by MonitorHub.recent.collectAsState()
             val aroused by com.pulsepointlabs.sarahmonitor.core.ArousalContext.active.collectAsState()
+            // Moving reads the strap's motion right now, the same as Breathing's chip (one source on every overlay).
+            val mo by MonitorHub.motion.collectAsState()
+            val activity = mo?.activity ?: st.activity
             // Fixed slots: a missing driver shows "--" instead of reshuffling the readings.
             val slots = StressComponent.slots(st.components, ctx.tension)
             val t = recent.trend(Metric.Stress).takeIf { st.score != null }
@@ -546,7 +538,7 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
                 chips = StressChips.KEYS.associate { (key, label) ->
                     // 0.60: the reading itself (HRV ms, bpm, breaths a minute), colored by its push on stress.
                     val c = slots.firstOrNull { it.key == key }
-                    label to ChipValue(StressChips.text(key, c, st.activity), if (key == "activity") StressChips.activityColor(st.activity) else StateWords.stress(c?.score).color())
+                    label to ChipValue(StressChips.text(key, c, activity), if (key == "activity") StressChips.activityColor(activity) else StateWords.stress(c?.score).color())
                 },
                 series = recent.values(Metric.Stress), band = { v -> levelColor(StateWords.stress(v.safeInt())!!.level) }
             )
@@ -619,7 +611,8 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
         }
         OverlayKind.NearClimax -> {
             val r by MonitorHub.response.collectAsState()
-            val t = rememberTrend("ov-approach", r.approach.toDouble(), 12.0)
+            val recent by MonitorHub.recent.collectAsState()
+            val t = recent.trend(Metric.Approach)
             val breaths = r.breathsPerMin?.roundToInt()
             Live(
                 shape, ClimaxPink, "${r.approach}", directionColor(t), t,
@@ -641,8 +634,9 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
             val r by MonitorHub.response.collectAsState()
             val mo by MonitorHub.motion.collectAsState()
             val rate = r.breathsPerMin
-            val series = rememberSeries("ov-breath-series", rate)
-            val t = rememberTrend("ov-breath", rate, 4.0)
+            val recent by MonitorHub.recent.collectAsState()
+            val series = recent.values(Metric.Breath)
+            val t = recent.trend(Metric.Breath).takeIf { rate != null }
             Live(
                 shape, MonitorColors.sdnn, rate?.let { "%.0f".format(it) } ?: "--", numberColor(rate != null, t), t,
                 word = StateWords.breathing(rate),
@@ -663,8 +657,9 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
         OverlayKind.Emg -> {
             val e by MonitorHub.emg.collectAsState()
             val pct = e.peakPct.takeIf { e.fresh }
-            val series = rememberSeries("ov-emg-series", pct, 120_000L)
-            val t = rememberTrend("ov-emg", pct, 20.0)
+            val recent by MonitorHub.recent.collectAsState()
+            val series = recent.values(Metric.Emg)
+            val t = recent.trend(Metric.Emg).takeIf { pct != null }
             Live(
                 shape, EmgColor, pct?.let { "%.0f".format(it) } ?: "--", numberColor(pct != null, t), t,
                 word = StateWords.emg(pct),
@@ -703,5 +698,6 @@ internal fun climaxText(r: ResponseState): String = when {
 
 /** 0.64: how strongly an overlay's background takes its trend color: faint when steady, fuller as it moves. Pure; tested. */
 object TrendWash {
-    fun alpha(strength: Double?): Float = 0.07f + 0.17f * (kotlin.math.abs(strength ?: 0.0).toFloat().coerceIn(0f, 1f))
+    // 0.64.2: stronger (0.07–0.24 couldn't be seen on the phone): a clear tint when steady, a strong one when moving.
+    fun alpha(strength: Double?): Float = 0.16f + 0.32f * (kotlin.math.abs(strength ?: 0.0).toFloat().coerceIn(0f, 1f))
 }
