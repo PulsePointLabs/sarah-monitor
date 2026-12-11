@@ -92,8 +92,12 @@ class StressVoiceTest {
         val fastBreathing = StressReading(score = 54, breathsPerMin = 19.0)
         val tense = StressReading(score = 54, breathsPerMin = 13.0, components = listOf(StressComponent("tension", "Tension", 70, "")))
         assertEquals("Stress is rising, now 54, elevated.", said(StressVoice.localLine(rising, fastBreathing, announce = true, relax = false)))
-        assertEquals("Stress is rising, now 54, elevated. Let your breathing slow down. Breathe in for four, and out for six.",
-            said(StressVoice.localLine(rising, fastBreathing, announce = true, relax = true)))
+        // 0.66: one breathing estimate of 19 isn't evidence: no breathing advice. Confirmed fast breathing is.
+        val withCue = said(StressVoice.localLine(rising, fastBreathing, announce = true, relax = true))!!
+        assertTrue(withCue.startsWith("Stress is rising, now 54, elevated. "))
+        assertTrue(withCue, !StressVoice.mentionsBreathing(withCue))
+        assertEquals("Stress is rising, now 54, elevated. Your breathing has been quick for a couple of minutes. Let the out-breath run a little longer.",
+            said(StressVoice.localLine(rising, fastBreathing.copy(breathFastConfirmed = true), announce = true, relax = true)))
         assertTrue(StressVoice.localLine(rising, tense, announce = false, relax = true)!!.startsWith("Let your shoulders drop"))
         val settled = StressEvent(StressShift.Easing, 48, 20, StressLevel.Calm)
         assertEquals("Stress is easing, down to 20. Nicely settled. Keep doing what you're doing.", said(StressVoice.localLine(settled, r(20), true, true)))

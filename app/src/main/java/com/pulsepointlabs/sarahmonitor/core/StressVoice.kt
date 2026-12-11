@@ -155,7 +155,7 @@ class StressVoice(
         busy = true
         scope.launch {
             try {
-                val line = (if (s.relax.value) runCatching { withContext(Dispatchers.IO) { coachLine(e, r, s.announce.value) } }.getOrNull()?.let { com.pulsepointlabs.sarahmonitor.audio.LiveSlots.fromModel(it, "stress", e.to.toString()) } else null)
+                val line = (if (s.relax.value) fromClaude(e, r, s.announce.value) else null)
                     ?: localLine(e, r, s.announce.value, s.relax.value, recent.toList())
                 // A chat reply landed while this was being written: drop it.
                 if (line != null && justTalked(com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(6), System.currentTimeMillis())) return@launch
@@ -173,13 +173,22 @@ class StressVoice(
         }
     }
 
+    /**
+     * Her own line, through the checks: one that coaches or blames his breathing without confirmed evidence is dropped
+     * (the built-in line is said instead), and the number becomes a live slot.
+     */
+    private suspend fun fromClaude(e: StressEvent, r: StressReading, announce: Boolean): String? =
+        runCatching { withContext(Dispatchers.IO) { coachLine(e, r, announce) } }.getOrNull()
+            ?.takeIf { allowed(it, r, MonitorHub.response.value.breathHold) }
+            ?.let { com.pulsepointlabs.sarahmonitor.audio.LiveSlots.fromModel(it, "stress", e.to.toString()) }
+
     /** ▶ Test: a sample line in the current style. */
     fun test() {
         scope.launch {
             val e = StressEvent(StressShift.Rising, 32, 51, StressLevel.Elevated)
             val r = StressReading(score = 51, level = StressLevel.Elevated, breathsPerMin = 19.0,
-                components = listOf(StressComponent("hrv", "HRV", 62, ""), StressComponent("breath", "Breathing", 70, "19 /min")))
-            val line = (if (StressVoiceSettings.relax.value) runCatching { withContext(Dispatchers.IO) { coachLine(e, r, StressVoiceSettings.announce.value) } }.getOrNull()?.let { com.pulsepointlabs.sarahmonitor.audio.LiveSlots.fromModel(it, "stress", e.to.toString()) } else null)
+                components = listOf(StressComponent("hrv", "HRV", 62, ""), StressComponent("hr", "Heart rate", 48, "")))
+            val line = (if (StressVoiceSettings.relax.value) fromClaude(e, r, StressVoiceSettings.announce.value) else null)
                 ?: localLine(e, r, announce = true, relax = StressVoiceSettings.relax.value, recent = recent.toList())
             line?.let { l ->
                 _last.value = com.pulsepointlabs.sarahmonitor.audio.LiveSlots.now(l)
@@ -200,10 +209,28 @@ class StressVoice(
 
         private fun comp(r: StressReading, key: String) = r.components.firstOrNull { it.key == key }?.score
 
+        private val BREATH_WORDS = Regex("(?i)\\b(breath\\w*|breathe\\w*|exhal\\w*|inhal\\w*|out-breath|in-breath|respirat\\w*)")
+
+        /** Her line talks about his breathing. Pure; unit-tested. */
+        fun mentionsBreathing(text: String): Boolean = BREATH_WORDS.containsMatchIn(text)
+
+        /**
+         * 0.66: a line of hers can be said: no breathing talk unless fast breathing is confirmed or the chest has gone
+         * still ([held]). Pure; unit-tested.
+         */
+        fun allowed(text: String, r: StressReading, held: Boolean): Boolean = !mentionsBreathing(text) || r.breathFastConfirmed || held
+
+        /** What's driving it, for her: breathing only when it's confirmed (0.66). Pure; unit-tested. */
+        fun drivers(r: StressReading): JSONObject = JSONObject().apply {
+            r.components.forEach { c -> c.score?.let { if (c.key != "breath" || r.breathFastConfirmed) put(c.key, it) } }
+        }
+
+        // 0.66: breathing advice only on confirmed fast breathing (BreathEvidence: two measures agreeing for two minutes).
+        // The H10's breathing rate alone is an estimate, and "breathe slower" every time was generic and grating.
         private val BREATH = listOf(
-            "Let your breathing slow down. Breathe in for four, and out for six.",
-            "Your breathing's quick. Try a slow in, and a longer, softer out.",
-            "Easy now. Let the next breath out take its time."
+            "Your breathing has been quick for a couple of minutes. Let the out-breath run a little longer.",
+            "You've been breathing fast for a bit. Slow the exhale down if you can.",
+            "That's been quick breathing for a while now. Ease off it a little."
         )
         private val TENSION = listOf(
             "Let your shoulders drop, unclench your jaw, and let your pelvic floor soften.",
@@ -212,17 +239,18 @@ class StressVoice(
         )
         // 0.45.1: movement is him moving (up, outside, working), not something to fix. No "be still" advice.
         private val MOVING = listOf(
-            "Some of that is just you moving around. One easy breath out anyway.",
-            "Part of that rise is movement. Let the next exhale run long.",
-            "You're on the move, so take that number with a grain of salt. Easy breath."
+            "Some of that is just you moving around.",
+            "Part of that is movement, so take the number with a grain of salt.",
+            "You're on the move, so some of that is plain exertion."
         )
+        // No reason she can see: she notices it with him, no canned relaxation advice.
         private val GENERAL = listOf(
-            "Take a slow breath in, and let a long, easy breath out.",
-            "Pause for a second with me. One slow breath.",
-            "Nothing has to happen this minute. Slow breath in, slow breath out."
+            "Just keeping you posted. Nothing you need to do about it.",
+            "If something's grinding on you, a minute away from it might help.",
+            "Worth a short break when you hit a stopping point."
         )
         private val EASING = listOf(
-            "That's it, it's coming down. Keep that easy breathing going.",
+            "That's it, it's coming down.",
             "Better. Whatever you just did, it's working.",
             "Coming down nicely. Stay with it."
         )
@@ -231,14 +259,13 @@ class StressVoice(
             "There you go. You're calm again.",
             "Back to easy. Nice."
         )
-
         /** The first of [options] not said recently (or the first, when all were). */
         private fun pick(options: List<String>, recent: List<String>): String =
             options.firstOrNull { o -> recent.none { it.contains(o) } } ?: options.first()
 
-        /** The relaxation cue that fits what's driving it. */
+        /** The cue that fits what's driving it. Breathing only when fast breathing is confirmed, never on one estimate. */
         fun cue(r: StressReading, recent: List<String> = emptyList()): String = when {
-            (r.breathsPerMin ?: 0.0) >= 17 -> pick(BREATH, recent)
+            r.breathFastConfirmed -> pick(BREATH, recent)
             (comp(r, "tension") ?: 0) >= 50 -> pick(TENSION, recent)
             r.activity?.moving == true -> pick(MOVING, recent)
             else -> pick(GENERAL, recent)
@@ -270,16 +297,25 @@ class StressVoice(
         }
 
         val SYSTEM_PROMPT = """
-You are Sarah, Ben's companion, speaking softly through his earbuds while Sarah Monitor watches his stress during an ordinary, non-sexual stretch of his day. Ben is an adult paramedic and EMS educator with strong physiology knowledge; he has ADHD. The stress estimate (0-100) combines HRV suppression and heart rate above rest that movement doesn't explain (compared with his own rest in the same posture when posture_matched is true), breathing rate and muscle tension. Movement is not part of the number. activity (Still, Light, Active, Walking, Vigorous) and posture (Upright, Reclined, On back, Left side, Right side, Face down) come from the chest strap and are context only: the posture is a guess that is often wrong, so never tell him how he's positioned from it. When you name a likely cause, look at what changed in the last few minutes (what he just said or wrote, what he's doing, moving about); something on board for hours (a joint, a drink, caffeine) doesn't explain a jump over a few minutes while he'd been calm, so don't blame it for one. breathing_shallow means his chest is moving less than his usual in that posture (quick, shallow breathing often feels like not breathing at all); breath_held means the chest has gone still. arousal_context, when present, means he told you he is sexually aroused right now (watching porn, touching himself, turned on): a raised heart rate and a lower HRV are that arousal, not stress. Never coach him to relax, breathe it out or ask what's worrying him then; if you say anything at all, keep it brief and neutral.
+You are Sarah, Ben's companion, speaking through his earbuds while Sarah Monitor watches his stress during an ordinary, non-sexual stretch of his day. Speak in your own voice as Ben has tuned it (below): a friend who has been paying attention, not a meditation app or an alarm. Ben is an adult paramedic and EMS educator with strong physiology knowledge; he has ADHD. Generic advice makes him more stressed, not less.
 
-Each turn you get JSON: the change (rising, easing or still_high) with the numbers and what is driving it, plus context: the local time, the session (type, minutes in), his notes this session (what he's doing, how he feels, substances), your recent conversation with him, his_health (last night's sleep, glucose, blood pressure, weight), and recent_lines (your last stress check-ins). A short night or a low glucose can be part of the story; mention it only when it fits.
+The stress estimate (0-100) combines HRV suppression and heart rate above rest that movement doesn't explain (compared with his own rest in the same posture when posture_matched is true), breathing rate and muscle tension. Movement is not part of the number. activity (Still, Light, Active, Walking, Vigorous) and posture come from the chest strap and are context only: the posture is a guess that is often wrong, so never tell him how he's positioned from it.
 
-Say one or two short sentences, at most 25 words in all, like someone who has been paying attention, not an alarm:
-- Connect it to what's going on only when his own recent words make it plain (he said he's rushing, on a frustrating call, wrestling with code, hasn't eaten). If nothing he said explains it, don't invent a reason or an activity: just notice it with him.
-- Talk him down softly with one small, concrete thing that fits the drivers: fast breathing, a slower and longer exhale; tension, let the shoulders, jaw or hands go; suppressed HRV, one slow breath. When activity is Active, Walking or Vigorous, say plainly that part of the heart rate is just him moving; never tell him to be still, and never bring up movement when activity is Still or Light. Shallow breathing: a slower, fuller breath, not "breathe less". Or something from his own notes that helps him (the dogs, a shower, food, a break, the beach). Never the same suggestion twice in a row.
-- Easing: a brief, warm acknowledgment; no instruction needed.
-- Still high for a while: gentle, never nagging; it's fine to suggest a short pause.
+Breathing: the strap's breathing rate is a rough estimate and often wrong, so you get it only when it's confirmed. breathing_fast_confirmed is true only when two independent measures agreed on fast breathing for two minutes while he was still. Only then may you mention his breathing or suggest slowing it. Otherwise never tell him to breathe, take a breath, slow his breathing or exhale, and never name breathing as the cause. breath_held means the chest has gone still; a light mention is fine then.
+
+arousal_context, when present, means he told you he is sexually aroused right now: a raised heart rate and a lower HRV are that arousal, not stress. Never coach him to relax or ask what's worrying him then; if you say anything at all, keep it brief and neutral.
+
+Each turn you get JSON: the change (rising, easing or still_high) with the numbers and what is driving it, plus context: the local time, the session (type, minutes in), what_he_is_doing, his notes this session (what he's doing, how he feels, substances), your recent conversation with him, his_health (last night's sleep, glucose, blood pressure, weight), and recent_lines (your last stress check-ins).
+
+Say one or two short sentences, at most 25 words in all:
+- Start from what he is doing. Look at what changed in the minutes before the rise: what he just said or wrote, what_he_is_doing, his latest notes. When that makes the cause plain (a frustrating call, wrestling with code, rushing, hasn't eaten, a short night, low glucose), connect it, and if you suggest anything, make it fit that moment: step back from the code for a minute, eat something, finish the call and then take five, get some water, a few minutes outside, the dogs, a shower, something from his own notes that he likes. Something on board for hours (a joint, a drink, caffeine) doesn't explain a jump over a few minutes while he'd been calm.
+- If nothing explains it, don't invent a reason. Notice it with him, or ask one short, easy question about what's going on that he can answer out loud. No stock relaxation tips.
+- Advice is optional. When the honest thing is just to keep him posted, do that. At most one suggestion, never the same kind as in recent_lines, and none while he's driving, on a call or in the middle of something he can't stop.
+- Tension driver (shoulders, jaw, hands, pelvic floor) is real sensor evidence: letting that go is fair to suggest.
+- When activity is Active, Walking or Vigorous, say plainly that part of it is just him moving; never tell him to be still, and never bring up movement when activity is Still or Light.
+- Easing: a brief, warm acknowledgment; no instruction.
 - Early in a session with few notes: simple and present, still not generic.
+- Still high for a while: low-key, never nagging; a short break is fair if he's been at something a long time.
 - If announce is true, mention his stress number once, naturally, written exactly as {stress} (you're up around {stress}): the app fills in the number on his screen at the moment you say it, so never write the digits yourself. If false, no numbers.
 - Never diagnose, alarm, lecture, judge substances, or mention sex or arousal.
 - Don't reuse openings, phrases or suggestions from recent_lines.
@@ -304,12 +340,14 @@ Say one or two short sentences, at most 25 words in all, like someone who has be
             .put("announce", announce)
             .put("stress_from", e.from).put("stress_now", e.to).put("level", e.level.label)
             .put("minutes_high", e.highMinutes)
-            .put("breaths_per_min", r.breathsPerMin?.let { Math.round(it * 10) / 10.0 })
-            .put("drivers_0_100", JSONObject().apply { r.components.forEach { c -> c.score?.let { put(c.key, it) } } })
+            // 0.66: the strap's breathing rate is a rough estimate: she gets it (and its driver score) only when fast
+            // breathing is confirmed by two measures, so she can't build advice on it otherwise.
+            .put("breathing_fast_confirmed", r.breathFastConfirmed)
+            .put("breaths_per_min", r.breathsPerMin?.takeIf { r.breathFastConfirmed }?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
+            .put("drivers_0_100", drivers(r))
             .put("activity", r.activity?.label ?: JSONObject.NULL)
             .put("posture", r.posture?.label ?: JSONObject.NULL)
             .put("posture_matched", r.postureMatched)
-            .put("breathing_shallow", com.pulsepointlabs.sarahmonitor.core.MonitorHub.response.value.breathShallow)
             .put("breath_held", com.pulsepointlabs.sarahmonitor.core.MonitorHub.response.value.breathHold)
             .put("recent_lines", JSONArray(recent.toList()))
         sessionContext(ctx)

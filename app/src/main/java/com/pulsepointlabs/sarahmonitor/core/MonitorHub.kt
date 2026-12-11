@@ -573,7 +573,7 @@ object MonitorHub {
                     emgPct = _emg.value.peakPct.takeIf { _emg.value.fresh },
                     tensionCounts = !sexual,
                     activity = mo?.activity, posture = mo?.posture, postureMatched = matched != null,
-                    shallow = resp.breathShallow
+                    shallow = resp.breathShallow, breathFastConfirmed = resp.breathFastConfirmed
                 ))
                 _stress.value = st
                 ArousalContext.refresh()

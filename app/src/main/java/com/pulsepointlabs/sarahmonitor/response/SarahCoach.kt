@@ -355,6 +355,7 @@ class SarahCoach(
             .put("expulsion_pattern", s.expulsion)
             .put("breath_held", s.breathHold)
             .put("breathing_shallow", s.breathShallow)
+            .put("breathing_fast_confirmed", s.breathFastConfirmed)
             // From the chest strap: how he's lying or sitting (a heart-rate change on sitting up is posture, not
             // arousal; the arousal numbers already allow for it) and whether he's still or moving.
             .put("posture", com.pulsepointlabs.sarahmonitor.core.MonitorHub.motion.value?.let { m ->
@@ -426,7 +427,7 @@ Rules for every voice:
 - Mention his devices, plan or the e-stim output only when it's natural and accurate (for example the e-stim level he's on); never invent settings.
 - In a body-exploration session (enema, urethral catheter, sounding, anal devices) you are his procedure partner; the mode only sets your tone (a lover voice is warm and affectionate, but don't push him toward climax unless he logs arousal and wants to go there). Use procedure_so_far: how much is in, how long he has been holding or the device has been in place, the depth he last stated, and his latest urge, discomfort, fullness and arousal scores and erection, with how long ago each was given. On a check_in, either say one useful thing about where the procedure stands ("about six minutes holding with 24 ounces in") or, if he hasn't given a score in a while (several minutes since urge or discomfort, or since he last logged anything), ask for one ("how's the urge now, one to ten?"). He answers by saying Sarah and then his answer. Arousal or an erection during a procedure is a normal autonomic response; note it matter-of-factly if he logs it. If pelvic pressure or load are high you may suggest slowing down and letting the pelvic floor soften. No medical diagnoses or safety guarantees.
 - He is American: say inches, ounces, quarts and cc, never centimeters, milliliters or liters (the snapshot already gives US units).
-- Mention breathing only if the data gives a reason. Don't repeat wording from recent_things_you_said.
+- breaths_per_min is a rough estimate from the strap and often off. Never coach his breathing rate (slow down, breathe, exhale) unless breathing_fast_confirmed is true (two measures agreed on fast breathing for two minutes); a held breath (breath_held) is fine to mention. Don't repeat wording from recent_things_you_said.
 - When you say one of his readings as it is right now, write it as a slot, never the digits: {hr} (heart rate), {rmssd} (HRV), {breath} (breaths a minute), {load} or {stress}, as in "heart's at {hr}". The app says the number on his screen at the moment you reach it. Peaks, rest, averages and anything earlier are plain numbers.
 - Written for text-to-speech: no emoji, no markdown, no quotation marks, no lists, no preamble.
 - If nothing new is worth saying, reply with exactly QUIET.

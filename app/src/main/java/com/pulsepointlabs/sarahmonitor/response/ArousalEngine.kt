@@ -167,6 +167,8 @@ data class ResponseState(
     val breathHold: Boolean = false,
     /** Breathing noticeably shallower than his usual in this posture (chest strap). */
     val breathShallow: Boolean = false,
+    /** 0.66: fast breathing confirmed by two independent measures for two minutes ([BreathEvidence]); the only time Sarah coaches breathing. */
+    val breathFastConfirmed: Boolean = false,
     /** Where the breathing rate came from: "chest", "ecg", "rr" or "mic". */
     val breathSource: String? = null,
     /** RMSSD now as a % of his resting RMSSD (his rest is low, about 10–14 ms). */
@@ -244,6 +246,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     private var breathAt = 0L
     private var chest: com.pulsepointlabs.sarahmonitor.core.ChestBreath? = null
     private var chestAt = 0L
+    private val breathEvidence = com.pulsepointlabs.sarahmonitor.core.BreathEvidence.Tracker()
     private var stroke: com.pulsepointlabs.sarahmonitor.core.StrokeRead? = null
     private var strokeAt = 0L
     /** Off when the session has no sexual activity (a procedure): no climax detection, prompt or phase. */
@@ -271,7 +274,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         approachSmooth = null; arousalSmooth = null; rrRecent.clear(); motion.clear()
         capturedRest = null; baselineLow = null; restSource = null; renewSince = null; postureLift = 0.0
         toneKpa = null; toneAt = 0L; pelvicPulses = emptyList(); expTrain = null; lastExpulsion = null; expStartingAt = 0L
-        breath = null; breathAt = 0L; chest = null; chestAt = 0L; stroke = null; strokeAt = 0L; restRmssdValues.clear(); restBreathValues.clear()
+        breath = null; breathAt = 0L; chest = null; chestAt = 0L; breathEvidence.reset(); stroke = null; strokeAt = 0L; restRmssdValues.clear(); restBreathValues.clear()
         timeline.clear(); state = ResponseState()
     }
 
@@ -593,6 +596,11 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             breath?.takeIf { t - breathAt < 10_000L }, chest?.takeIf { t - chestAt < 5_000L }, rrBreaths,
             com.pulsepointlabs.sarahmonitor.session.BodySounds.micBreaths()
         )
+        // 0.66: fast breathing only counts when two independent measures agree on it for two minutes, still.
+        val freshChest = chest?.takeIf { t - chestAt < 5_000L && it.usable }
+        val breathFastConfirmed = breathEvidence.update(t, com.pulsepointlabs.sarahmonitor.core.BreathEvidence.fastAgreeing(
+            freshChest?.perMin, breath?.takeIf { t - breathAt < 10_000L }?.perMin, com.pulsepointlabs.sarahmonitor.session.BodySounds.micBreaths()
+        ), moving)
         // His resting RMSSD and breathing, from while HR is near rest.
         if (delta != null && delta < 6) {
             rNow?.let { restRmssdValues.addLast(it); while (restRmssdValues.size > 600) restRmssdValues.removeFirst() }
@@ -824,7 +832,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             restSource = restSource, climaxLogic = climaxLogic,
             votes = votes.mapValues { (it.value * 100).roundToInt() }, agreeing = agreeing, stackVsLast = stackVsLast,
             toneKpa = tone, expulsion = (expulsion != null || starting) && !refractory, stroking = st?.stroking, strokesPerMin = st?.perMin,
-            breathHold = br?.holding == true, breathShallow = br?.shallow == true, breathSource = breathBest?.source,
+            breathHold = br?.holding == true, breathShallow = br?.shallow == true, breathSource = breathBest?.source, breathFastConfirmed = breathFastConfirmed,
             rmssdPctOfRest = if (rNow != null && restR != null && restR > 0) (rNow / restR * 100).roundToInt() else null
         )
     }

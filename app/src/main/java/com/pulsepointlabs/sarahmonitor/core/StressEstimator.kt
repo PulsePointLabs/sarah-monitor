@@ -38,6 +38,8 @@ data class StressReading(
     /** Share (0–100 %) of the inputs that were available. */
     val confidence: Int = 0,
     val breathsPerMin: Double? = null,
+    /** 0.66: fast breathing confirmed (two measures agreeing for two minutes): the only time she coaches breathing. */
+    val breathFastConfirmed: Boolean = false,
     val components: List<StressComponent> = emptyList(),
     val updatedAtMs: Long? = null
 )
@@ -65,7 +67,9 @@ data class StressInputs(
     /** [restingHr] / [restingRmssd] are his rest in this same posture. */
     val postureMatched: Boolean = false,
     /** Breathing noticeably shallower than his usual (chest strap). */
-    val shallow: Boolean = false
+    val shallow: Boolean = false,
+    /** 0.66: fast breathing confirmed by two measures for two minutes ([BreathEvidence]). Context for Sarah, not the score. */
+    val breathFastConfirmed: Boolean = false
 )
 
 /**
@@ -133,7 +137,7 @@ object StressEstimator {
         return StressReading(
             score = score?.roundToInt(), level = score?.let { level(it.roundToInt()) }, moving = moving,
             confidence = (weight * 100).roundToInt(), breathsPerMin = i.breathsPerMin, components = components,
-            activity = i.activity, posture = i.posture, postureMatched = i.postureMatched
+            activity = i.activity, posture = i.posture, postureMatched = i.postureMatched, breathFastConfirmed = i.breathFastConfirmed
         )
     }
 }
