@@ -146,6 +146,11 @@ object OverlaySettings {
     val lent: StateFlow<Boolean> = _lent
     fun setLent(on: Boolean) { _lent.value = on }
 
+    /** 0.62.1: what the overlays are doing right now, in words (or why nothing floats), for the Overlays page. */
+    private val _status = MutableStateFlow("")
+    val status: StateFlow<String> = _status
+    fun setStatus(s: String) { _status.value = s }
+
     /** While the Settings page is open, overlays stay visible even with the app in front, as a live preview. */
     private val _previewing = MutableStateFlow(false)
     val previewing: StateFlow<Boolean> = _previewing
@@ -221,6 +226,9 @@ object OverlaySettings {
         val s = _states.value[_profile.value] ?: OverlayProfileState()
         _enabled.value = s.enabled
         _on.value = s.on
+        // 0.62.1: "everything but ＋ steps aside" only while there is a ＋ to bring them back with. With ＋ switched
+        // off it left nothing floating and no way back (Dec 10, DeX).
+        if (_othersHidden.value && OverlayKind.MarkEvent !in s.enabled) _othersHidden.value = false
         _showing.value = if (!s.on) emptySet() else if (_othersHidden.value) s.enabled.filter { it == OverlayKind.MarkEvent }.toSet() else s.enabled
         _opacity.value = s.opacity
         _fadeReadings.value = s.fadeReadings
@@ -384,6 +392,16 @@ class OverlayManager(private val base: Context) {
         val hidden = (OverlaySettings.appInFront.value && !OverlaySettings.previewing.value) || OverlaySettings.lent.value
         val enabled = (if (hidden) emptySet() else requested).toList()
         val canDraw = OverlaySettings.canDraw(base)
+        val screen = if (display == android.view.Display.DEFAULT_DISPLAY) "the phone" else "DeX"
+        OverlaySettings.setStatus(when {
+            !canDraw -> "Not floating: Android's permission for overlays is off."
+            !OverlaySettings.on.value -> "Not floating: overlays are switched off for $screen."
+            requested.isEmpty() && OverlaySettings.othersHidden.value -> "Not floating: hidden with a long-press on ＋. Long-press it again."
+            requested.isEmpty() -> "Not floating: no readings are picked for $screen."
+            OverlaySettings.lent.value -> "Stepped aside while the camera or photo picker is open."
+            hidden -> "Hidden while Sarah Monitor is the active window. Click into another app and they're back."
+            else -> "Floating now on $screen: " + enabled.joinToString(", ") { it.label }
+        })
         // Hide removed ones and ones that are on the wrong display.
         shown.keys.toList().forEach { kind ->
             if (!canDraw || kind !in enabled || shown[kind]?.displayId != display) hide(kind)

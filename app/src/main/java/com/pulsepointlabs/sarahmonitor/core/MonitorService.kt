@@ -50,6 +50,7 @@ class MonitorService : Service() {
             stopSelf()
             return
         }
+        running = true
         MonitorHub.connectRemembered()
         // 0.53: the listening pill (bottom center) while he talks to Sarah by name.
         listening = com.pulsepointlabs.sarahmonitor.overlay.ListeningOverlay(this, scope).also { it.start() }
@@ -144,6 +145,8 @@ class MonitorService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
+        OverlaySettings.setStatus("Not floating: Sarah Monitor's background service isn't running. Opening this page starts it.")
         overlays.hideAll()
         listening?.stop()
         com.pulsepointlabs.sarahmonitor.core.StrapLog.write()
@@ -192,6 +195,8 @@ class MonitorService : Service() {
     companion object {
         /** True once the service holds microphone use (voice notes can record from overlays). */
         @Volatile var micReady = false
+        /** 0.62.1: the service that floats the overlays is up. */
+        @Volatile var running = false
         private const val CHANNEL = "monitor"
         private const val NOTIFICATION_ID = 7
         const val ACTION_STOP = "com.pulsepointlabs.sarahmonitor.STOP"

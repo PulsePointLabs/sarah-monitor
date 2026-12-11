@@ -303,6 +303,8 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         resumedNow = false
         updateAppInFront()
+        // 0.62.1: the service floats the overlays once the app steps back; make sure it's up while we still may start it.
+        if (!MonitorService.running) MonitorService.start(this)
     }
 
     override fun onStop() {
@@ -314,6 +316,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumedNow = true
+        // Back from the camera or photo picker: overlays never stay stepped aside (a lost result left them hidden).
+        OverlaySettings.setLent(false)
         updateAppInFront()
         OverlayDisplay.recordActivityDisplay(this)
         MonitorHub.connectRemembered()

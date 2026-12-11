@@ -449,9 +449,15 @@ private fun OverlaysSection() {
     val context = LocalContext.current
     // The live preview shows only on this page: on the other Settings pages the overlays covered the settings (and
     // caught taps) on a phone in landscape.
-    // 0.60: the preview is a button. Always on, the overlays sat over this page's own menu and switches on DeX.
+    // 0.62.1: shown over this page again as soon as it opens (as before 0.60), with a button to tuck them away when
+    // they sit over a switch.
     val previewing by OverlaySettings.previewing.collectAsState()
-    DisposableEffect(Unit) { onDispose { OverlaySettings.setPreviewing(false) } }
+    val status by OverlaySettings.status.collectAsState()
+    DisposableEffect(Unit) {
+        OverlaySettings.setPreviewing(true)
+        if (!MonitorService.running) MonitorService.start(context)
+        onDispose { OverlaySettings.setPreviewing(false) }
+    }
     val current by OverlaySettings.profile.collectAsState()
     val states by OverlaySettings.states.collectAsState()
     var editing by overlayEditing
@@ -460,7 +466,7 @@ private fun OverlaysSection() {
     val canDraw = OverlaySettings.canDraw(context)
     SettingsSection(
         "Floating overlays", MonitorColors.pelvic, icon = androidx.compose.material.icons.Icons.Default.Layers, subtitle =
-        "Float over other apps: drag to move, drag to the circle to close, corner to resize. Triple-click, 3-finger tap or middle-click a card to shrink it to a small pill (tap the pill to bring it back). Mouse wheel over a card sets its own opacity. The phone and DeX each keep their own set, sizes and spots (portrait and landscape too). Long-press ＋ to show or hide the others. They hide while Sarah Monitor is in front; Show them here previews them over this page."
+        "Float over other apps: drag to move, drag to the circle to close, corner to resize. Triple-click, 3-finger tap or middle-click a card to shrink it to a small pill (tap the pill to bring it back). Mouse wheel over a card sets its own opacity. The phone and DeX each keep their own set, sizes and spots (portrait and landscape too). Long-press ＋ to show or hide the others. They hide while Sarah Monitor is the active window, except on this page."
     ) {
         SettingGroup {
             if (!canDraw) {
@@ -472,9 +478,10 @@ private fun OverlaysSection() {
                 ) { Text("Allow overlays", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
             } else if (st.on) {
                 androidx.compose.material3.OutlinedButton(onClick = { OverlaySettings.setPreviewing(!previewing) }) {
-                    Text(if (previewing) "Hide them (reach the settings under them)" else "Show them here", color = MonitorColors.pelvic, fontSize = 14.sp)
+                    Text(if (previewing) "Tuck them away (reach the settings under them)" else "Show them here", color = MonitorColors.pelvic, fontSize = 14.sp)
                 }
             }
+            if (canDraw && status.isNotBlank()) Text(status, color = if (status.startsWith("Floating")) MonitorColors.good else MonitorColors.warn, fontSize = 14.sp, lineHeight = 19.sp)
             Text("Settings for", color = MonitorColors.text, fontSize = 15.sp)
             ChoiceRow {
                 OverlayProfile.entries.forEach { p ->
