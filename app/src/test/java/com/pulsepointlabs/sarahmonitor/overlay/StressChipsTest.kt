@@ -27,4 +27,12 @@ class StressChipsTest {
         assert("100%".length <= stress.getValue("Pelvic").length)
         listOf("HRV", "Heart", "Breath").forEach { assert("100".length <= stress.getValue(it).length) }
     }
+
+    /** 0.64: the background takes more of the trend color the harder the reading moves off its baseline. */
+    @Test fun backgroundWashFollowsTheTrend() {
+        assert(TrendWash.alpha(null) == TrendWash.alpha(0.0))
+        assert(TrendWash.alpha(0.8) > TrendWash.alpha(0.2))
+        assertEquals(TrendWash.alpha(0.6), TrendWash.alpha(-0.6), 1e-6f)
+        assert(TrendWash.alpha(5.0) <= 0.25f)
+    }
 }

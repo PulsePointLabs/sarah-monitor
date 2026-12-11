@@ -217,7 +217,7 @@ class BoardShotTest {
         shot(name, if (compact) 411 else 520, 30 + kinds.size * 46) {
             androidx.compose.runtime.CompositionLocalProvider(com.pulsepointlabs.sarahmonitor.ui.LocalOverlayMode provides true) {
                 androidx.compose.foundation.layout.Column(Modifier.fillMaxSize(), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-                    kinds.forEach { k -> com.pulsepointlabs.sarahmonitor.overlay.MiniOverlay(k, compact, kinds, Modifier.fillMaxWidth().height(40.dp)) {} }
+                    kinds.forEach { k -> com.pulsepointlabs.sarahmonitor.overlay.MiniOverlay(k, compact, kinds, Modifier.fillMaxWidth().height(com.pulsepointlabs.sarahmonitor.overlay.PillLayout.C_HEIGHT.dp)) {} }
                 }
             }
         }

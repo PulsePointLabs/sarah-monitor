@@ -191,6 +191,9 @@ fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
         modifier
             .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), corner)
             .background(Brush.verticalGradient(0f to id.copy(alpha = 0.10f * alpha), 0.7f to Color.Transparent), corner)
+            // 0.64: the background rises from the bottom in the trend's color, stronger the harder it's moving off
+            // its baseline (the same gradient as the number, its arrows and the trend line).
+            .background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to valueColor.copy(alpha = TrendWash.alpha(read.strength) * alpha)), corner)
             .border(1.dp, id.copy(alpha = 0.4f * alpha), corner)
     ) {
         val w = maxWidth.value
@@ -278,12 +281,16 @@ private fun CompactPill(read: Live, modifier: Modifier, measure: (String, Float,
     val alpha = LocalPanelAlpha.current
     fun style(font: TileFont, size: Float) = tileStyle(font, size, density)
     val word = read.word?.takeIf { !read.ecg }
+    // ECG's trace only once there's a signal to draw (the sweep's own "Waiting" was a big word in a small pill).
+    val samples by MonitorHub.h10.ecgSamples.collectAsState()
+    val wave = read.ecg && samples.size >= 100
     val heroText = if (read.shape.heroIsWord) (read.short ?: read.value) else read.value
     val nameW = measure(read.shape.name, PillLayout.NAME, TileFont.Name)
     val numberW = if (read.shape.heroIsWord) measure(heroText, PillLayout.WORD_HERO, TileFont.HeroWord) else measure(heroText, PillLayout.C_NUMBER, TileFont.Hero)
     val wordW = word?.let { measure(it.text, PillLayout.WORD, TileFont.Word) + 2 * PillLayout.C_WORD_PAD } ?: 0f
-    val arrows = !read.shape.heroIsWord && read.shape.arrows
-    val widthDp = PillLayout.compactWidth(nameW, numberW, arrows, wordW, if (read.ecg) PillLayout.C_WAVE_W else 0f)
+    // Arrows take room only while they're drawn (steady draws none; no empty space kept for them).
+    val arrows = !read.shape.heroIsWord && read.shape.arrows && kotlin.math.abs(read.strength ?: 0.0) >= PillLayout.ARROWS_SHOWN
+    val widthDp = PillLayout.compactWidth(nameW, numberW, arrows, wordW, if (wave) PillLayout.C_WAVE_W else 0f)
     val px = with(density) { widthDp.dp.roundToPx() }
     LaunchedEffect(px) { onWidth(px) }
     val tint by animateColorAsState(read.valueColor, tween(800), label = "pill")
@@ -297,7 +304,7 @@ private fun CompactPill(read: Live, modifier: Modifier, measure: (String, Float,
                 .width(widthDp.dp)
                 .fillMaxHeight()
                 .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), shape)
-                .background(tint.copy(alpha = 0.14f * alpha), shape)
+                .background(Brush.horizontalGradient(0f to tint.copy(alpha = 0.06f * alpha), 1f to tint.copy(alpha = TrendWash.alpha(read.strength) * 1.4f * alpha)), shape)
                 .border(1.dp, tint.copy(alpha = 0.6f * alpha), shape)
                 .padding(horizontal = PillLayout.C_PAD.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -316,9 +323,8 @@ private fun CompactPill(read: Live, modifier: Modifier, measure: (String, Float,
                 Spacer(Modifier.width(gap))
                 WordChip(w, style(TileFont.Word, PillLayout.WORD), PillLayout.C_WORD_PAD, alpha)
             }
-            if (read.ecg) {
+            if (wave) {
                 Spacer(Modifier.width(gap))
-                val samples by MonitorHub.h10.ecgSamples.collectAsState()
                 EcgSweep(samples, Modifier.size(PillLayout.C_WAVE_W.dp, (PillLayout.C_HEIGHT - 8).dp).clip(RoundedCornerShape(4.dp)))
             }
         }
@@ -405,7 +411,7 @@ fun MiniOverlay(kind: OverlayKind, compact: Boolean, alignWith: Collection<Overl
                 .width(widthDp.dp)
                 .fillMaxHeight()
                 .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), shape)
-                .background(tint.copy(alpha = 0.14f * alpha), shape)
+                .background(Brush.horizontalGradient(0f to tint.copy(alpha = 0.06f * alpha), 1f to tint.copy(alpha = TrendWash.alpha(read.strength) * 1.4f * alpha)), shape)
                 .border(1.dp, tint.copy(alpha = 0.6f * alpha), shape)
                 .padding(start = (if (compact) PillLayout.C_PAD else PillLayout.PAD_L).dp, end = (if (compact) PillLayout.C_PAD else PillLayout.PAD_R).dp),
             verticalAlignment = Alignment.CenterVertically
@@ -693,4 +699,9 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
 internal fun climaxText(r: ResponseState): String = when {
     r.climaxes == 0 -> "none"
     else -> (r.sinceClimaxS?.let { if (it < 60) "just now" else "${it / 60}m ago" } ?: "yes") + if (r.climaxes > 1) " ×${r.climaxes}" else ""
+}
+
+/** 0.64: how strongly an overlay's background takes its trend color: faint when steady, fuller as it moves. Pure; tested. */
+object TrendWash {
+    fun alpha(strength: Double?): Float = 0.07f + 0.17f * (kotlin.math.abs(strength ?: 0.0).toFloat().coerceIn(0f, 1f))
 }

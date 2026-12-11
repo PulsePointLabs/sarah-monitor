@@ -369,7 +369,6 @@ fun BigReading(
 fun TrendArrows(strength: Double, modifier: Modifier, invert: Boolean = false) {
     val s by androidx.compose.animation.core.animateFloatAsState(strength.toFloat().coerceIn(-1f, 1f), androidx.compose.animation.core.tween(600), label = "trend")
     // [invert]: for a reading where falling is the strained way (HRV), falling arrows warm and rising ones cool.
-    val color = trendColor(if (invert) -s.toDouble() else s.toDouble())
     androidx.compose.foundation.Canvas(modifier) {
         val mag = kotlin.math.abs(s)
         val up = s > 0
@@ -395,7 +394,9 @@ fun TrendArrows(strength: Double, modifier: Modifier, invert: Boolean = false) {
                 lineTo(w * 0.5f, cy + dy / 2)
                 lineTo(w * 0.9f, cy - dy / 2)
             }
-            drawPath(path, color.copy(alpha = a), style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            // 0.64: each chevron a step further along the gradient (a mild rise reads yellow, a hard one red at the tip).
+            val c = trendColor((if (invert) -s.toDouble() else s.toDouble()) * (0.45 + 0.275 * i))
+            drawPath(path, c.copy(alpha = a), style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
         }
     }
 }

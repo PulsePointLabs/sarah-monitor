@@ -300,6 +300,8 @@ object PillLayout {
     const val C_WORD_PAD = 5f
     /** ECG's live trace in its compact pill. */
     const val C_WAVE_W = 64f
+    /** The trend strength at which the first arrow is drawn (TrendArrows' first threshold). */
+    const val ARROWS_SHOWN = 0.12
 
     /**
      * 0.64 compact pill width from what it shows right now: name, number (+ arrows), the word's label or ECG's trace.
