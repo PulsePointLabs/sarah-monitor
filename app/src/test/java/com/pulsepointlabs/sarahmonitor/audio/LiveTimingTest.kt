@@ -12,9 +12,10 @@ import org.junit.Test
 /**
  * 0.65.1: a live line plays without dead air. 0.65.0 paused about a second before "mild" in "Stress is rising, now
  * 23, mild." because the stress-word clip was queued behind eleven spare numbers. This test plays every live line
- * through a model of the fetches (each clip takes [latency] to arrive; urgent ones all at once, the rest
- * [SarahVoice.QUEUE_SLOTS] at a time, first in first out) and her speech, with the reading moving while she talks, and
- * fails on any stall: a clip that isn't there when the playback reaches it.
+ * through a model of the fetches (each clip takes [latency] to arrive, in the app's lanes: the words all at once, likely
+ * readings [SarahVoice.SOON_SLOTS] at a time, spares [SarahVoice.QUEUE_SLOTS] at a time, first in first out; 0.66.1) and
+ * her speech, with the reading moving while she talks, and fails on any stall: a clip that isn't there when the
+ * playback reaches it.
  */
 class LiveTimingTest {
     private val stress = StressReading(score = 54)
@@ -55,15 +56,21 @@ class LiveTimingTest {
     private fun play(
         line: String, drift: Double, latency: Long, msPerChar: Long = 55, numberMs: Long = 380, bufferMs: Long = 100,
         order: (List<LiveSlots.Part>, (String) -> Double?) -> List<LivePlan.Fetch> = LivePlan::prefetch,
-        slots: Int = SarahVoice.QUEUE_SLOTS, jump: Boolean = true,
+        slots: Int = SarahVoice.QUEUE_SLOTS, jump: Boolean = true, soonSlots: Int = SarahVoice.SOON_SLOTS,
+        lanes: (LivePlan.Fetch) -> ClipQueue.Lane = LivePlan::lane,
     ): Result {
         val parts = LiveSlots.parse(line)
         val then = written(line)
         val ready = HashMap<String, Long>()
-        var queuedN = 0
+        var soonN = 0
+        var spareN = 0
         order(parts) { then[it] }.forEach { f ->
             val key = (if (f.line) "w|" else "n|") + f.text
-            ready[key] = if (f.urgent) latency else latency * (queuedN++ / slots + 1)
+            ready[key] = when (lanes(f)) {
+                ClipQueue.Lane.Now -> latency
+                ClipQueue.Lane.Soon -> latency * (soonN++ / soonSlots + 1)
+                ClipQueue.Lane.Spare -> latency * (spareN++ / slots + 1)
+            }
         }
         val pauses = LivePlan.pauses(parts)
         val reading = LiveSlots.Reading { k -> then[k]?.plus(drift) }
@@ -114,7 +121,7 @@ class LiveTimingTest {
                 }
         }
         val rising = lines.first()
-        val r = play(rising, 0.0, 700L, order = old, slots = 4, jump = false)
+        val r = play(rising, 0.0, 700L, order = old, slots = 4, jump = false, lanes = { ClipQueue.Lane.Spare })
         assertTrue("the model should have caught 0.65.0's pause before the stress word (got ${r.stallMs} ms)", r.stallMs >= 300)
         assertEquals(0L, play(rising, 0.0, 700L).stallMs)
     }

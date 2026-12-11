@@ -165,6 +165,13 @@ object LivePlan {
     /** A clip to have ready for a line: [line] pieces are words (the line cache), the rest numbers and stress words. */
     data class Fetch(val text: String, val urgent: Boolean, val line: Boolean)
 
+    /** Which lane a clip is fetched in: words straight out, likely readings a few at a time, spares after (0.66.1). */
+    fun lane(f: Fetch): ClipQueue.Lane = when {
+        f.line -> ClipQueue.Lane.Now
+        f.urgent -> ClipQueue.Lane.Soon
+        else -> ClipQueue.Lane.Spare
+    }
+
     /** The text after slot [i], whose punctuation decides the clip's ending. */
     fun after(parts: List<LiveSlots.Part>, i: Int): String = (parts.getOrNull(i + 1) as? LiveSlots.Part.Text)?.text ?: ""
 

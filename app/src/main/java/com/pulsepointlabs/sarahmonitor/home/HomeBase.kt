@@ -164,6 +164,7 @@ object HomeBase {
                 pushPhotos()
                 pushStrap()
                 pushCrash()
+                pushVoiceLogNow()
                 lastSyncAt.value = System.currentTimeMillis(); p.edit().putLong("last_sync", lastSyncAt.value!!).apply()
                 status.value = when {
                     failed > 0 -> "$failed session${if (failed == 1) "" else "s"} didn't go; trying again later."
@@ -288,6 +289,22 @@ object HomeBase {
             val text = com.pulsepointlabs.sarahmonitor.response.ReplyLog.text().ifBlank { return@launch }
             runCatching { call(Request.Builder().url(base() + "/v1/logs/sarah-replies.txt").put(text.toRequestBody(BYTES))) }
         }
+    }
+
+    /** 0.66.1: her voice log (each time the phone's voice stood in, and why) copied to the PC's logs. */
+    fun pushVoiceLog() {
+        if (!paired || !::scope.isInitialized || !::app.isInitialized) return
+        scope.launch(Dispatchers.IO) { pushVoiceLogNow() }
+    }
+
+    /** Sent again with every sync too: a fallback in a dead spot couldn't reach the PC when it happened. */
+    private fun pushVoiceLogNow() {
+        val p = prefs ?: return
+        val text = com.pulsepointlabs.sarahmonitor.audio.VoiceLog.text(app).ifBlank { return }
+        val sha = HomeBundle.sha256(text.toByteArray())
+        if (p.getString("voice_log", null) == sha) return
+        runCatching { call(Request.Builder().url(base() + "/v1/logs/sarah-voice.txt").put(text.toRequestBody(BYTES))) }
+            .onSuccess { p.edit().putString("voice_log", sha).apply() }
     }
 
     private fun pushCrash() {

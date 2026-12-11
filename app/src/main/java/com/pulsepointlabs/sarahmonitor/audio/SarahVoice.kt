@@ -57,7 +57,7 @@ class SarahVoice(context: Context) {
         if (text.isBlank()) return null
         // 0.65: a line with live numbers fills each one in as she reaches it.
         val parts = LiveSlots.parse(text)
-        if (parts.any { it is LiveSlots.Part.Live }) return speakLive(parts, volume, engine, said)
+        if (parts.any { it is LiveSlots.Part.Live }) return speakLive(text, parts, volume, engine, said)
         said?.invoke(text)
         val key = VoiceSettings.apiKey(app)
         var problem: String? = null
@@ -65,26 +65,38 @@ class SarahVoice(context: Context) {
             // 0.50.1: one slow or failed request used to switch her to the phone's voice for that line (she drifted
             // between the two). Now a failed request is tried again, with more time, before falling back; a key OpenAI
             // rejects isn't retried. Being cut off ("Sarah, …") is never a failure: she just stops.
-            var clip: File? = null
-            for (attempt in 1..ATTEMPTS) {
-                try { clip = clip(text, key, attempt); break }
-                catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                catch (e: Exception) {
-                    problem = e.message ?: "Sarah's voice: no connection"
-                    if (e is Rejected) break
-                    if (attempt < ATTEMPTS) kotlinx.coroutines.delay(500L)
-                }
-            }
-            if (clip != null) {
-                playFile(clip, volume)
+            val started = System.currentTimeMillis()
+            val clip = runCatching { wholeClip(text, key) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            clip.getOrNull()?.let { f ->
+                playFile(f, volume)
                 return null
             }
-            noteFallback(problem ?: "Sarah's voice: no connection")
+            problem = clip.exceptionOrNull()?.message ?: "Sarah's voice: no connection"
+            noteFallback(problem)
+            VoiceLog.add(app, "line", "PHONE VOICE", problem, System.currentTimeMillis() - started)
         } else if (engine == VoiceEngine.Sarah) {
             problem = "No OpenAI key saved — using the Android voice"
         }
         speakAndroid(text, volume)
         return problem
+    }
+
+    /**
+     * The whole of [text] as one clip in her voice, tried again with more time before giving up (0.50.1); a key OpenAI
+     * rejects isn't retried. Throws the last problem.
+     */
+    private suspend fun wholeClip(text: String, key: String): File {
+        var last: Exception? = null
+        for (attempt in 1..ATTEMPTS) {
+            try { return clip(text, key, attempt) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                last = e
+                if (e is Rejected) break
+                if (attempt < ATTEMPTS) kotlinx.coroutines.delay(500L)
+            }
+        }
+        throw last ?: IllegalStateException("Sarah's voice: no connection")
     }
 
     /** OpenAI turned the key down: trying again won't help. */
@@ -211,7 +223,7 @@ class SarahVoice(context: Context) {
     private val numberDir = File(cacheDir, "live").apply { mkdirs() }
     /** Fetches clips ahead (the readings either side of now) without holding up the line. */
     private val warm = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
-    private val clips = ClipQueue(warm, QUEUE_SLOTS)
+    private val clips = ClipQueue(warm, SOON_SLOTS, QUEUE_SLOTS)
 
     private fun clipName(text: String, format: String) = MessageDigest.getInstance("SHA-1")
         .digest((if (format == "mp3") "$MODEL|$VOICE|$SPEED|$text" else "$MODEL|$VOICE|$SPEED|$format|$text").toByteArray())
@@ -228,13 +240,12 @@ class SarahVoice(context: Context) {
     }
 
     /**
-     * Raw audio of [text] in her voice: from the cache, a fetch already going, or a new one (tried twice). [urgent] goes
-     * straight out (the line's words and the readings she's about to say); otherwise it waits for one of a few slots. A
-     * clip needed now that is still waiting in the queue is fetched straight away instead (0.65.1: she paused about a
-     * second on a stress word stuck behind spare numbers).
+     * Raw audio of [text] in her voice: from the cache, a fetch already going, or a new one (tried twice), in [lane]
+     * (see [ClipQueue]). A clip needed now that is still waiting in a lane is fetched straight away instead (0.65.1: she
+     * paused about a second on a stress word stuck behind spare numbers).
      */
-    private fun pcm(text: String, apiKey: String, dir: File, urgent: Boolean = true): kotlinx.coroutines.Deferred<File> =
-        clips.get(File(dir, "${clipName(text, "pcm")}.pcm"), urgent) { fetchPcm(text, apiKey, dir) }
+    private fun pcm(text: String, apiKey: String, dir: File, lane: ClipQueue.Lane = ClipQueue.Lane.Now): kotlinx.coroutines.Deferred<File> =
+        clips.get(File(dir, "${clipName(text, "pcm")}.pcm"), lane) { fetchPcm(text, apiKey, dir) }
 
     private fun shorts(f: File): ShortArray {
         val b = f.readBytes()
@@ -249,15 +260,29 @@ class SarahVoice(context: Context) {
      * tenth of a second ahead) and its clip goes in right there. The phone's voice: said a piece at a time, each number
      * read as the piece before it finishes. [said] gets the line as it was actually said.
      */
-    private suspend fun speakLive(parts: List<LiveSlots.Part>, volume: Float, engine: VoiceEngine, said: ((String) -> Unit)?): String? {
+    private suspend fun speakLive(text: String, parts: List<LiveSlots.Part>, volume: Float, engine: VoiceEngine, said: ((String) -> Unit)?): String? {
         val key = VoiceSettings.apiKey(app)
         var problem: String? = null
         if (engine == VoiceEngine.Sarah && key.isNotBlank()) {
+            val started = System.currentTimeMillis()
             try {
                 said?.invoke(playLive(parts, key, volume))
                 return null
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: NotStarted) { problem = e.message ?: "Sarah's voice: no connection"; noteFallback(problem) }
+            catch (e: NotStarted) { problem = e.message ?: "Sarah's voice: no connection" }
+            // 0.66.1: the pieces couldn't be made (a weak signal in a store): her voice the way it was before live
+            // numbers, the whole line as one clip, numbers as they read now. Only if that fails too, the phone's voice.
+            val whole = LiveSlots.now(text)
+            val clip = runCatching { wholeClip(whole, key) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            clip.getOrNull()?.let { f ->
+                VoiceLog.add(app, "live line", "her voice, whole line (pieces failed)", problem, System.currentTimeMillis() - started)
+                said?.invoke(whole)
+                playFile(f, volume)
+                return null
+            }
+            problem = clip.exceptionOrNull()?.message ?: problem
+            noteFallback(problem ?: "Sarah's voice: no connection")
+            VoiceLog.add(app, "live line", "PHONE VOICE", problem, System.currentTimeMillis() - started)
         } else if (engine == VoiceEngine.Sarah) problem = "No OpenAI key saved — using the Android voice"
         val reading = LiveSlots.Reading(LiveSlots::live)
         val out = StringBuilder()
@@ -285,7 +310,7 @@ class SarahVoice(context: Context) {
     private suspend fun playLive(parts: List<LiveSlots.Part>, apiKey: String, volume: Float): String = kotlinx.coroutines.coroutineScope {
         // The words and each reading as it is now (and close by) all go out at once; the rest of the spread is queued,
         // the slot she reaches first first, so nothing she's about to say waits behind a spare.
-        LivePlan.prefetch(parts) { LiveSlots.live(it) }.forEach { f -> pcm(f.text, apiKey, if (f.line) cacheDir else numberDir, f.urgent) }
+        LivePlan.prefetch(parts) { LiveSlots.live(it) }.forEach { f -> pcm(f.text, apiKey, if (f.line) cacheDir else numberDir, LivePlan.lane(f)) }
         val words = parts.map { p -> (p as? LiveSlots.Part.Text)?.let { LivePlan.words(it.text) }?.takeIf { it.isNotEmpty() }?.let { pcm(it, apiKey, cacheDir) } }
         val pauses = LivePlan.pauses(parts)
         val audio = try { words.map { it?.await()?.let(::shorts) } }
@@ -333,12 +358,13 @@ class SarahVoice(context: Context) {
                         // Right now: what the screen shows.
                         val v = reading.say(p)
                         text.append(v)
-                        val clip = runCatching { pcm(LivePlan.numberClip(v, LivePlan.after(parts, i)), apiKey, numberDir, urgent = true).await() }
+                        val clip = runCatching { pcm(LivePlan.numberClip(v, LivePlan.after(parts, i)), apiKey, numberDir, ClipQueue.Lane.Now).await() }
                             .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
                         if (clip != null) write(LivePlan.trim(shorts(clip)))
                         else {
                             // No clip for it (no connection): the phone's voice says the number, after what's playing.
                             withTimeoutOrNull(3_000L) { while (track.playbackHeadPosition < frames) kotlinx.coroutines.delay(10L) }
+                            VoiceLog.add(app, "live number", "phone voice for \"$v\"", "no clip for it", null)
                             utterAndroid(v, volume)
                         }
                     }
@@ -396,8 +422,10 @@ class SarahVoice(context: Context) {
         private const val MAX_CACHED = 300
         /** Tries at the HD voice before the phone's voice stands in. */
         private const val ATTEMPTS = 2
-        /** Queued (spare) clip fetches at once; the timing test models the same number. */
+        /** Spare (far) clip fetches at once; the timing test models the same numbers. */
         const val QUEUE_SLOTS = 6
+        /** Likely readings fetched at once: a whole line's worth (the timing test proves less than that brings back pauses), capped so overlapping lines can't pile up. */
+        const val SOON_SLOTS = 28
         /** The last time (and reason) the phone's voice stood in for hers. */
         val lastFallback = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
         /** Her MediaHold name while she's speaking with media paused. */
