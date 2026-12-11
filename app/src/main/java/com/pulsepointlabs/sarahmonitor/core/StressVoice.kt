@@ -296,6 +296,43 @@ class StressVoice(
             }
         }
 
+        /** The reading part of what she's sent for a check-in (the rest is [sessionContext]). Pure; unit-tested. */
+        fun eventJson(e: StressEvent, r: StressReading, announce: Boolean, recent: List<String>, held: Boolean): JSONObject = JSONObject()
+            .put("event", when (e.shift) { StressShift.Rising -> "rising"; StressShift.Easing -> "easing"; StressShift.StillHigh -> "still_high" })
+            .put("announce", announce)
+            .put("stress_from", e.from).put("stress_now", e.to).put("level", e.level.label)
+            .put("minutes_high", e.highMinutes)
+            // 0.66: the strap's breathing rate is a rough estimate: she gets it (and its driver score) only when fast
+            // breathing is confirmed by two measures, so she can't build advice on it otherwise.
+            .put("breathing_fast_confirmed", r.breathFastConfirmed)
+            .put("breaths_per_min", r.breathsPerMin?.takeIf { r.breathFastConfirmed }?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
+            .put("drivers_0_100", drivers(r))
+            .put("activity", r.activity?.label ?: JSONObject.NULL)
+            .put("posture", r.posture?.label ?: JSONObject.NULL)
+            .put("posture_matched", r.postureMatched)
+            .put("breath_held", held)
+            .put("recent_lines", JSONArray(recent))
+
+        /** Her system prompt: the stress rules plus her personality settings (voice, how she addresses him). */
+        fun system(voice: String = com.pulsepointlabs.sarahmonitor.response.SarahPersonality.voiceBlock()): String =
+            SYSTEM_PROMPT + voice.let { if (it.isBlank()) "" else "\n\n$it" }
+
+        /** One check-in line from Claude for [ctx] (the app and the live probe test send the same request). */
+        fun ask(client: AnthropicClient, model: CoachModel, ctx: JSONObject, system: String = system()): String? {
+            val builder = MessageCreateParams.builder()
+                .model(model.id)
+                .maxTokens(1_000L)
+                .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
+                .systemOfBetaTextBlockParams(listOf(BetaTextBlockParam.builder().text(system).cacheControl(BetaCacheControlEphemeral.builder().build()).build()))
+                .addUserMessage(ctx.toString())
+            if (model != CoachModel.Haiku) builder.addBeta("server-side-fallback-2026-07-01").fallbacksDefault()
+            val response = client.beta().messages().create(builder.build())
+            val stop = response.stopReason().orElse(null)
+            if (stop == BetaStopReason.REFUSAL || stop == BetaStopReason.MAX_TOKENS) return null
+            val text = response.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString(" ").trim().trim('"', '\'')
+            return text.takeIf { it.isNotBlank() && it.split(Regex("\\s+")).size <= 40 }
+        }
+
         val SYSTEM_PROMPT = """
 You are Sarah, Ben's companion, speaking through his earbuds while Sarah Monitor watches his stress during an ordinary, non-sexual stretch of his day. Speak in your own voice as Ben has tuned it (below): a friend who has been paying attention, not a meditation app or an alarm. Ben is an adult paramedic and EMS educator with strong physiology knowledge; he has ADHD. Generic advice makes him more stressed, not less.
 
@@ -334,37 +371,9 @@ Say one or two short sentences, at most 25 words in all:
     private fun coachLine(e: StressEvent, r: StressReading, announce: Boolean): String? {
         val key = ResponseSettings.apiKey.value
         if (key.isBlank()) return null
-        val model = ResponseSettings.model.value
-        val ctx = JSONObject()
-            .put("event", when (e.shift) { StressShift.Rising -> "rising"; StressShift.Easing -> "easing"; StressShift.StillHigh -> "still_high" })
-            .put("announce", announce)
-            .put("stress_from", e.from).put("stress_now", e.to).put("level", e.level.label)
-            .put("minutes_high", e.highMinutes)
-            // 0.66: the strap's breathing rate is a rough estimate: she gets it (and its driver score) only when fast
-            // breathing is confirmed by two measures, so she can't build advice on it otherwise.
-            .put("breathing_fast_confirmed", r.breathFastConfirmed)
-            .put("breaths_per_min", r.breathsPerMin?.takeIf { r.breathFastConfirmed }?.let { Math.round(it * 10) / 10.0 } ?: JSONObject.NULL)
-            .put("drivers_0_100", drivers(r))
-            .put("activity", r.activity?.label ?: JSONObject.NULL)
-            .put("posture", r.posture?.label ?: JSONObject.NULL)
-            .put("posture_matched", r.postureMatched)
-            .put("breath_held", com.pulsepointlabs.sarahmonitor.core.MonitorHub.response.value.breathHold)
-            .put("recent_lines", JSONArray(recent.toList()))
+        val ctx = eventJson(e, r, announce, recent.toList(), com.pulsepointlabs.sarahmonitor.core.MonitorHub.response.value.breathHold)
         sessionContext(ctx)
-        // Her personality settings (voice, how she addresses him) on top of the stress rules.
-        val system = SYSTEM_PROMPT + com.pulsepointlabs.sarahmonitor.response.SarahPersonality.voiceBlock().let { if (it.isBlank()) "" else "\n\n$it" }
-        val builder = MessageCreateParams.builder()
-            .model(model.id)
-            .maxTokens(1_000L)
-            .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
-            .systemOfBetaTextBlockParams(listOf(BetaTextBlockParam.builder().text(system).cacheControl(BetaCacheControlEphemeral.builder().build()).build()))
-            .addUserMessage(ctx.toString())
-        if (model != CoachModel.Haiku) builder.addBeta("server-side-fallback-2026-07-01").fallbacksDefault()
-        val response = client(key).beta().messages().create(builder.build())
-        val stop = response.stopReason().orElse(null)
-        if (stop == BetaStopReason.REFUSAL || stop == BetaStopReason.MAX_TOKENS) return null
-        val text = response.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString(" ").trim().trim('"', '\'')
-        return text.takeIf { it.isNotBlank() && it.split(Regex("\\s+")).size <= 40 }
+        return ask(client(key), ResponseSettings.model.value, ctx)
     }
 
     /** What's going on: the time, the session, his notes and their recent conversation (so she isn't generic). */

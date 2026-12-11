@@ -165,6 +165,19 @@ object LivePlan {
     /** A clip to have ready for a line: [line] pieces are words (the line cache), the rest numbers and stress words. */
     data class Fetch(val text: String, val urgent: Boolean, val line: Boolean)
 
+    /** How one number went: whether its clip was ready, how long she waited for it, and how much audio was still queued. */
+    data class NumberNote(val said: String, val ready: Boolean, val waitedMs: Long, val bufferedMs: Long, val clip: Boolean) {
+        /** Silence he heard before it: the wait beyond what was still playing. */
+        val gapMs: Long get() = (waitedMs - bufferedMs).coerceAtLeast(0L)
+    }
+
+    /** The voice log's account of a live line in her voice (0.66.1). Pure; unit-tested. */
+    fun report(notes: List<NumberNote>): String {
+        val gaps = notes.filter { it.gapMs >= 40 || !it.clip }
+        val head = if (gaps.isEmpty()) "her voice, tight" else "her voice, DEAD AIR " + gaps.joinToString(", ") { if (!it.clip) "${it.said}: phone voice" else "${it.said}: ${it.gapMs} ms" }
+        return head + " · numbers " + notes.joinToString(", ") { n -> n.said + if (n.ready) " ready" else " fetched in ${n.waitedMs} ms" }
+    }
+
     /** Which lane a clip is fetched in: words straight out, likely readings a few at a time, spares after (0.66.1). */
     fun lane(f: Fetch): ClipQueue.Lane = when {
         f.line -> ClipQueue.Lane.Now

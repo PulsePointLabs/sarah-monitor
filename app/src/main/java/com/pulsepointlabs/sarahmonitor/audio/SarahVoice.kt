@@ -308,6 +308,10 @@ class SarahVoice(context: Context) {
     private class NotStarted(message: String) : Exception(message)
 
     private suspend fun playLive(parts: List<LiveSlots.Part>, apiKey: String, volume: Float): String = kotlinx.coroutines.coroutineScope {
+        val asked = System.currentTimeMillis()
+        // 0.66.1: what each number cost, logged for every live line, so the joins on his phone can be read back.
+        val notes = mutableListOf<LivePlan.NumberNote>()
+        var firstSoundAt: Long? = null
         // The words and each reading as it is now (and close by) all go out at once; the rest of the spread is queued,
         // the slot she reaches first first, so nothing she's about to say waits behind a spare.
         LivePlan.prefetch(parts) { LiveSlots.live(it) }.forEach { f -> pcm(f.text, apiKey, if (f.line) cacheDir else numberDir, LivePlan.lane(f)) }
@@ -343,6 +347,7 @@ class SarahVoice(context: Context) {
                     off += n
                 }
                 frames += a.size
+                if (firstSoundAt == null) firstSoundAt = System.currentTimeMillis()
             }
             // The pause before a piece comes from the punctuation at the join (LivePlan.pauses: one per join), written
             // before a number is read, so the reading is as late as it can be.
@@ -358,8 +363,14 @@ class SarahVoice(context: Context) {
                         // Right now: what the screen shows.
                         val v = reading.say(p)
                         text.append(v)
-                        val clip = runCatching { pcm(LivePlan.numberClip(v, LivePlan.after(parts, i)), apiKey, numberDir, ClipQueue.Lane.Now).await() }
+                        val pending = pcm(LivePlan.numberClip(v, LivePlan.after(parts, i)), apiKey, numberDir, ClipQueue.Lane.Now)
+                        val ready = pending.isCompleted
+                        // What's still queued to play: a wait longer than this is silence he hears.
+                        val bufferedMs = ((frames - track.playbackHeadPosition) * 1000L / LivePlan.RATE).coerceAtLeast(0L)
+                        val waitFrom = System.currentTimeMillis()
+                        val clip = runCatching { pending.await() }
                             .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
+                        notes += LivePlan.NumberNote(v, ready, System.currentTimeMillis() - waitFrom, bufferedMs, clip != null)
                         if (clip != null) write(LivePlan.trim(shorts(clip)))
                         else {
                             // No clip for it (no connection): the phone's voice says the number, after what's playing.
@@ -372,6 +383,7 @@ class SarahVoice(context: Context) {
             }
             // Let the last of it play out.
             withTimeoutOrNull(15_000L) { while (track.playbackHeadPosition < frames) kotlinx.coroutines.delay(15L) }
+            runCatching { VoiceLog.add(app, "live line", LivePlan.report(notes), null, (firstSoundAt ?: asked) - asked, "started in") }
         } finally {
             runCatching { track.pause(); track.flush(); track.stop() }
             runCatching { boost?.release() }
