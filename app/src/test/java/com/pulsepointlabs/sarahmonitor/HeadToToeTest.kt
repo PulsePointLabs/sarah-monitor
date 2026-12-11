@@ -81,6 +81,8 @@ class HeadToToeTest {
         val nudged = PhotoInfo.dhashOf(IntArray(72) { g[it] + if (it == 10) 3 else 0 })
         assertTrue(PhotoInfo.same(h, nudged))
         assertFalse(PhotoInfo.same(h, h.inv()))
+        // Flat, featureless pictures have almost no bits set: never called the same picture.
+        assertFalse(PhotoInfo.same(0x3020000000L, 0x200000000L))
         val back = PhotoInfo.fromJson(PhotoInfo.toJson(listOf(PhotoInfo.Info("1-a.jpg", 5L, "photo", h), PhotoInfo.Info("2-b.jpg"))))
         assertEquals(h, back["1-a.jpg"]!!.hash)
         assertEquals(5L, back["1-a.jpg"]!!.taken)

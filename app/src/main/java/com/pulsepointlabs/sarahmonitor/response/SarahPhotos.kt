@@ -125,8 +125,13 @@ object PhotoInfo {
         return _all.value.values.filter { it.name != name && it.hash != null && same(h, it.hash) }.minByOrNull { it.name }?.name
     }
 
-    /** Two fingerprints of the same picture (a resave or a slightly different crop still matches). Pure; unit-tested. */
-    fun same(a: Long, b: Long) = java.lang.Long.bitCount(a xor b) <= 6
+    /**
+     * Two fingerprints of the same picture (a resave or a slightly different crop still matches). A nearly blank
+     * fingerprint (a flat, featureless picture) has too little in it to compare, so it never matches. Pure; unit-tested.
+     */
+    fun same(a: Long, b: Long) = detailed(a) && detailed(b) && java.lang.Long.bitCount(a xor b) <= 6
+
+    private fun detailed(h: Long) = java.lang.Long.bitCount(h) in 8..56
 
     /** 0.62-style merge: what the home base kept, added where this phone doesn't have it. */
     @Synchronized

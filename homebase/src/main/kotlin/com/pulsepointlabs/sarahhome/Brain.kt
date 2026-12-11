@@ -56,13 +56,30 @@ class Brain(private val archive: Archive, private val keyFile: File) {
         return client!!
     }
 
-    data class Reply(val text: String?, val lookedBack: Boolean, val problem: String?)
+    /**
+     * 0.63.3: where the time went, for homebase.log and the phone: each Claude call's seconds, how much look_back
+     * brought in, and the size of what was sent. Replies took 40 to 60 s on Dec 10 and nothing said why.
+     */
+    data class Timing(val callsMs: List<Long> = emptyList(), val lookBackChars: List<Int> = emptyList(), val inChars: Int = 0, val outTokens: Long = 0) {
+        val totalMs: Long get() = callsMs.sum()
+        /** "chat 12.4 s · 2 calls (4.1 + 8.3 s) · look_back 41k chars · sent 38k chars · 210 tokens out". Pure; unit-tested. */
+        fun line(model: String): String {
+            fun sec(ms: Long) = "%.1f".format(java.util.Locale.US, ms / 1000.0)
+            fun k(n: Int) = if (n >= 1000) "${n / 1000}k" else "$n"
+            val calls = if (callsMs.size == 1) "1 call" else "${callsMs.size} calls (${callsMs.joinToString(" + ") { sec(it) }} s)"
+            val back = if (lookBackChars.isEmpty()) "no look_back" else "look_back ${lookBackChars.joinToString(" + ") { k(it) }} chars"
+            return "chat ${sec(totalMs)} s · $calls · $back · sent ${k(inChars)} chars · $outTokens tokens out · $model"
+        }
+    }
+
+    data class Reply(val text: String?, val lookedBack: Boolean, val problem: String?, val timing: Timing = Timing())
 
     /** One reply: [system] and [user] as the phone built them; she may look back (up to 3 times) before answering. */
     fun chat(system: String, user: String, model: String, maxTokens: Long, now: Long = System.currentTimeMillis()): Reply {
         val k = key()
         if (k.isBlank()) return Reply(null, false, "no Anthropic key on the home base")
         var lookedBack = false
+        val callsMs = ArrayList<Long>(); val backChars = ArrayList<Int>(); var outTokens = 0L
         return runCatching {
             val b = MessageCreateParams.builder()
                 .model(model)
@@ -75,7 +92,10 @@ class Brain(private val archive: Archive, private val keyFile: File) {
             var round = 0
             while (true) {
                 if (round == 3) b.toolChoice(BetaToolChoiceNone.builder().build())
+                val started = System.nanoTime()
                 val response = client(k).beta().messages().create(b.build(), RequestOptions.builder().timeout(Duration.ofSeconds(60)).build())
+                callsMs += (System.nanoTime() - started) / 1_000_000L
+                outTokens += runCatching { response.usage().outputTokens() }.getOrDefault(0L)
                 val stop = response.stopReason().orElse(null)
                 if (stop == BetaStopReason.REFUSAL) return@runCatching Reply(null, lookedBack, "declined")
                 val uses = response.content().filter { it.isToolUse() }.map { it.asToolUse() }
@@ -89,12 +109,14 @@ class Brain(private val archive: Archive, private val keyFile: File) {
                     val input = runCatching { JSONObject(u._input().convert(Map::class.java) as Map<String, Any?>) }.getOrDefault(JSONObject())
                     lookedBack = true
                     val result = runCatching { lookBack(input, now) }.getOrElse { "Couldn't read that: ${it.message?.take(80)}" }
+                    backChars += result.length
                     BetaContentBlockParam.ofToolResult(BetaToolResultBlockParam.builder().toolUseId(u.id()).content(result).build())
                 })
                 round++
             }
             @Suppress("UNREACHABLE_CODE") Reply(null, lookedBack, "no reply")
         }.getOrElse { Reply(null, lookedBack, it.message?.take(160) ?: it.javaClass.simpleName) }
+            .copy(timing = Timing(callsMs, backChars, system.length + user.length, outTokens))
             .also { r -> lastProblem = r.problem; if (r.text != null) { chats++; lastChatAt = now; lastModel = model } }
     }
 

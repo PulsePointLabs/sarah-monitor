@@ -294,12 +294,15 @@ object HomeBase {
      * Sarah's chat reply worked out on the PC (her key, her whole memory, every session on record). Null when the PC
      * isn't paired, is switched off here, or can't be reached: the caller asks Claude from the phone as before.
      */
+    /** 0.63.3: where the PC's last reply spent its time (its own Claude calls and look_backs), for the record. */
+    @Volatile var lastTiming: String? = null
+
     suspend fun sarahChat(system: String, user: String, model: String, maxTokens: Long): Pair<String?, Boolean>? = withContext(Dispatchers.IO) {
+        lastTiming = null
         if (!paired || !brainOn.value) return@withContext null
-        // The newest lines first, so her look back on the PC includes what was just said.
-        runCatching { pushMemory() }
-        // Today's and yesterday's strap log, so her look back on the PC has this evening even if nothing was recorded.
-        runCatching { pushStrap(recentOnly = true) }
+        // The newest lines and today's strap log go up alongside the question, not before it (0.63.3: two uploads
+        // over the tailnet ahead of every reply). What was just said is in her context either way.
+        scope.launch(Dispatchers.IO) { runCatching { pushMemory() }; runCatching { pushStrap(recentOnly = true) } }
         val r = runCatching {
             JSONObject(post("/v1/sarah/chat", JSONObject().put("system", system).put("user", user).put("model", model).put("maxTokens", maxTokens)))
         }.getOrElse { lastBrain.value = "Phone (home base not reachable)"; return@withContext null }
@@ -309,6 +312,7 @@ object HomeBase {
             return@withContext null
         }
         lastBrain.value = "Home base"
+        lastTiming = r.optString("timing").ifBlank { null }
         r.getString("text") to r.optBoolean("lookedBack")
     }
 

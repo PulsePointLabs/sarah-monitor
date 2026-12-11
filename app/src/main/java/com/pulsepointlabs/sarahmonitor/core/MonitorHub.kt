@@ -306,6 +306,7 @@ object MonitorHub {
                 val voice = org.json.JSONObject().put("raw", raw).put("bucket", e.bucket).put("parsed_by", e.parsedBy).put("heard_by", heardBy)
                     .put("intensity", e.intensity ?: org.json.JSONObject.NULL).put("site", e.site ?: org.json.JSONObject.NULL)
                     .put("measures", e.measures.toJson()).put("question", e.question).put("answer", e.answer ?: org.json.JSONObject.NULL)
+                    .apply { if (e.answer != null) com.pulsepointlabs.sarahmonitor.response.SarahChat.lastTiming?.let { put("reply_timing", it) } }
                 val plainClimax = com.pulsepointlabs.sarahmonitor.session.VoiceCommand.explicitClimax(raw) || com.pulsepointlabs.sarahmonitor.session.VoiceCommand.explicitClimax(e.note)
                 markEvent(at, e.types, e.note, com.pulsepointlabs.sarahmonitor.session.CheckIn(gearId = e.gearId), extra = "voice" to voice, climaxConfirmed = plainClimax, banner = false)
                 // Her memory of the conversation: what he said (and how it was filed), then what she said back.

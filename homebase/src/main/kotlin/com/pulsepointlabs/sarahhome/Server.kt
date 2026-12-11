@@ -122,8 +122,11 @@ class Server(val archive: Archive, val devices: Devices, val brain: Brain, val v
             }
             p == listOf("sarah", "chat") && method == "POST" -> {
                 val b = json(ex)
-                val r = brain.chat(b.getString("system"), b.getString("user"), b.optString("model", "claude-opus-5-5"), b.optLong("maxTokens", 900L))
-                send(ex, 200, JSONObject().put("text", r.text ?: JSONObject.NULL).put("lookedBack", r.lookedBack).put("problem", r.problem ?: JSONObject.NULL))
+                val model = b.optString("model", "claude-opus-5-5")
+                val r = brain.chat(b.getString("system"), b.getString("user"), model, b.optLong("maxTokens", 900L))
+                log(r.timing.line(model) + (r.problem?.let { " · problem: ${it.take(100)}" } ?: ""))
+                send(ex, 200, JSONObject().put("text", r.text ?: JSONObject.NULL).put("lookedBack", r.lookedBack).put("problem", r.problem ?: JSONObject.NULL)
+                    .put("ms", r.timing.totalMs).put("calls", r.timing.callsMs.size).put("timing", r.timing.line(model)))
             }
             else -> send(ex, 404, JSONObject().put("error", "no such call"))
         }

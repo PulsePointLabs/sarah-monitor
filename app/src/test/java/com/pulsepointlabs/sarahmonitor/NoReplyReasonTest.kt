@@ -27,3 +27,10 @@ class NoReplyReasonTest {
         assertNull(SarahChat.noReplySpoken("she chose to stay quiet", true))
     }
 }
+
+class ReplyTimingTest {
+    @org.junit.Test fun timingLine() {
+        org.junit.Assert.assertEquals("Home base · 14.2 s (chat 12.9 s · 1 call)", SarahChat.timingLine(true, 14_200L, "chat 12.9 s · 1 call", 30_000))
+        org.junit.Assert.assertEquals("Phone · 6.0 s (context 30k chars)", SarahChat.timingLine(false, 6_000L, null, 30_500))
+    }
+}

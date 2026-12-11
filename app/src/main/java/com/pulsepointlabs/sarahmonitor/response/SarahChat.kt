@@ -163,6 +163,8 @@ object SarahChat {
         sinceLastTalked(now)?.let { ctx.put("since_you_last_talked", it) }
         liveTrend(now)?.let { ctx.put("this_recording_readings", it) }
         var lookedBack = false
+        val started = System.currentTimeMillis()
+        lastTiming = null
         // On the home base when it's there (her whole memory and every session on record); the phone's own call when not.
         val home = com.pulsepointlabs.sarahmonitor.home.HomeBase.sarahChat(system(), ctx.toString(), ResponseSettings.model.value.id, 900L)
         if (home?.first != null) lookedBack = home.second
@@ -171,6 +173,7 @@ object SarahChat {
             run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else "Unknown tool." },
             maxTokens = 900, model = ResponseSettings.model.value.id
         ) ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
+        lastTiming = timingLine(home?.first != null, System.currentTimeMillis() - started, com.pulsepointlabs.sarahmonitor.home.HomeBase.lastTiming, ctx.toString().length)
         val text = keepNotebook(out, if (kind == "note") "mark" else "chat").trim().trim('"').replace(Regex("\\s+"), " ")
         if (text.isBlank() || text.equals("QUIET", ignoreCase = true)) { problem = "she chose to stay quiet"; return null }
         problem = null
@@ -414,6 +417,14 @@ Box only what you can actually see; one box per structure, snug to its visible o
     /** Why the last [reply] came back empty, in plain words (shown instead of guessing at the key). */
     @Volatile var problem: String? = null
         private set
+
+    /** 0.63.3: how long her last reply took and where ("Home base · 14.2 s (chat 12.9 s · 1 call · ...)"), kept with spoken notes. */
+    @Volatile var lastTiming: String? = null
+
+    /** Pure; unit-tested. */
+    fun timingLine(home: Boolean, ms: Long, pc: String?, contextChars: Int): String =
+        (if (home) "Home base" else "Phone") + " · " + "%.1f".format(java.util.Locale.US, ms / 1000.0) + " s" +
+            (if (home && pc != null) " ($pc)" else " (context ${contextChars / 1000}k chars)")
 
     /** Whole sentences up to [max] words; a single overlong sentence is cut and closed. Pure; unit-tested. */
     fun fitWords(text: String, max: Int): String {
