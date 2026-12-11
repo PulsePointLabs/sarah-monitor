@@ -27,7 +27,9 @@ object SarahMemory {
         fun forSarah(): String = if (photos.isEmpty()) text else {
             val what = if (photos.size == 1) "a photo" else "${photos.size} photos"
             val kind = if (tag?.contains("Anatomical", ignoreCase = true) == true) "anatomical" else "general"
-            "[Sent you $what, $kind]" + if (text.isNotBlank()) " $text" else ""
+            // 0.68: when they were taken, so a later message about them doesn't read them as "now".
+            val taken = PhotoTimes.summary(photos, { PhotoInfo.all.value[it] }, t)?.let { "; $it" } ?: ""
+            "[Sent you $what, $kind$taken]" + if (text.isNotBlank()) " $text" else ""
         }
     }
 
@@ -105,7 +107,7 @@ object SarahMemory {
         _version.value++
         return add.size
     }
-    private val PHOTO_PREFIX = Regex("^\\[Sent you (a photo|\\d+ photos), (anatomical|general)\\] ?")
+    private val PHOTO_PREFIX = Regex("^\\[Sent you (a photo|\\d+ photos), (anatomical|general)(; [^\\]]*)?\\] ?")
 
     /** Everything kept (90 days), oldest first: what the chat shows. */
     @Synchronized
@@ -189,7 +191,7 @@ object SarahChat {
      */
     suspend fun replyWithPhotos(
         jpegs: List<ByteArray>, kind: String, note: String, earlierAt: Long? = null, replyingTo: SarahMemory.Line? = null,
-        names: List<String> = emptyList(), onBody: (() -> Unit)? = null,
+        names: List<String> = emptyList(), onBody: (() -> Unit)? = null, sentAt: Long? = null,
         // 0.63: the photos as gridded for placing circles (their sizes), and a context for the close look.
         prepared: List<PhotoPlacement.Prepared>? = null, context: android.content.Context? = null
     ): String? {
@@ -210,8 +212,9 @@ object SarahChat {
             ctx.put("anatomy_on_file", AnatomyLog.forSarah(System.currentTimeMillis())).put("answer_format", PHOTO_JSON)
             grid?.let { g -> ctx.put("picture_sizes", JSONArray(g.mapIndexed { i, p -> PhotoPlacement.gridNote(i + 1, p) })) }
             examWho()?.let { ctx.put("examined", it) }
-            photoDates(names)?.let { ctx.put("photo_dates", it) }
         }
+        // 0.68: when every picture was taken, new or shown again, whenever the names are known.
+        if (names.size == jpegs.size && names.isNotEmpty()) ctx.put("photo_dates", photoDates(names, earlierAt ?: sentAt ?: System.currentTimeMillis()))
         var lookedBack = false
         val now = System.currentTimeMillis()
         val out = ClaudeText.askWithImages(system(), ctx.toString(), grid?.map { it.jpeg } ?: jpegs, ResponseSettings.model.value.id, maxTokens = if (mapping) 4_500L else 1_500L,
@@ -300,7 +303,7 @@ object SarahChat {
     }
 
     /** How she answers new photos. */
-private val PHOTO_JSON = """Answer with JSON only, no code fences: {"reply": what you say to him (exactly as you'd normally answer, written for text-to-speech), "body_photo": true if any picture shows part of his body, "findings": [...], "notebook": [optional notebook entries, same objects as a NOTEBOOK line]}.
+internal val PHOTO_JSON = """Answer with JSON only, no code fences: {"reply": what you say to him (exactly as you'd normally answer, written for text-to-speech), "body_photo": true if any picture shows part of his body, "findings": [...], "notebook": [optional notebook entries, same objects as a NOTEBOOK line]}.
 findings: only for pictures of his body, else []. Examine these pictures the way a physician documents a physical exam: everything in frame that belongs in the record, 1 to 10 items, most notable first, normal anatomy included when it belongs in the baseline (rugae, foreskin coverage, a scar, a mole, hair pattern, skin color, symmetry, landmarks such as the median raphe). Each item:
 {"photo": which picture (1 = first),
  "box": [x0, y0, x1, y1] a tight box around exactly that structure, in that picture's pixels (picture_sizes gives each size; read positions off the ruler grid's numbers), or leave it out if you can't place it precisely,
@@ -311,7 +314,7 @@ findings: only for pictures of his body, else []. Examine these pictures the way
  "versus": one sentence on how it compares with anatomy_on_file (the baseline and earlier findings for that region, with dates), or "First documented." when nothing is on file,
  "status": compared with anatomy_on_file: baseline (first time it's documented), unchanged, changed, new or resolved,
  "concern": true only when it may need care}.
-If photo_dates says a picture was taken earlier, it is an older photo being added to the record: compare it with what was on file at that time, and findings on file dated after it are later than it.
+photo_dates says when each picture was taken (its own capture time) and how long before he sent it. A picture shows his body as it was when it was taken, not as it is now: describe it in that time ("in these, taken before your shower") and never call something in it fresh, new today or just done unless its time supports that; if he did something between then and now (shaved, showered, treated a spot), the picture is from before it. When a picture's time is unknown, don't assume it's current; ask if it matters. Write findings as of when the picture was taken. A picture from an earlier day is an older photo being added to the record: compare it with what was on file at that time, and findings on file dated after it are later than it.
 Write every finding for the person reading it, about their own body: neutral clinical voice or "you"/"your", never "he", "his", "him", a name, or "per Ben".
 Box only what you can actually see; one box per structure, snug to its visible outline. Number nothing yourself: the app numbers the circles and shows a legend beside the photo."""
 
@@ -322,15 +325,8 @@ Box only what you can actually see; one box per structure, snug to its visible o
         return if (age != null) "$age-year-old $sex" else "adult $sex"
     }
 
-    /** When each photo was taken, for the ones that are older than today (added to the record later). */
-    private fun photoDates(names: List<String>): JSONArray? {
-        val zone = java.time.ZoneId.systemDefault()
-        val day = java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US)
-        val old = names.mapIndexedNotNull { i, n ->
-            PhotoInfo.taken(n)?.takeIf { it < System.currentTimeMillis() - 36 * 3_600_000L }?.let { "Picture ${i + 1} was taken on ${java.time.Instant.ofEpochMilli(it).atZone(zone).format(day)}." }
-        }
-        return if (old.isEmpty()) null else JSONArray(old)
-    }
+    /** 0.68: when each photo was taken, every one, with its clock time and how long before [sentAt] (unknown said as such). */
+    private fun photoDates(names: List<String>, sentAt: Long): JSONArray = JSONArray(PhotoTimes.lines(names, { PhotoInfo.all.value[it] }, sentAt))
 
     /** How many words a reply may run. Pure; unit-tested. */
     fun replyWords(kind: String, lookedBack: Boolean, catchUp: Boolean): Int = when {
@@ -573,7 +569,7 @@ Looking back over time: you can see any stretch of his life in the app, not just
 - Follow his voice settings for tone and length: brief settings get the short version.
 
 You can change the app's settings when he asks out loud (overlays shown or hidden and their opacity, your voice volume, alerts, the heartbeat beep, stress announcements, relaxation coaching, feedback, listening, the mic); the app does that itself before anything reaches you, so what you get isn't such a request. If he asks how, tell him to just say it ("Sarah, hide the overlays", "louder", "mute the alerts"). If he asks for a change the app can't make yet, say so in a few words and file a flag in your notebook (then it really is flagged; never promise to flag something without writing it).
-If kind is photo: he sent you one or more pictures (photo_count; when there are several, take them together and say which one you mean when it matters); photo_kind says whether it's general (anything: a place, food, gear, a view, the dogs) or anatomical (part of his body), and he_said is what he said with it, if anything. Look at it carefully and answer like someone who actually sees it, in about 30 to 90 words (up to about 130 for several pictures): name what you notice that matters, specifically, then connect it to what he said, the session or his day when that fits, and answer his question if he asked one. For anatomical photos, be the clinically literate partner: the area, color, swelling, skin and any irritation, marks or changes, in accurate anatomical words, warm and matter-of-fact, never crude or graphic. Be honest about what a photo can and can't show and don't diagnose with false certainty; if something looks like it could need care (spreading redness, broken skin, bleeding, dusky or pale color, marked swelling), say so plainly and calmly. If the picture is too dark or blurry to tell, say that.
+If kind is photo: he sent you one or more pictures (photo_count; when there are several, take them together and say which one you mean when it matters); photo_kind says whether it's general (anything: a place, food, gear, a view, the dogs) or anatomical (part of his body), and he_said is what he said with it, if anything. Look at it carefully and answer like someone who actually sees it, in about 30 to 90 words (up to about 130 for several pictures): name what you notice that matters, specifically, then connect it to what he said, the session or his day when that fits, and answer his question if he asked one. Go by photo_dates for when each picture was taken: it may be from earlier than right now, and what he's done since (a shave, a shower) isn't in it. For anatomical photos, be the clinically literate partner: the area, color, swelling, skin and any irritation, marks or changes, in accurate anatomical words, warm and matter-of-fact, never crude or graphic. Be honest about what a photo can and can't show and don't diagnose with false certainty; if something looks like it could need care (spreading redness, broken skin, bleeding, dusky or pale color, marked swelling), say so plainly and calmly. If the picture is too dark or blurry to tell, say that.
 
 If kind is chat: he typed this to you in your text conversation in the app (a message thread like texting; your answer shows there and is read aloud). Answer the newest message like texting someone you know well: direct and natural, usually 15 to 80 words, more only when he asks for detail or a rundown. When he sent several messages in a row that you haven't answered yet (the end of recent_conversation), answer them together as one: the last may finish the first (a heads-up, then the thing itself). Pick up the thread from recent_conversation (if you asked him something, this is likely his answer). A follow-up question is fine when you genuinely want to know, never every time. photos_from_earlier, when present, means the attached pictures are ones he sent earlier. replying_to, when present, is the earlier message he picked to reply to (like swiping to reply in a messaging app): what he says is about that message, so answer it in that light even if the conversation has moved on since.
 

@@ -15,8 +15,8 @@ android {
         // 64-bit ARM only (every current Samsung): keeps the offline speech libraries from quadrupling the APK.
         ndk { abiFilters += listOf("arm64-v8a") }
         targetSdk = 35
-        versionCode = 129
-        versionName = "0.67.0"
+        versionCode = 130
+        versionName = "0.68.0"
     }
 
     // One signing key for every build (this machine, CI, anyone's PC), kept in the repo, so each

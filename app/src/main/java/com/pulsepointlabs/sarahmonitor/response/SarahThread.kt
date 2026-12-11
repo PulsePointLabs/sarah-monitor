@@ -212,7 +212,7 @@ object SarahThread {
                 val prepared = PhotoPlacement.prepare(c, line.photos)
                 val jpegs = prepared.map { it.jpeg }
                 if (jpegs.isEmpty()) { _failed.value = Failed(t, "the photos couldn't be opened"); return }
-                SarahChat.replyWithPhotos(jpegs, kind, line.text, replyingTo = quoted, names = line.photos, prepared = prepared.takeIf { it.size == line.photos.size }, context = c, onBody = {
+                SarahChat.replyWithPhotos(jpegs, kind, line.text, replyingTo = quoted, names = line.photos, sentAt = line.t, prepared = prepared.takeIf { it.size == line.photos.size }, context = c, onBody = {
                     // 0.51: a picture of his body sent as "general" is filed as anatomical.
                     if (kind != "anatomical") SarahMemory.rewrite { all -> all.map { if (it.t == t && it.who == "ben") it.copy(tag = "Anatomical photo") else it } }
                 })
@@ -220,7 +220,7 @@ object SarahThread {
                 val earlier = (if (quoted != null) photosOf(quoted, all) else null) ?: photosToRevisit(all.filter { it.t <= t }, t)
                 if (earlier != null) {
                     val jpegs = jpegs(c, earlier.photos.takeLast(REVISIT_MAX), 1024)
-                    if (jpegs.isNotEmpty()) SarahChat.replyWithPhotos(jpegs, if (earlier.tag?.contains("Anatomical") == true) "anatomical" else "general", line.text, earlierAt = earlier.t, replyingTo = quoted)
+                    if (jpegs.isNotEmpty()) SarahChat.replyWithPhotos(jpegs, if (earlier.tag?.contains("Anatomical") == true) "anatomical" else "general", line.text, earlierAt = earlier.t, replyingTo = quoted, names = earlier.photos.takeLast(REVISIT_MAX).takeIf { it.size == jpegs.size } ?: emptyList())
                     else SarahChat.reply(line.text, "chat", null, null, quoted)
                 } else SarahChat.reply(line.text, "chat", null, null, quoted)
             }
