@@ -13,7 +13,7 @@ import org.junit.Test
  * 0.65.1: a live line plays without dead air. 0.65.0 paused about a second before "mild" in "Stress is rising, now
  * 23, mild." because the stress-word clip was queued behind eleven spare numbers. This test plays every live line
  * through a model of the fetches (each clip takes [latency] to arrive, in the app's lanes: the words all at once, likely
- * readings [SarahVoice.SOON_SLOTS] at a time, spares [SarahVoice.QUEUE_SLOTS] at a time, first in first out; 0.66.1) and
+ * readings [SarahVoice.SOON_SLOTS] at a time, spares [SarahVoice.QUEUE_SLOTS] at a time, first in first out; 0.67) and
  * her speech, with the reading moving while she talks, and fails on any stall: a clip that isn't there when the
  * playback reaches it.
  */

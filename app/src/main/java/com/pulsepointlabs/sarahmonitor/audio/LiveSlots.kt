@@ -171,14 +171,14 @@ object LivePlan {
         val gapMs: Long get() = (waitedMs - bufferedMs).coerceAtLeast(0L)
     }
 
-    /** The voice log's account of a live line in her voice (0.66.1). Pure; unit-tested. */
+    /** The voice log's account of a live line in her voice (0.67). Pure; unit-tested. */
     fun report(notes: List<NumberNote>): String {
         val gaps = notes.filter { it.gapMs >= 40 || !it.clip }
         val head = if (gaps.isEmpty()) "her voice, tight" else "her voice, DEAD AIR " + gaps.joinToString(", ") { if (!it.clip) "${it.said}: phone voice" else "${it.said}: ${it.gapMs} ms" }
         return head + " · numbers " + notes.joinToString(", ") { n -> n.said + if (n.ready) " ready" else " fetched in ${n.waitedMs} ms" }
     }
 
-    /** Which lane a clip is fetched in: words straight out, likely readings a few at a time, spares after (0.66.1). */
+    /** Which lane a clip is fetched in: words straight out, likely readings a few at a time, spares after (0.67). */
     fun lane(f: Fetch): ClipQueue.Lane = when {
         f.line -> ClipQueue.Lane.Now
         f.urgent -> ClipQueue.Lane.Soon

@@ -22,7 +22,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- 0.66.1: the voice log notes the connection (Wi-Fi or cellular, reaching the internet) when her voice falls back. -->
+    <!-- 0.67: the voice log notes the connection (Wi-Fi or cellular, reaching the internet) when her voice falls back. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.health.READ_BLOOD_GLUCOSE" />

@@ -41,7 +41,9 @@ object SarahPhotos {
                 it.getAttribute(android.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL), java.time.ZoneId.systemDefault()
             )
         }
-        PhotoInfo.put(f.name, taken, if (taken != null) "photo" else null, PhotoInfo.dhash(bmp))
+        // 0.67: the original file's fingerprint too, so the very same photo picked again is caught exactly.
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        PhotoInfo.put(f.name, taken, if (taken != null) "photo" else null, PhotoInfo.dhash(bmp), sha)
         f
     }
 
@@ -77,7 +79,7 @@ object SarahPhotos {
  * with the other records.
  */
 object PhotoInfo {
-    data class Info(val name: String, val taken: Long? = null, val src: String? = null, val hash: Long? = null)
+    data class Info(val name: String, val taken: Long? = null, val src: String? = null, val hash: Long? = null, val sha: String? = null)
 
     const val FILE = "photo_info.json"
     private val _all = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Info>>(emptyMap())
@@ -96,10 +98,41 @@ object PhotoInfo {
     fun taken(name: String): Long? = _all.value[name]?.taken
 
     @Synchronized
-    fun put(name: String, taken: Long?, src: String?, hash: Long?) {
+    fun put(name: String, taken: Long?, src: String?, hash: Long?, sha: String? = null) {
         val old = _all.value[name]
-        _all.value = _all.value + (name to Info(name, taken ?: old?.taken, src ?: old?.src, hash ?: old?.hash))
+        _all.value = _all.value + (name to Info(name, taken ?: old?.taken, src ?: old?.src, hash ?: old?.hash, sha ?: old?.sha))
         save()
+    }
+
+    /**
+     * 0.67: the kept photo [name] is an exact copy of (the same file picked again), else null. The earliest copy wins,
+     * so it's the one that stays.
+     */
+    fun duplicateOf(name: String): String? {
+        val me = _all.value[name] ?: return null
+        return _all.value.values.filter { it.name != name && it.name < name && exactCopy(me, it) }.minByOrNull { it.name }?.name
+    }
+
+    /**
+     * The same photo, not just a similar one: the same original file (byte for byte), or the same moment on the camera's
+     * own clock with the same picture. Two shots of a series a second apart are different photos and both stay.
+     * Pure; unit-tested.
+     */
+    fun exactCopy(a: Info, b: Info): Boolean {
+        if (a.sha != null && a.sha == b.sha) return true
+        return a.src == "photo" && b.src == "photo" && a.taken != null && a.taken == b.taken &&
+            a.hash != null && b.hash != null && same(a.hash, b.hash)
+    }
+
+    /** Groups of exact copies among [names], each group the earliest first. Pure; unit-tested. */
+    fun copies(names: List<String>, info: Map<String, Info>): List<List<String>> {
+        val groups = mutableListOf<MutableList<String>>()
+        for (n in names.sorted()) {
+            val i = info[n]
+            val g = if (i == null) null else groups.firstOrNull { gr -> info[gr.first()]?.let { exactCopy(i, it) } == true }
+            if (g != null) g += n else groups += mutableListOf(n)
+        }
+        return groups
     }
 
     /** Fingerprints for kept photos that don't have one yet (from before 0.63). */
@@ -189,13 +222,14 @@ object PhotoInfo {
     }
 
     fun toJson(list: Collection<Info>) = org.json.JSONArray(list.sortedBy { it.name }.map { i ->
-        org.json.JSONObject().put("id", i.name).apply { i.taken?.let { put("t", it) }; i.src?.let { put("src", it) }; i.hash?.let { put("h", java.lang.Long.toHexString(it)) } }
+        org.json.JSONObject().put("id", i.name).apply { i.taken?.let { put("t", it) }; i.src?.let { put("src", it) }; i.hash?.let { put("h", java.lang.Long.toHexString(it)) }; i.sha?.let { put("sha", it) } }
     })
 
     fun fromJson(a: org.json.JSONArray): Map<String, Info> = (0 until a.length()).mapNotNull { i ->
         val o = a.optJSONObject(i) ?: return@mapNotNull null
         val n = o.optString("id").ifBlank { return@mapNotNull null }
         n to Info(n, o.optLong("t", 0L).takeIf { it > 0 }, o.optString("src").ifBlank { null },
-            o.optString("h").takeIf { it.isNotBlank() }?.let { runCatching { java.lang.Long.parseUnsignedLong(it, 16) }.getOrNull() })
+            o.optString("h").takeIf { it.isNotBlank() }?.let { runCatching { java.lang.Long.parseUnsignedLong(it, 16) }.getOrNull() },
+            o.optString("sha").ifBlank { null })
     }.toMap()
 }

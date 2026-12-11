@@ -270,7 +270,7 @@ class SarahVoice(context: Context) {
                 return null
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: NotStarted) { problem = e.message ?: "Sarah's voice: no connection" }
-            // 0.66.1: the pieces couldn't be made (a weak signal in a store): her voice the way it was before live
+            // 0.67: the pieces couldn't be made (a weak signal in a store): her voice the way it was before live
             // numbers, the whole line as one clip, numbers as they read now. Only if that fails too, the phone's voice.
             val whole = LiveSlots.now(text)
             val clip = runCatching { wholeClip(whole, key) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
@@ -309,7 +309,7 @@ class SarahVoice(context: Context) {
 
     private suspend fun playLive(parts: List<LiveSlots.Part>, apiKey: String, volume: Float): String = kotlinx.coroutines.coroutineScope {
         val asked = System.currentTimeMillis()
-        // 0.66.1: what each number cost, logged for every live line, so the joins on his phone can be read back.
+        // 0.67: what each number cost, logged for every live line, so the joins on his phone can be read back.
         val notes = mutableListOf<LivePlan.NumberNote>()
         var firstSoundAt: Long? = null
         // The words and each reading as it is now (and close by) all go out at once; the rest of the spread is queued,

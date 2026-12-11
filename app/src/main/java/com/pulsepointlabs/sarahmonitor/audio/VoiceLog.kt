@@ -6,7 +6,7 @@ import android.net.NetworkCapabilities
 import java.io.File
 
 /**
- * 0.66.1: one line for each live-number line she says (how fast she started, any dead air at a number) and each time
+ * 0.67: one line for each live-number line she says (how fast she started, any dead air at a number) and each time
  * her voice couldn't be used the normal way: what was being said, what she fell back to,
  * OpenAI's reason, how long it tried, and the connection at the time (Wi-Fi or cellular, whether it actually reaches the
  * internet, its speed). Kept on the phone (the last 300) and copied to the home base's logs as sarah-voice.txt, so a

@@ -219,19 +219,28 @@ private fun ZoomPhoto(name: String, findings: List<AnatomyLog.Finding>, show: Bo
  * phone) and what's changed below.
  */
 @Composable
-fun BodyAtlasPage(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
+fun BodyAtlasPage(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, startInGallery: Boolean = false) {
     val all by AnatomyLog.findings.collectAsState()
     val info by PhotoInfo.all.collectAsState()
     val version by SarahMemory.version.collectAsState()
     val live = remember(all, info) { all.filter { it.removed == null } }
-    var scope by remember { mutableStateOf(live.maxByOrNull { it.t }?.let { AnatomyLog.region(it.region)?.scope } ?: AnatomyLog.Scope.Body) }
+    // Opens on the part of the exam he last worked on: the latest finding's, else (0.67) the latest photo note's.
+    var scope by remember { mutableStateOf(
+        live.maxByOrNull { it.t }?.let { AnatomyLog.region(it.region)?.scope }
+            ?: SarahMemory.all().lastOrNull { it.who == "ben" && it.photos.isNotEmpty() && it.tag?.contains("Anatomical") == true }?.let { AtlasGallery.scopeOfNote(it.text) }
+            ?: AnatomyLog.Scope.Body
+    ) }
     val sums = remember(all, info, scope) { AnatomyLog.summaries(all, scope) }
     var picked by remember { mutableStateOf<String?>(null) }
     val regionKey = picked?.takeIf { AnatomyLog.region(it)?.scope == scope }
         ?: sums.filter { it.latest != null }.maxByOrNull { it.latest!!.t }?.region?.key ?: sums.first().region.key
     var shooting by remember { mutableStateOf(false) }
+    // 0.67: every photo sent for this part of the exam, by day.
+    var gallery by remember { mutableStateOf(startInGallery) }
     if (onBack != null) BackHandler(onBack = onBack)
     val captions = remember(version) { SarahMemory.all().filter { it.photos.isNotEmpty() }.flatMap { l -> l.photos.map { it to l } }.toMap() }
+    val days = remember(all, info, version, scope) { AtlasGallery.days(scope, live, SarahMemory.all(), info, { photoDate(it, live) }) }
+    val photoCount = days.sumOf { it.photos.size }
     val onFile = live.size
     val context = LocalContext.current
     // Photos kept before 0.63 get their fingerprint, so a repeat of one is spotted too.
@@ -241,27 +250,99 @@ fun BodyAtlasPage(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // Side by side needs room both ways: a phone on its side gets the one-column page, scrolling.
             val wide = maxWidth >= 840.dp && maxHeight >= 480.dp
+            val roomy = maxWidth >= 560.dp
             val tall = if (wide) (maxHeight - 90.dp).coerceIn(320.dp, 900.dp)
                 else if (maxWidth > maxHeight) (maxHeight * 0.9f).coerceIn(240.dp, 640.dp) else (maxHeight * 0.62f).coerceIn(300.dp, 640.dp)
             Column(Modifier.fillMaxSize()) {
                 val scopes: @Composable () -> Unit = { AnatomyLog.Scope.entries.forEach { s -> Pill(s.label, scope == s) { scope = s; picked = null } } }
+                val allPhotos: @Composable () -> Unit = { Pill("All photos · $photoCount", gallery) { gallery = !gallery } }
                 if (wide) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     scopes()
-                    RegionPicker(sums, regionKey, Modifier.widthIn(min = 300.dp, max = 460.dp)) { picked = it }
+                    if (!gallery) RegionPicker(sums, regionKey, Modifier.widthIn(min = 300.dp, max = 460.dp)) { picked = it }
+                    allPhotos()
                     Spacer(Modifier.weight(1f))
                     AddPhotoButton { shooting = true }
                 } else Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        scopes(); Spacer(Modifier.weight(1f)); AddPhotoButton { shooting = true }
+                    // A phone held upright can't fit both parts and Add photo on one line (it clipped to "Add").
+                    if (roomy) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        scopes(); allPhotos(); Spacer(Modifier.weight(1f)); AddPhotoButton { shooting = true }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { scopes() }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            allPhotos(); Spacer(Modifier.weight(1f)); AddPhotoButton { shooting = true }
+                        }
                     }
-                    RegionPicker(sums, regionKey, Modifier.fillMaxWidth()) { picked = it }
+                    if (!gallery) RegionPicker(sums, regionKey, Modifier.fillMaxWidth()) { picked = it }
                 }
+                if (gallery) PhotoGallery(scope, days, live, Modifier.fillMaxSize())
                 // A fresh view (scrolled to the top) for each region.
-                androidx.compose.runtime.key(regionKey) { RegionView(regionKey, live, captions, wide, tall) }
+                else androidx.compose.runtime.key(regionKey) { RegionView(regionKey, live, captions, wide, tall) }
             }
         }
     }
     if (shooting) SarahPhotoDialog({ shooting = false }, SarahPhotos.Kind.Anatomical, AnatomyLog.region(regionKey), fromAtlas = true, scope = scope)
+}
+
+/**
+ * 0.67: every photo sent for this part of the exam, newest day first, each day's photos in the order they were taken.
+ * A photo sent more than once shows once, marked with how many copies. Tap one to open it full screen (swipe through
+ * the rest from there).
+ */
+@Composable
+private fun PhotoGallery(scope: AnatomyLog.Scope, days: List<AtlasGallery.Day>, live: List<AnatomyLog.Finding>, modifier: Modifier) {
+    var open by remember { mutableStateOf<Int?>(null) }
+    val order = remember(days) { days.flatMap { d -> d.photos.map { it.name } } }
+    if (days.isEmpty()) {
+        Box(modifier.padding(24.dp), contentAlignment = Alignment.TopCenter) {
+            Text("No photos sent for ${scope.label.lowercase()} yet. Tap Add photo to send some.", color = MonitorColors.label, fontSize = 15.sp, lineHeight = 21.sp)
+        }
+        return
+    }
+    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+        columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(116.dp),
+        modifier = modifier.padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)
+    ) {
+        days.forEach { d ->
+            item(key = "day-${d.date}", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                val n = d.photos.size
+                Text(
+                    d.date.format(java.time.format.DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", java.util.Locale.US)) + " · $n photo${if (n == 1) "" else "s"}",
+                    color = ClimaxPink, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                )
+            }
+            d.photos.forEach { p ->
+                item(key = p.name) { GalleryTile(p) { open = order.indexOf(p.name) } }
+            }
+        }
+    }
+    open?.let { i -> FocusView(order, i, live) { open = null } }
+}
+
+@Composable
+private fun GalleryTile(p: AtlasGallery.Photo, onClick: () -> Unit) {
+    val img = rememberPhoto(p.name, 360)
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(MonitorColors.panel).clickable(onClick = onClick)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).background(MonitorColors.panel), contentAlignment = Alignment.Center) {
+            if (img != null) androidx.compose.foundation.Image(img, contentDescription = "Photo from ${dayOf(p.taken)}", contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            else Text("Loading…", color = MonitorColors.dim, fontSize = 13.sp)
+            if (p.copies > 1) Text(
+                "Sent ${p.copies}×", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Text(
+                java.time.Instant.ofEpochMilli(p.taken).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US)),
+                color = MonitorColors.text, fontSize = 13.sp, maxLines = 1
+            )
+            Text(
+                if (p.findings == 0) "Not filed yet" else "${p.regions.joinToString(", ").ifBlank { "Filed" }} · ${p.findings}",
+                color = if (p.findings == 0) MonitorColors.dim else MonitorColors.label, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 }
 
 /** Camera button on Head to toe: the photo goes to Sarah for the region on screen. */

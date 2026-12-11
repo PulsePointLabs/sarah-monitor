@@ -291,7 +291,7 @@ object HomeBase {
         }
     }
 
-    /** 0.66.1: her voice log (each time the phone's voice stood in, and why) copied to the PC's logs. */
+    /** 0.67: her voice log (each time the phone's voice stood in, and why) copied to the PC's logs. */
     fun pushVoiceLog() {
         if (!paired || !::scope.isInitialized || !::app.isInitialized) return
         scope.launch(Dispatchers.IO) { pushVoiceLogNow() }

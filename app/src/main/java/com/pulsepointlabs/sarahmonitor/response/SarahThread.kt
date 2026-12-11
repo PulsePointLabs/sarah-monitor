@@ -13,6 +13,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 
@@ -25,7 +26,50 @@ import java.util.Locale
  * minutes afterwards she sees them again with each message, so a follow-up about them works.
  */
 object SarahThread {
+    /** Photos she looks at in one pass (one reply). More than this go to her in batches, one after another (0.67). */
     const val MAX_PHOTOS = 6
+    /** Photos he can pick for one send; she works through them [MAX_PHOTOS] at a time. */
+    const val MAX_DRAFT = 60
+
+    /** The photo picker's own limit, kept within [MAX_DRAFT]. */
+    fun pickLimit(): Int {
+        val system = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 33 || (android.os.Build.VERSION.SDK_INT >= 30 && android.os.ext.SdkExtensions.getExtensionVersion(android.os.Build.VERSION_CODES.R) >= 2))
+                android.provider.MediaStore.getPickImagesMaxLimit() else MAX_DRAFT
+        }.getOrDefault(MAX_DRAFT)
+        return minOf(MAX_DRAFT, system).coerceAtLeast(2)
+    }
+
+    /** The count under the photos waiting to go. Pure; unit-tested. */
+    fun trayCount(n: Int): String = if (n == 1) "1 photo" else "$n photos"
+
+    /** Said under the photos when there are more than one pass's worth. Pure; unit-tested. */
+    fun batchHint(n: Int): String? {
+        if (n <= MAX_PHOTOS) return null
+        val passes = (n + MAX_PHOTOS - 1) / MAX_PHOTOS
+        return "Sarah will go through these $MAX_PHOTOS at a time ($passes batches) after you send. Keep using the app; she'll keep going."
+    }
+
+    /**
+     * How [n] photos are split for her, with the note each batch carries: his words with the first, and with each later
+     * one which photos of the set they are (so she files them with the same note in mind). Pure; unit-tested.
+     */
+    fun batches(said: String, n: Int): List<Pair<IntRange, String>> {
+        if (n <= MAX_PHOTOS) return listOf(0 until n to said)
+        val ranges = (0 until n).chunked(MAX_PHOTOS).map { it.first()..it.last() }
+        return ranges.mapIndexed { i, r ->
+            val part = "Photos ${r.first + 1}–${r.last + 1} of $n"
+            r to when {
+                i == 0 && said.isBlank() -> "$part (more coming in batches)."
+                i == 0 -> "$said ($part; more coming in batches.)"
+                said.isBlank() -> "$part, same set."
+                else -> "$part, same set: $said"
+            }
+        }
+    }
+
+    /** Runs the later batches of a big send so they keep going when the photo window or chat closes. */
+    private val work = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     /** How long after sending photos she still sees them with his messages. */
     private const val REVISIT_MS = 30 * 60_000L
     /** ...and for how many lines of conversation after them. */
@@ -110,6 +154,25 @@ object SarahThread {
         }
         val names = photos.map { it.name }
         val tag = if (photos.isEmpty()) "Chat" else if (kind == SarahPhotos.Kind.Anatomical) "Anatomical photo" else "Photo"
+        // 0.67: more than one pass's worth: she goes through them in batches, each its own message and reply, one
+        // after another, carried on outside the photo window so closing it doesn't stop her.
+        if (photos.size > MAX_PHOTOS) {
+            if (MonitorHub.session.value != null) {
+                val line = "Sent Sarah ${photos.size} photos (${kind.label.lowercase()})" + if (said.isNotEmpty()) ": $said" else ""
+                MonitorHub.markEvent(now, setOf("event"), line,
+                    extra = "photo" to org.json.JSONObject().put("files", org.json.JSONArray(names)).put("file", names.first()).put("kind", kind.key), banner = false)
+            }
+            val app = c.applicationContext
+            val plan = batches(said, photos.size)
+            work.launch {
+                plan.forEachIndexed { i, (range, note) ->
+                    val t = now + i
+                    SarahMemory.add("ben", note, tag, t, photos = names.slice(range), via = "chat", replyTo = if (i == 0) replyTo else null)
+                    answer(app, t)
+                }
+            }
+            return true
+        }
         SarahMemory.add("ben", said, tag, now, photos = names, via = "chat", replyTo = replyTo)
         // Photos sent during a recording are part of that session's record too.
         if (photos.isNotEmpty() && MonitorHub.session.value != null) {

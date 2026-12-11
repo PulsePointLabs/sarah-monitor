@@ -104,6 +104,35 @@ class BoardShotTest {
         eventPanel()
     }
 
+    /** 0.67: Head to toe's All photos (by day) and a 13-photo tray, phone portrait, landscape and DeX. Synthetic pictures. */
+    @Test fun photoGallery() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        MonitorHub.init(ctx)
+        val day = 86_400_000L
+        val base = System.currentTimeMillis() - 2 * day
+        val names = (0 until 13).map { i ->
+            val name = "${base + i * 60_000L}-shot$i.jpg"
+            val bmp = Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(bmp)
+            c.drawColor(android.graphics.Color.HSVToColor(floatArrayOf(i * 27f, 0.35f, 0.75f)))
+            c.drawText("$i", 180f, 160f, android.graphics.Paint().apply { textSize = 80f; color = android.graphics.Color.BLACK })
+            File(com.pulsepointlabs.sarahmonitor.response.SarahPhotos.dir(ctx), name).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            val taken = if (i < 6) base else base + day + i * 60_000L
+            com.pulsepointlabs.sarahmonitor.response.PhotoInfo.put(name, taken, "photo", i.toLong() * 0x0101_0101_0101L + 0x00FF_00FF_00FFL, "sha$i")
+            name
+        }
+        com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", "For the pelvic & genital exam: foreskin.", "Anatomical photo", base + day, names)
+        listOf("phone" to (411 to 780), "landscape" to (891 to 400), "dex" to (1360 to 700)).forEach { (n, wh) ->
+            shot("gallery-$n", wh.first, wh.second) { com.pulsepointlabs.sarahmonitor.response.BodyAtlasPage(Modifier.fillMaxSize(), startInGallery = true) }
+        }
+        val draft = com.pulsepointlabs.sarahmonitor.response.PhotoDraft().apply {
+            kind = com.pulsepointlabs.sarahmonitor.response.SarahPhotos.Kind.Anatomical
+            names.forEach { files.add(com.pulsepointlabs.sarahmonitor.response.SarahPhotos.file(ctx, it)) }
+        }
+        shot("tray-13-phone", 411, 330) { com.pulsepointlabs.sarahmonitor.response.PhotoTray(draft, onAddMore = {}) }
+        shot("tray-13-dialog", 560, 330) { com.pulsepointlabs.sarahmonitor.response.PhotoTray(draft, onAddMore = {}) }
+    }
+
     /** 0.64.2: the overlays he uses most at the sizes a phone and DeX give them, live and trending. */
     @Test fun overlaySweep() {
         MonitorHub.init(androidx.test.core.app.ApplicationProvider.getApplicationContext())

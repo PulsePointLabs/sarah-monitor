@@ -647,7 +647,7 @@ private fun TypingBubble() {
 class PhotoDraft {
     val files = mutableStateListOf<File>()
     var kind by mutableStateOf(SarahPhotos.Kind.General)
-    val full get() = files.size >= SarahThread.MAX_PHOTOS
+    val full get() = files.size >= SarahThread.MAX_DRAFT
     fun discard() { files.forEach { PhotoInfo.forget(it.name); it.delete() }; files.clear() }
 }
 
@@ -664,16 +664,30 @@ fun rememberPhotoPickers(draft: PhotoDraft, onProblem: (String) -> Unit): Pair<(
         if (uris.isEmpty()) return
         scope.launch {
             var bad = 0
-            uris.take(SarahThread.MAX_PHOTOS - draft.files.size).forEach { u -> SarahPhotos.import(context, u)?.let { draft.files.add(it) } ?: bad++ }
-            if (uris.size > SarahThread.MAX_PHOTOS - draft.files.size + bad) onProblem("Up to ${SarahThread.MAX_PHOTOS} photos a message")
-            if (bad > 0) onProblem(if (bad == 1) "Couldn't open one photo" else "Couldn't open $bad photos")
+            var copies = 0
+            val room = SarahThread.MAX_DRAFT - draft.files.size
+            uris.take(room).forEach { u ->
+                val f = SarahPhotos.import(context, u)
+                when {
+                    f == null -> bad++
+                    // 0.67: the very same photo again (sent before, or picked twice): left out, not just flagged.
+                    PhotoInfo.duplicateOf(f.name) != null -> { copies++; PhotoInfo.forget(f.name); f.delete() }
+                    else -> draft.files.add(f)
+                }
+            }
+            val notes = listOfNotNull(
+                copies.takeIf { it > 0 }?.let { if (it == 1) "Left out one photo you'd already sent or picked" else "Left out $it photos you'd already sent or picked" },
+                (uris.size - room).takeIf { it > 0 }?.let { "Up to ${SarahThread.MAX_DRAFT} photos at a time" },
+                bad.takeIf { it > 0 }?.let { if (it == 1) "Couldn't open one photo" else "Couldn't open $it photos" }
+            )
+            if (notes.isNotEmpty()) onProblem(notes.joinToString(" · "))
         }
     }
     var captureUri by remember { mutableStateOf<Uri?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> add(if (ok) listOfNotNull(captureUri) else emptyList()) }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(SarahThread.MAX_PHOTOS)) { add(it) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(SarahThread.pickLimit())) { add(it) }
     val openCamera: () -> Unit = {
-        if (draft.full) onProblem("Up to ${SarahThread.MAX_PHOTOS} photos a message")
+        if (draft.full) onProblem("Up to ${SarahThread.MAX_DRAFT} photos at a time")
         else {
             val f = File(File(context.cacheDir, "shared").apply { mkdirs() }, "sarah-capture-${System.currentTimeMillis()}.jpg")
             val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
@@ -684,7 +698,7 @@ fun rememberPhotoPickers(draft: PhotoDraft, onProblem: (String) -> Unit): Pair<(
         }
     }
     val openGallery: () -> Unit = {
-        if (draft.full) onProblem("Up to ${SarahThread.MAX_PHOTOS} photos a message")
+        if (draft.full) onProblem("Up to ${SarahThread.MAX_DRAFT} photos at a time")
         else {
             OverlaySettings.setLent(true)
             runCatching { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }.onFailure { OverlaySettings.setLent(false); onProblem("No photo picker available") }
@@ -750,8 +764,10 @@ fun PhotoTray(draft: PhotoDraft, onAddMore: (() -> Unit)?) {
                 )
             }
             Spacer(Modifier.weight(1f))
-            Text("${draft.files.size} of ${SarahThread.MAX_PHOTOS}", color = MonitorColors.dim, fontSize = 13.sp)
+            Text(SarahThread.trayCount(draft.files.size), color = MonitorColors.dim, fontSize = 13.sp, maxLines = 1)
         }
+        // 0.67: no cap of six; she works through them a batch at a time after he sends.
+        SarahThread.batchHint(draft.files.size)?.let { Text(it, color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp) }
     }
 }
 
