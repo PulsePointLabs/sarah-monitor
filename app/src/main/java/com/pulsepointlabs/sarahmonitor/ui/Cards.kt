@@ -724,14 +724,15 @@ val StressColor = Color(0xFFF59E0B)
  */
 @Composable
 fun tensionInUse(): Boolean {
+    // 0.65: connected and in, not "paired once" (see SensorInUse). Re-checked as the sensors change and every few
+    // seconds, so it drops off once the hold runs out with nothing coming in.
     val civet by MonitorHub.civet.state.collectAsState()
     val emg by MonitorHub.emgClient.state.collectAsState()
-    if (emg == com.pulsepointlabs.sarahmonitor.emg.EmgLink.Streaming) emgSeen = true
-    return civet != ConnectionState.NotConfigured && MonitorHub.civet.rememberedAddress() != null || emgSeen
+    val seat = MonitorHub.pelvic.collectAsState().value.seat
+    var tick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(5_000L); tick++ } }
+    return remember(civet, emg, seat, tick) { com.pulsepointlabs.sarahmonitor.core.SensorInUse.pelvic() }
 }
-
-/** The EMG has streamed since the app started (it has no remembered device to check). */
-private var emgSeen = false
 
 @Composable
 fun StressCard() {

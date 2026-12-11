@@ -27,9 +27,26 @@ object OtherAudio {
 
     private var started = false
 
+    /**
+     * 0.65: cameras another app has open. The camera's own voice commands ("Capture", "Cheese", "Smile", "Shoot" on a
+     * Galaxy) listen through a low-priority mic that Android silences while any app holds the regular one, so Sarah's
+     * always-on ears quietly broke them. It isn't a capture source [check] can see (like "Hi Bixby", which mustn't stop
+     * her), so the camera being open is the sign: she lets go of the mic, and stays quiet so she isn't in a video.
+     */
+    private val camerasOpen = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    const val CAMERA = "the camera's open"
+
     fun start(context: Context, scope: CoroutineScope) {
         if (started) return
         started = true
+        runCatching {
+            context.applicationContext.getSystemService(android.hardware.camera2.CameraManager::class.java)?.registerAvailabilityCallback(
+                object : android.hardware.camera2.CameraManager.AvailabilityCallback() {
+                    override fun onCameraUnavailable(cameraId: String) { camerasOpen.add(cameraId); _busy.value = CAMERA }
+                    override fun onCameraAvailable(cameraId: String) { camerasOpen.remove(cameraId) }
+                }, android.os.Handler(android.os.Looper.getMainLooper())
+            )
+        }
         val am = context.applicationContext.getSystemService(AudioManager::class.java) ?: return
         scope.launch {
             while (true) {
@@ -50,6 +67,7 @@ object OtherAudio {
     )
 
     private fun check(am: AudioManager): String? {
+        if (camerasOpen.isNotEmpty()) return CAMERA
         when (am.mode) {
             AudioManager.MODE_IN_CALL, AudioManager.MODE_RINGTONE -> return "phone call"
             AudioManager.MODE_IN_COMMUNICATION -> return "voice chat"

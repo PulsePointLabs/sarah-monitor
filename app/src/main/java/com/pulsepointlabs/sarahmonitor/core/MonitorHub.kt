@@ -537,7 +537,7 @@ object MonitorHub {
         scope.launch { ResponseSettings.profile.collect { arousal.setProfile(it) } }
         coach = SarahCoach({ _response.value }, { liveOrArmed() }, { audio.say(it) }, scope)
         coach.start()
-        stressVoice = StressVoice({ audio.say(it) }, scope)
+        stressVoice = StressVoice({ line, said -> audio.say(line, said = said) }, scope)
         audio.h10Connected = { h10.state.value == ConnectionState.Connected || h10.state.value == ConnectionState.Stale }
 
         scope.launch {
@@ -568,7 +568,8 @@ object MonitorHub {
                     hr = snapshot.heartRate, rmssd = snapshot.rmssdMs,
                     restingHr = matched?.hr ?: restingBaseline?.hr, restingRmssd = matched?.rmssd ?: restingBaseline?.rmssdMs,
                     breathsPerMin = resp.breathsPerMin, motionMg = resp.motionMg,
-                    pelvicKpa = _pelvic.value.average30s,
+                    // 0.65: only while the sensor's actually connected and in (a stale or out sensor isn't tension).
+                    pelvicKpa = _pelvic.value.average30s?.takeIf { SensorInUse.pelvicNow(civet.state.value, _pelvic.value.seat, false) },
                     emgPct = _emg.value.peakPct.takeIf { _emg.value.fresh },
                     tensionCounts = !sexual,
                     activity = mo?.activity, posture = mo?.posture, postureMatched = matched != null,

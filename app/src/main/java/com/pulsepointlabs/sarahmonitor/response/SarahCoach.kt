@@ -191,7 +191,7 @@ class SarahCoach(
         if (generalSession()) { _status.value = "Quiet in this session type"; lastPhase = null; return }
         // He's talking to her (or dictating an event): wait, don't think up a line that'd be stale by then.
         if (com.pulsepointlabs.sarahmonitor.audio.MediaHold.held) { _status.value = "Listening to you"; return }
-        com.pulsepointlabs.sarahmonitor.audio.OtherAudio.busy.value?.let { _status.value = "Quiet: $it going on"; return }
+        com.pulsepointlabs.sarahmonitor.audio.OtherAudio.busy.value?.let { _status.value = "Quiet: $it"; return }
         val s = state()
         val now = System.currentTimeMillis()
         val phaseChanged = lastPhase != null && s.phase != lastPhase
@@ -223,8 +223,10 @@ class SarahCoach(
                 if (text.isNullOrBlank()) {
                     _status.value = "Nothing new to say"
                 } else {
-                    _last.value = text
-                    recent.addLast(text); while (recent.size > 6) recent.removeFirst()
+                    // What's on screen and in her recent lines: the numbers as they read now (she says them live).
+                    val shown = com.pulsepointlabs.sarahmonitor.audio.LiveSlots.now(text)
+                    _last.value = shown
+                    recent.addLast(shown); while (recent.size > 6) recent.removeFirst()
                     _status.value = "Speaking"
                     speak(text)
                     _status.value = "Listening to your body"
@@ -299,7 +301,19 @@ class SarahCoach(
         if (text.isBlank() || text.equals("QUIET", ignoreCase = true) || text.split(Regex("\\s+")).size > 45) return null
         val norm = text.lowercase().replace(Regex("[^a-z0-9]"), "")
         if (recent.any { it.lowercase().replace(Regex("[^a-z0-9]"), "") == norm }) return null
-        return SarahPersonality.cleanAddress(text)
+        return live(SarahPersonality.cleanAddress(text), s)
+    }
+
+    /** 0.65: her {hr}-style slots get the snapshot's numbers to fall back on; she says the live ones as she gets there. */
+    private fun live(text: String, s: ResponseState): String {
+        val L = com.pulsepointlabs.sarahmonitor.audio.LiveSlots
+        var out = text
+        s.hr?.let { out = L.fromModel(out, "hr", it.toString(), literal = false) }
+        s.rmssd?.let { out = L.fromModel(out, "rmssd", it.roundToInt().toString(), literal = false) }
+        s.breathsPerMin?.let { out = L.fromModel(out, "breath", it.roundToInt().toString(), literal = false) }
+        s.load?.let { out = L.fromModel(out, "load", it.toString(), literal = false) }
+        com.pulsepointlabs.sarahmonitor.core.MonitorHub.stress.value.score?.let { out = L.fromModel(out, "stress", it.toString(), literal = false) }
+        return L.plainBraces(out)
     }
 
     private fun context(reason: String, s: ResponseState): JSONObject {
@@ -413,6 +427,7 @@ Rules for every voice:
 - In a body-exploration session (enema, urethral catheter, sounding, anal devices) you are his procedure partner; the mode only sets your tone (a lover voice is warm and affectionate, but don't push him toward climax unless he logs arousal and wants to go there). Use procedure_so_far: how much is in, how long he has been holding or the device has been in place, the depth he last stated, and his latest urge, discomfort, fullness and arousal scores and erection, with how long ago each was given. On a check_in, either say one useful thing about where the procedure stands ("about six minutes holding with 24 ounces in") or, if he hasn't given a score in a while (several minutes since urge or discomfort, or since he last logged anything), ask for one ("how's the urge now, one to ten?"). He answers by saying Sarah and then his answer. Arousal or an erection during a procedure is a normal autonomic response; note it matter-of-factly if he logs it. If pelvic pressure or load are high you may suggest slowing down and letting the pelvic floor soften. No medical diagnoses or safety guarantees.
 - He is American: say inches, ounces, quarts and cc, never centimeters, milliliters or liters (the snapshot already gives US units).
 - Mention breathing only if the data gives a reason. Don't repeat wording from recent_things_you_said.
+- When you say one of his readings as it is right now, write it as a slot, never the digits: {hr} (heart rate), {rmssd} (HRV), {breath} (breaths a minute), {load} or {stress}, as in "heart's at {hr}". The app says the number on his screen at the moment you reach it. Peaks, rest, averages and anything earlier are plain numbers.
 - Written for text-to-speech: no emoji, no markdown, no quotation marks, no lists, no preamble.
 - If nothing new is worth saying, reply with exactly QUIET.
 """.trimIndent() + "\n\n" + com.pulsepointlabs.sarahmonitor.core.WhatHesDoing.RULES

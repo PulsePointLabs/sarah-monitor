@@ -104,10 +104,12 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
         val now = bpm
         val minuteAgo = smooth.firstOrNull { t - it.first <= 60_000L }?.second
         val change = minuteAgo?.let { (s - it).roundToInt() }
+        // 0.65: spoken readings are live slots ({hr|142}): she says the heart rate on screen as she gets to it, and the
+        // change from that same reading. The numbers here are what she says if the strap's gone by then.
         fun changeWords() = when {
             change == null || abs(change) < 5 -> ""
-            change > 0 -> ", up $change in the last minute"
-            else -> ", down ${-change} in the last minute"
+            change > 0 -> ", up {hr^${minuteAgo!!.roundToInt()}|$change} in the last minute"
+            else -> ", down {hr_${minuteAgo!!.roundToInt()}|${-change}} in the last minute"
         }
 
         // High HR: limit is fixed, or "auto" = session median + 25 (at least 100), like the auto-flags.
@@ -119,7 +121,7 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                 if (t - since >= 30_000L && AlertKind.HighHr !in latched) {
                     latched += AlertKind.HighHr
                     fire(out, AlertKind.HighHr, t, if (now >= 150) FlagSeverity.High else FlagSeverity.Notable,
-                        "Heart rate $now${changeWords()}. Above $highLimit for 30 seconds.", "HR $now (> $highLimit)")
+                        "Heart rate {hr|$now}${changeWords()}. Above $highLimit for 30 seconds.", "HR $now (> $highLimit)")
                 }
             } else {
                 highSince = null
@@ -131,7 +133,7 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
             if (t - since >= 30_000L && AlertKind.LowHr !in latched) {
                 latched += AlertKind.LowHr
                 fire(out, AlertKind.LowHr, t, if (now < 40) FlagSeverity.High else FlagSeverity.Notable,
-                    if (lim.lowHr >= 60) "Heart rate's down to $now, under your ${lim.lowHr} target." else "Heart rate is low, $now, under ${lim.lowHr} for 30 seconds.",
+                    if (lim.lowHr >= 60) "Heart rate's down to {hr|$now}, under your ${lim.lowHr} target." else "Heart rate is low, {hr|$now}, under ${lim.lowHr} for 30 seconds.",
                     "HR $now (< ${lim.lowHr})")
             }
         } else {
@@ -146,7 +148,7 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                 latched += AlertKind.HrSurge
                 val secs = ((t - lowest.first) / 1000).coerceAtLeast(1)
                 fire(out, AlertKind.HrSurge, t, if (rise >= 40) FlagSeverity.High else FlagSeverity.Notable,
-                    "Heart rate surge: up ${rise.roundToInt()} to $now in $secs seconds.", "HR surge +${rise.roundToInt()}")
+                    "Heart rate surge: {hr|$now}, up {hr^${lowest.second.roundToInt()}|${rise.roundToInt()}} in $secs seconds.", "HR surge +${rise.roundToInt()}")
             } else if (rise < 10) latched -= AlertKind.HrSurge
         }
         // Fast drop under rest (0.50): a vagal response (a catheter at the sphincter or bladder neck, straining, a
@@ -160,13 +162,13 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                 latched += AlertKind.HrDrop
                 val secs = ((t - highest.first) / 1000).coerceAtLeast(1)
                 fire(out, AlertKind.HrDrop, t, if (now < 50 || fall >= 30) FlagSeverity.High else FlagSeverity.Notable,
-                    "Heart rate fell fast: down ${fall.roundToInt()} to $now in $secs seconds, under your rest.", "HR drop -${fall.roundToInt()}")
+                    "Heart rate fell fast: {hr|$now}, down {hr_${highest.second.roundToInt()}|${fall.roundToInt()}} in $secs seconds, under your rest.", "HR drop -${fall.roundToInt()}")
             } else if (s >= rest) latched -= AlertKind.HrDrop
         }
         shift.add(t, bpm)?.let { c ->
             val up = c.direction == SustainedHrDirection.Increase
             fire(out, AlertKind.HrShift, t, FlagSeverity.Info,
-                "Heart rate has ${if (up) "climbed" else "settled"} and held: about ${c.recentBpm.roundToInt()}, ${if (up) "up" else "down"} ${abs(c.deltaBpm).roundToInt()} from the last couple of minutes.",
+                "Heart rate has ${if (up) "climbed" else "settled"} and held: {hr|${c.recentBpm.roundToInt()}} now, ${if (up) "up" else "down"} {hr${if (up) "^" else "_"}${c.baselineBpm.roundToInt()}|${abs(c.deltaBpm).roundToInt()}} from the last couple of minutes.",
                 "HR ${if (up) "up" else "down"} ${abs(c.deltaBpm).roundToInt()} (held)")
         }
         // HRV drop: RMSSD at or below 60% of the session median for a minute.
@@ -179,7 +181,7 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                     if (t - since >= 60_000L && AlertKind.HrvDrop !in latched) {
                         latched += AlertKind.HrvDrop
                         fire(out, AlertKind.HrvDrop, t, if (rmssd <= rMed * 0.4) FlagSeverity.High else FlagSeverity.Notable,
-                            "HRV has dropped: RMSSD ${rmssd.roundToInt()}, against a session median of $rMed.", "RMSSD ${rmssd.roundToInt()} (median $rMed)")
+                            "HRV has dropped: RMSSD {rmssd|${rmssd.roundToInt()}}, against a session median of $rMed.", "RMSSD ${rmssd.roundToInt()} (median $rMed)")
                     }
                 } else {
                     hrvLowSince = null
@@ -195,7 +197,7 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                     latched += AlertKind.HighLoad
                     val high = load >= 82
                     fire(out, AlertKind.HighLoad, t, if (high) FlagSeverity.High else FlagSeverity.Notable,
-                        if (high) "Load is high, $load." else "Load is elevated, $load, for a minute now.", "Load $load")
+                        if (high) "Load is high, {load|$load}." else "Load is elevated, {load|$load}, for a minute now.", "Load $load")
                 }
             } else {
                 loadSince = null

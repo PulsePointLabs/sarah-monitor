@@ -67,6 +67,7 @@ class MonitorService : Service() {
         scope.launch {
             while (isActive) {
                 delay(1_500L)
+                SensorInUse.refresh()
                 overlays.sync()
             }
         }

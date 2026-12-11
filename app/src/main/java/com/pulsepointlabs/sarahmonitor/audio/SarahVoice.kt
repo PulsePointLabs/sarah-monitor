@@ -10,6 +10,9 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.pulsepointlabs.sarahmonitor.session.VoiceSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -48,10 +51,14 @@ class SarahVoice(context: Context) {
     private var ttsReady = false
 
     /** Speaks [line] and returns when it has finished (or failed). Never throws. */
-    suspend fun speak(line: String, volume: Float, engine: VoiceEngine): String? {
+    suspend fun speak(line: String, volume: Float, engine: VoiceEngine, said: ((String) -> Unit)? = null): String? {
         // Emoji are for reading; she never says them.
         val text = SpokenText.plain(line)
         if (text.isBlank()) return null
+        // 0.65: a line with live numbers fills each one in as she reaches it.
+        val parts = LiveSlots.parse(text)
+        if (parts.any { it is LiveSlots.Part.Live }) return speakLive(parts, volume, engine, said)
+        said?.invoke(text)
         val key = VoiceSettings.apiKey(app)
         var problem: String? = null
         if (engine == VoiceEngine.Sarah && key.isNotBlank()) {
@@ -83,17 +90,16 @@ class SarahVoice(context: Context) {
     /** OpenAI turned the key down: trying again won't help. */
     private class Rejected(message: String) : IllegalStateException(message)
 
-    private suspend fun clip(text: String, apiKey: String, attempt: Int = 1): File = withContext(Dispatchers.IO) {
-        val name = MessageDigest.getInstance("SHA-1").digest("$MODEL|$VOICE|$SPEED|$text".toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        val file = File(cacheDir, "$name.mp3")
+    private suspend fun clip(text: String, apiKey: String, attempt: Int = 1, format: String = "mp3", dir: File = cacheDir): File = withContext(Dispatchers.IO) {
+        val name = clipName(text, format)
+        val file = File(dir, "$name.$format")
         if (file.length() > 0) return@withContext file.also { it.setLastModified(System.currentTimeMillis()) }
         val body = JSONObject()
             .put("model", MODEL)
             .put("voice", VOICE)
             .put("input", text)
             .put("speed", SPEED)
-            .put("response_format", "mp3")
+            .put("response_format", format)
             .toString()
         val c = URL(ENDPOINT).openConnection() as HttpURLConnection
         try {
@@ -115,10 +121,10 @@ class SarahVoice(context: Context) {
                     }
                 )
             }
-            val tmp = File(cacheDir, "$name.part")
+            val tmp = File(dir, "$name.$format.part${System.nanoTime()}")
             c.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            tmp.renameTo(file)
-            trimCache()
+            if (!tmp.renameTo(file)) tmp.delete()
+            if (dir == cacheDir) trimCache()
             file
         } finally {
             c.disconnect()
@@ -126,7 +132,7 @@ class SarahVoice(context: Context) {
     }
 
     private fun trimCache() {
-        val files = cacheDir.listFiles()?.sortedByDescending { it.lastModified() } ?: return
+        val files = cacheDir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: return
         files.drop(MAX_CACHED).forEach { it.delete() }
     }
 
@@ -164,6 +170,12 @@ class SarahVoice(context: Context) {
     }
 
     private suspend fun speakAndroid(text: String, volume: Float) {
+        requestFocus()
+        try { utterAndroid(text, volume) } finally { abandonFocus() }
+    }
+
+    /** The phone's voice says [text] and returns when it's done (no audio focus handling: the caller holds it). */
+    private suspend fun utterAndroid(text: String, volume: Float) {
         val engine = tts ?: withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
                 var created: TextToSpeech? = null
@@ -174,8 +186,7 @@ class SarahVoice(context: Context) {
             }
         }?.also { tts = it } ?: return
         if (!ttsReady) return
-        requestFocus()
-        try {
+        run {
             withTimeoutOrNull(30_000L) {
                 suspendCancellableCoroutine { cont ->
                     val id = "sarah-${System.nanoTime()}"
@@ -191,9 +202,169 @@ class SarahVoice(context: Context) {
                     engine.speak(text, TextToSpeech.QUEUE_FLUSH, android.os.Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f)) }, id)
                 }
             }
+        }
+    }
+
+    // ---- 0.65: live numbers ----
+
+    /** Number and word clips: small, reused for good, so kept apart from the line cache (which is trimmed). */
+    private val numberDir = File(cacheDir, "live").apply { mkdirs() }
+    /** Fetches clips ahead (the readings either side of now) without holding up the line. */
+    private val warm = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val fetching = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<File>>()
+    private val fetchSlots = kotlinx.coroutines.sync.Semaphore(4)
+
+    private fun clipName(text: String, format: String) = MessageDigest.getInstance("SHA-1")
+        .digest((if (format == "mp3") "$MODEL|$VOICE|$SPEED|$text" else "$MODEL|$VOICE|$SPEED|$format|$text").toByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+    /** Raw audio of [text] in her voice: from the cache, a fetch already going, or a new one (tried twice). */
+    private fun pcm(text: String, apiKey: String, dir: File): kotlinx.coroutines.Deferred<File> {
+        val file = File(dir, "${clipName(text, "pcm")}.pcm")
+        if (file.length() > 0) return kotlinx.coroutines.CompletableDeferred(file)
+        // A fetch that finished (or failed) and wasn't cleared: start again.
+        fetching[file.name]?.let { if (it.isCompleted) fetching.remove(file.name, it) }
+        return fetching.computeIfAbsent(file.name) {
+            warm.async {
+                try {
+                    fetchSlots.withPermit {
+                        var last: Exception? = null
+                        for (attempt in 1..ATTEMPTS) {
+                            try { return@withPermit clip(text, apiKey, attempt, "pcm", dir) }
+                            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (e: Exception) { last = e; if (e is Rejected) break; if (attempt < ATTEMPTS) kotlinx.coroutines.delay(400L) }
+                        }
+                        throw last ?: IllegalStateException("Sarah's voice: no connection")
+                    }
+                } finally { fetching.remove(file.name) }
+            }
+        }
+    }
+
+    private fun shorts(f: File): ShortArray {
+        val b = f.readBytes()
+        val out = ShortArray(b.size / 2)
+        java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(out)
+        return out
+    }
+
+    /**
+     * A line with live numbers. Her voice: the words are made first (all at once, so she starts no later than a whole
+     * line did), then played back to back; each number is read from the screen as the audio before it runs out (about a
+     * tenth of a second ahead) and its clip goes in right there. The phone's voice: said a piece at a time, each number
+     * read as the piece before it finishes. [said] gets the line as it was actually said.
+     */
+    private suspend fun speakLive(parts: List<LiveSlots.Part>, volume: Float, engine: VoiceEngine, said: ((String) -> Unit)?): String? {
+        val key = VoiceSettings.apiKey(app)
+        var problem: String? = null
+        if (engine == VoiceEngine.Sarah && key.isNotBlank()) {
+            try {
+                said?.invoke(playLive(parts, key, volume))
+                return null
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: NotStarted) { problem = e.message ?: "Sarah's voice: no connection"; noteFallback(problem) }
+        } else if (engine == VoiceEngine.Sarah) problem = "No OpenAI key saved — using the Android voice"
+        val reading = LiveSlots.Reading(LiveSlots::live)
+        val out = StringBuilder()
+        requestFocus()
+        try {
+            val piece = StringBuilder()
+            for (p in parts) when (p) {
+                is LiveSlots.Part.Text -> piece.append(p.text)
+                is LiveSlots.Part.Live -> {
+                    if (piece.isNotBlank()) utterAndroid(piece.toString(), volume)
+                    out.append(piece); piece.clear()
+                    piece.append(reading.say(p))
+                }
+            }
+            if (piece.isNotBlank()) utterAndroid(piece.toString(), volume)
+            out.append(piece)
+        } finally { abandonFocus() }
+        said?.invoke(out.toString())
+        return problem
+    }
+
+    /** Her voice couldn't make the words, before anything was played: the phone's voice says the line instead. */
+    private class NotStarted(message: String) : Exception(message)
+
+    private suspend fun playLive(parts: List<LiveSlots.Part>, apiKey: String, volume: Float): String = kotlinx.coroutines.coroutineScope {
+        // The words, all at once.
+        val words = parts.map { p -> (p as? LiveSlots.Part.Text)?.let { LivePlan.words(it.text) }?.takeIf { it.isNotEmpty() }?.let { pcm(it, apiKey, cacheDir) } }
+        // The readings either side of now, nearest first: ready by the time she gets there.
+        parts.forEachIndexed { i, p ->
+            if (p is LiveSlots.Part.Live) {
+                val after = (parts.getOrNull(i + 1) as? LiveSlots.Part.Text)?.text ?: ""
+                LivePlan.candidates(p, LiveSlots.live(LiveSlots.source(p.key))).forEach { v -> pcm(LivePlan.numberClip(v, after), apiKey, numberDir) }
+            }
+        }
+        val audio = try { words.map { it?.await()?.let(::shorts) } }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { throw NotStarted(e.message ?: "Sarah's voice: no connection") }
+        val reading = LiveSlots.Reading(LiveSlots::live)
+        val text = StringBuilder()
+        requestFocus()
+        val track = android.media.AudioTrack.Builder()
+            .setAudioAttributes(attributes)
+            .setAudioFormat(android.media.AudioFormat.Builder().setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(LivePlan.RATE).setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
+            // A short buffer: a number is read no more than this far ahead of being heard.
+            .setBufferSizeInBytes(maxOf(android.media.AudioTrack.getMinBufferSize(LivePlan.RATE, android.media.AudioFormat.CHANNEL_OUT_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT), LivePlan.RATE * 2 / 10))
+            .setTransferMode(android.media.AudioTrack.MODE_STREAM)
+            .build()
+        val boost = if (volume > 1f) runCatching {
+            android.media.audiofx.LoudnessEnhancer(track.audioSessionId).apply { setTargetGain((2000 * kotlin.math.log10(volume.toDouble())).toInt().coerceIn(0, 900)); enabled = true }
+        }.getOrNull() else null
+        var frames = 0L
+        try {
+            track.setVolume(volume.coerceAtMost(1f))
+            track.play()
+            suspend fun write(a: ShortArray) = withContext(Dispatchers.IO) {
+                var off = 0
+                while (off < a.size) {
+                    ensureActive()
+                    val n = track.write(a, off, minOf(1_200, a.size - off))
+                    if (n <= 0) break
+                    off += n
+                }
+                frames += a.size
+            }
+            var wrote = false
+            // The pause before a piece comes from the punctuation at the join (written before a number is read, so the
+            // reading is as late as it can be).
+            suspend fun pause(next: String) { if (wrote) write(LivePlan.silence(LivePlan.pauseMs(text.toString(), next))) }
+            parts.forEachIndexed { i, p ->
+                when (p) {
+                    is LiveSlots.Part.Text -> {
+                        audio[i]?.let { pause(p.text); write(LivePlan.trim(it)); wrote = true }
+                        text.append(p.text)
+                    }
+                    is LiveSlots.Part.Live -> {
+                        pause("")
+                        // Right now: what the screen shows.
+                        val v = reading.say(p)
+                        text.append(v)
+                        val after = (parts.getOrNull(i + 1) as? LiveSlots.Part.Text)?.text ?: ""
+                        val clip = runCatching { pcm(LivePlan.numberClip(v, after), apiKey, numberDir).await() }
+                            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
+                        if (clip != null) write(LivePlan.trim(shorts(clip)))
+                        else {
+                            // No clip for it (no connection): the phone's voice says the number, after what's playing.
+                            withTimeoutOrNull(3_000L) { while (track.playbackHeadPosition < frames) kotlinx.coroutines.delay(10L) }
+                            utterAndroid(v, volume)
+                        }
+                        wrote = true
+                    }
+                }
+            }
+            // Let the last of it play out.
+            withTimeoutOrNull(15_000L) { while (track.playbackHeadPosition < frames) kotlinx.coroutines.delay(15L) }
         } finally {
+            runCatching { track.pause(); track.flush(); track.stop() }
+            runCatching { boost?.release() }
+            track.release()
             abandonFocus()
         }
+        text.toString()
     }
 
     /** This line paused media (through [MediaHold]) rather than ducking it. */

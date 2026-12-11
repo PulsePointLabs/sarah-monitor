@@ -58,7 +58,7 @@ class AudioAlertsTest {
         assertTrue(feed(e, 0, 60) { 80 }.none { it.kind == AlertKind.HighHr })
         val high = feed(e, 60_000, 90) { 145 }.filter { it.kind == AlertKind.HighHr }
         assertEquals(1, high.size)
-        assertTrue(high[0].spoken.startsWith("Heart rate 145"))
+        assertTrue(com.pulsepointlabs.sarahmonitor.audio.LiveSlots.resolve(high[0].spoken) { null }.startsWith("Heart rate 145"))
     }
 
     @Test
@@ -68,6 +68,8 @@ class AudioAlertsTest {
         val surge = feed(e, 60_000, 40) { 105 }.filter { it.kind == AlertKind.HrSurge }
         assertEquals(1, surge.size)
         assertTrue(surge[0].spoken.contains("up"))
+        // 0.65: the reading and the rise are live, read off the screen as she says them, and add up.
+        assertEquals("Heart rate surge: 112, up 42 in", com.pulsepointlabs.sarahmonitor.audio.LiveSlots.resolve(surge[0].spoken) { 112.0 }.substringBefore(" seconds").substringBeforeLast(" "))
     }
 
     @Test

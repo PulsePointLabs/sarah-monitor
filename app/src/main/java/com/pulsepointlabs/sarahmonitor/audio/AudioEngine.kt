@@ -179,7 +179,8 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
      * 20 s is stale and dropped. [urgent] lines (her reply to what you just said) go straight through.
      */
     /** Returns null when it was said, else why not (shown where it matters, e.g. the Stress voice page). */
-    suspend fun say(text: String, urgent: Boolean = false): String? {
+    /** [said] gets the line as she said it (live numbers filled in as she reached them). */
+    suspend fun say(text: String, urgent: Boolean = false, said: ((String) -> Unit)? = null): String? {
         val asked = System.currentTimeMillis()
         if (!urgent) {
             while (MediaHold.held && System.currentTimeMillis() - asked < 20_000L) delay(150)
@@ -194,7 +195,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
             _speaking.value = true
             try {
                 kotlinx.coroutines.coroutineScope {
-                    val job = launch { _voiceProblem.value = voice.speak(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value) }
+                    val job = launch { _voiceProblem.value = voice.speak(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, said) }
                     talking = job
                     job.join()
                 }

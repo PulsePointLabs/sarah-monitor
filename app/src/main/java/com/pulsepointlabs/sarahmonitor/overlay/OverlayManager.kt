@@ -390,7 +390,9 @@ class OverlayManager(private val base: Context) {
         OverlaySettings.setProfile(OverlayProfile.forDisplay(display))
         val requested = OverlaySettings.showing.value
         val hidden = (OverlaySettings.appInFront.value && !OverlaySettings.previewing.value) || OverlaySettings.lent.value
-        val enabled = (if (hidden) emptySet() else requested).toList()
+        // 0.65: the Pelvic and EMG overlays wait for their sensor to be connected and in.
+        val waiting = requested.filter { com.pulsepointlabs.sarahmonitor.core.SensorInUse.waiting(it) }
+        val enabled = (if (hidden) emptySet() else requested - waiting.toSet()).toList()
         val canDraw = OverlaySettings.canDraw(base)
         val screen = if (display == android.view.Display.DEFAULT_DISPLAY) "the phone" else "DeX"
         OverlaySettings.setStatus(when {
@@ -400,7 +402,9 @@ class OverlayManager(private val base: Context) {
             requested.isEmpty() -> "Not floating: no readings are picked for $screen."
             OverlaySettings.lent.value -> "Stepped aside while the camera or photo picker is open."
             hidden -> "Hidden while Sarah Monitor is the active window. Click into another app and they're back."
-            else -> "Floating now on $screen: " + enabled.joinToString(", ") { it.label }
+            enabled.isEmpty() -> "Not floating: " + waiting.joinToString(" and ") { it.label } + " waits for its sensor to be connected and in."
+            else -> "Floating now on $screen: " + enabled.joinToString(", ") { it.label } +
+                (if (waiting.isEmpty()) "" else ". " + waiting.joinToString(" and ") { it.label } + " waits for its sensor.")
         })
         // Hide removed ones and ones that are on the wrong display.
         shown.keys.toList().forEach { kind ->

@@ -120,8 +120,11 @@ class StressAnnouncer(private val holdMs: Long = 20_000L) {
 
 /** Turns stress events into Sarah's spoken lines: plain announcements, plus calm coaching when relax mode is on. */
 class StressVoice(
-    /** Says it; returns why it wasn't said (a call, someone else on the mic, he was talking to her), or null. */
-    private val speak: suspend (String) -> String?,
+    /**
+     * Says it; returns why it wasn't said (a call, someone else on the mic, he was talking to her), or null. The second
+     * argument gets the line as she said it: its number is the one on screen as she reached it (0.65).
+     */
+    private val speak: suspend (String, (String) -> Unit) -> String?,
     private val scope: CoroutineScope
 ) {
     private val announcer = StressAnnouncer()
@@ -152,16 +155,17 @@ class StressVoice(
         busy = true
         scope.launch {
             try {
-                val line = (if (s.relax.value) runCatching { withContext(Dispatchers.IO) { coachLine(e, r, s.announce.value) } }.getOrNull() else null)
+                val line = (if (s.relax.value) runCatching { withContext(Dispatchers.IO) { coachLine(e, r, s.announce.value) } }.getOrNull()?.let { com.pulsepointlabs.sarahmonitor.audio.LiveSlots.fromModel(it, "stress", e.to.toString()) } else null)
                     ?: localLine(e, r, s.announce.value, s.relax.value, recent.toList())
                 // A chat reply landed while this was being written: drop it.
                 if (line != null && justTalked(com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(6), System.currentTimeMillis())) return@launch
                 if (line != null) {
-                    _last.value = line
-                    recent.addLast(line); while (recent.size > 6) recent.removeFirst()
-                    // Part of her conversation with him: her chat replies know she said it.
-                    val why = speak(line)
-                    if (why == null) com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", line, "Stress")
+                    _last.value = com.pulsepointlabs.sarahmonitor.audio.LiveSlots.now(line)
+                    var said = _last.value ?: line
+                    // Part of her conversation with him: her chat replies know she said it, with the number she said.
+                    val why = speak(line) { said = it; _last.value = it }
+                    recent.addLast(said); while (recent.size > 6) recent.removeFirst()
+                    if (why == null) com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", said, "Stress")
                     // Shown on the Stress voice page, so a silent check-in is never a mystery.
                     _status.value = if (why == null) "Listening · last said at ${java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US))}" else "Didn't say the last one: $why"
                 }
@@ -175,9 +179,14 @@ class StressVoice(
             val e = StressEvent(StressShift.Rising, 32, 51, StressLevel.Elevated)
             val r = StressReading(score = 51, level = StressLevel.Elevated, breathsPerMin = 19.0,
                 components = listOf(StressComponent("hrv", "HRV", 62, ""), StressComponent("breath", "Breathing", 70, "19 /min")))
-            val line = (if (StressVoiceSettings.relax.value) runCatching { withContext(Dispatchers.IO) { coachLine(e, r, StressVoiceSettings.announce.value) } }.getOrNull() else null)
+            val line = (if (StressVoiceSettings.relax.value) runCatching { withContext(Dispatchers.IO) { coachLine(e, r, StressVoiceSettings.announce.value) } }.getOrNull()?.let { com.pulsepointlabs.sarahmonitor.audio.LiveSlots.fromModel(it, "stress", e.to.toString()) } else null)
                 ?: localLine(e, r, announce = true, relax = StressVoiceSettings.relax.value, recent = recent.toList())
-            line?.let { _last.value = it; recent.addLast(it); while (recent.size > 6) recent.removeFirst(); speak(it)?.let { why -> _status.value = "Didn't say it: $why" } }
+            line?.let { l ->
+                _last.value = com.pulsepointlabs.sarahmonitor.audio.LiveSlots.now(l)
+                var said = _last.value ?: l
+                speak(l) { said = it; _last.value = it }?.let { why -> _status.value = "Didn't say it: $why" }
+                recent.addLast(said); while (recent.size > 6) recent.removeFirst()
+            }
         }
     }
 
@@ -237,14 +246,15 @@ class StressVoice(
 
         /**
          * Built-in wording (no key, or Claude unavailable): varied, and never the line she just said ([recent]).
-         * Null = nothing to say in this combination. Pure; unit-tested.
+         * Null = nothing to say in this combination. The number and its word are live slots (0.65): she says what the
+         * screen shows as she gets to them, and the event's own numbers if the reading's gone. Pure; unit-tested.
          */
         fun localLine(e: StressEvent, r: StressReading, announce: Boolean, relax: Boolean, recent: List<String> = emptyList()): String? {
             val level = e.level.label.lowercase()
             val news = when (e.shift) {
-                StressShift.Rising -> "Stress is rising, now ${e.to}, $level."
-                StressShift.Easing -> "Stress is easing, down to ${e.to}."
-                StressShift.StillHigh -> "Stress is still $level, around ${e.to}."
+                StressShift.Rising -> "Stress is rising, now {stress|${e.to}}, {stresslevel|$level}."
+                StressShift.Easing -> "Stress is easing, down to {stress|${e.to}}."
+                StressShift.StillHigh -> "Stress is still {stresslevel|$level}, around {stress|${e.to}}."
             }
             val coaching = when {
                 !relax -> null
@@ -270,7 +280,7 @@ Say one or two short sentences, at most 25 words in all, like someone who has be
 - Easing: a brief, warm acknowledgment; no instruction needed.
 - Still high for a while: gentle, never nagging; it's fine to suggest a short pause.
 - Early in a session with few notes: simple and present, still not generic.
-- If announce is true, mention the number once, naturally (you're up around 58). If false, no numbers.
+- If announce is true, mention his stress number once, naturally, written exactly as {stress} (you're up around {stress}): the app fills in the number on his screen at the moment you say it, so never write the digits yourself. If false, no numbers.
 - Never diagnose, alarm, lecture, judge substances, or mention sex or arousal.
 - Don't reuse openings, phrases or suggestions from recent_lines.
 - Written for text-to-speech: no emoji, markdown, quotation marks, lists or preamble.

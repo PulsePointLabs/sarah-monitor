@@ -1,0 +1,172 @@
+package com.pulsepointlabs.sarahmonitor.audio
+
+import kotlin.math.roundToInt
+
+/**
+ * 0.65: live numbers in what Sarah says. A line is written seconds before she gets to its number (Claude writing it,
+ * the voice being made, the words in front of it), and a rising stress or heart rate has moved on by then: she said
+ * 54 while the screen read 58. A line now carries a slot instead of the number, `{stress}`, and the number is read
+ * from the same value the screen shows right as she reaches it (see [SarahVoice]).
+ *
+ * Slots:
+ *  - `{key}`: the value on screen now (hr, stress, rmssd, load, breath) or a word for it (stresslevel).
+ *  - `{key^B}`: how far it is above B now ("up {hr^93}"); `{key_B}`: how far below B.
+ *  - `|text` at the end: what to say when the reading is gone (strap off) or a change no longer goes that way.
+ *
+ * Within one line, the first slot of a key reads it live and later ones reuse that reading, so "{hr}, up {hr^93}"
+ * always adds up. Lines are written with the reading first for that reason. Pure apart from [live]; unit-tested.
+ */
+object LiveSlots {
+    sealed class Part {
+        data class Text(val text: String) : Part()
+        data class Live(val key: String, val op: Char?, val base: Double?, val fallback: String?) : Part()
+    }
+
+    /** The readings a slot can name, as the screen shows them. */
+    val KEYS = setOf("hr", "stress", "stresslevel", "rmssd", "load", "breath")
+    private val SLOT = Regex("\\{([a-z]+)(?:([\\^_])(-?\\d+(?:\\.\\d+)?))?(?:\\|([^{}]*))?\\}")
+
+    fun parse(text: String): List<Part> {
+        val out = mutableListOf<Part>()
+        var at = 0
+        for (m in SLOT.findAll(text)) {
+            val key = m.groupValues[1]
+            if (key !in KEYS) continue
+            if (m.range.first > at) out += Part.Text(text.substring(at, m.range.first))
+            out += Part.Live(key, m.groupValues[2].firstOrNull(), m.groupValues[3].toDoubleOrNull(), m.groups[4]?.value)
+            at = m.range.last + 1
+        }
+        if (at < text.length) out += Part.Text(text.substring(at))
+        return out
+    }
+
+    fun has(text: String): Boolean = parse(text).any { it is Part.Live }
+
+    /** The number key a slot reads (the level word reads stress). */
+    fun source(key: String) = if (key == "stresslevel") "stress" else key
+
+    /** The value as the screen prints it. */
+    fun format(key: String, v: Double): String = when (key) {
+        "rmssd", "breath" -> "%.0f".format(v)
+        else -> v.roundToInt().toString()
+    }
+
+    /**
+     * One line's readings: the first read of each key is kept for the rest of the line. [read] gives a key's value now
+     * (null = none on screen).
+     */
+    class Reading(private val read: (String) -> Double?) {
+        private val seen = HashMap<String, Double?>()
+        fun value(key: String): Double? = seen.getOrPut(key) { read(key) }
+
+        /** What to say for [slot] right now. */
+        fun say(slot: Part.Live): String {
+            val v = value(source(slot.key)) ?: return slot.fallback ?: "--"
+            return when {
+                slot.key == "stresslevel" -> stressWord(v.roundToInt())
+                slot.op == '^' && slot.base != null -> (v - slot.base).roundToInt().takeIf { it >= 1 }?.toString() ?: slot.fallback ?: "0"
+                slot.op == '_' && slot.base != null -> (slot.base - v).roundToInt().takeIf { it >= 1 }?.toString() ?: slot.fallback ?: "0"
+                else -> format(slot.key, v)
+            }
+        }
+    }
+
+    /** The stress word the Stress overlay shows, lower case for speech. */
+    fun stressWord(score: Int): String = com.pulsepointlabs.sarahmonitor.overlay.StateWords.stress(score)!!.text.lowercase()
+
+    /** Every slot filled from [read] at once (the text shown on screen, or a voice that can't wait for each one). */
+    fun resolve(text: String, read: (String) -> Double?): String {
+        val r = Reading(read)
+        return parse(text).joinToString("") { p -> when (p) { is Part.Text -> p.text; is Part.Live -> r.say(p) } }
+    }
+
+    /** [text] with its slots filled from the screen now. */
+    fun now(text: String): String = if (text.indexOf('{') < 0) text else resolve(text, ::live)
+
+    /**
+     * A line Claude wrote: `{stress}` gets the number it was given as its fallback; if it wrote the number itself
+     * instead ([value], standing alone, and [literal]: only where the line can't mean any other number), that becomes
+     * the slot. Anything else in braces is left as plain words.
+     */
+    fun fromModel(text: String, key: String, value: String, literal: Boolean = true): String {
+        var out = text.replace(Regex("\\{$key\\}"), "{$key|$value}")
+        if (literal && !has(out)) out = out.replaceFirst(Regex("(?<![\\d.])${Regex.escape(value)}(?![\\d.]|\\s*(?:%|percent|ms|minutes?|seconds?))"), "{$key|$value}")
+        return plainBraces(out)
+    }
+
+    /** Braces that aren't a slot read as their words ({hr} and its kin stay). */
+    fun plainBraces(text: String): String =
+        text.replace(Regex("\\{([^{}|]*)\\}")) { m -> if (m.groupValues[1].takeWhile { it.isLetter() } in KEYS) m.value else m.groupValues[1] }
+
+    /** The reading the screen shows now, by key. */
+    fun live(key: String): Double? {
+        val hub = com.pulsepointlabs.sarahmonitor.core.MonitorHub
+        val heart = hub.heart.value
+        val fresh = heart.updatedAtMs?.let { System.currentTimeMillis() - it < 5_000L } == true
+        return when (key) {
+            "hr" -> heart.heartRate?.takeIf { fresh }?.toDouble()
+            "stress" -> hub.stress.value.score?.toDouble()
+            "rmssd" -> heart.rmssdMs
+            "load" -> heart.load.score?.toDouble()
+            "breath" -> hub.response.value.breathsPerMin
+            else -> null
+        }
+    }
+}
+
+/**
+ * How a line with live numbers is cut up for her voice: the words between the numbers are made ahead (all at once, so
+ * she starts no later than before) and each number is its own short clip, picked when she reaches it. Pure; unit-tested.
+ */
+object LivePlan {
+    /** Her voice's raw audio: 24 kHz, 16-bit, mono. */
+    const val RATE = 24_000
+
+    /** What to have her voice say for a stretch of words: without the punctuation and spaces at its ends (those become pauses). */
+    fun words(text: String): String = text.trim().trimStart(',', ';', ':', '.', '!', '?', '—', '-', ' ').trim()
+
+    /** The pause at a join, from the punctuation either side of it: a sentence end, a clause, or straight on. */
+    fun pauseMs(before: String, after: String): Int {
+        val seam = before.takeLastWhile { !it.isLetterOrDigit() } + after.takeWhile { !it.isLetterOrDigit() }
+        return when {
+            seam.any { it in ".!?" } -> 330
+            seam.any { it in ":;—" } -> 230
+            seam.contains(',') -> 170
+            else -> 45
+        }
+    }
+
+    /** The clip for a number: with a full stop when it ends the sentence, so it falls like the end of one. */
+    fun numberClip(value: String, after: String): String {
+        val next = after.trimStart().firstOrNull()
+        return if (next == null || next in ".!?") "$value." else value
+    }
+
+    /** Readings worth having ready for a slot: what it reads now and either side of it (stress words: all four). */
+    fun candidates(slot: LiveSlots.Part.Live, now: Double?): List<String> {
+        if (slot.key == "stresslevel") return listOf("calm", "mild", "elevated", "high").let { all ->
+            now?.let { v -> LiveSlots.stressWord(v.toInt()).let { w -> listOf(w) + (all - w) } } ?: all
+        }
+        val v = now ?: return emptyList()
+        val center = when {
+            slot.op == '^' && slot.base != null -> v - slot.base
+            slot.op == '_' && slot.base != null -> slot.base - v
+            else -> v
+        }
+        val c = Math.round(center).toInt()
+        // Nearest first: the one it reads now, then outward.
+        return (0..SPREAD).flatMap { d -> if (d == 0) listOf(c) else listOf(c + d, c - d) }.filter { it >= if (slot.op != null) 1 else 0 }.map { it.toString() }
+    }
+    const val SPREAD = 5
+
+    /** [pcm] without the near-silence her voice adds at each end, keeping a few ms so a word's start and tail aren't clipped. */
+    fun trim(pcm: ShortArray, threshold: Int = 450, keepMs: Int = 25): ShortArray {
+        val first = pcm.indexOfFirst { kotlin.math.abs(it.toInt()) > threshold }
+        if (first < 0) return ShortArray(0)
+        val last = pcm.indexOfLast { kotlin.math.abs(it.toInt()) > threshold }
+        val keep = RATE * keepMs / 1000
+        return pcm.copyOfRange((first - keep).coerceAtLeast(0), (last + keep + 1).coerceAtMost(pcm.size))
+    }
+
+    fun silence(ms: Int) = ShortArray(RATE * ms / 1000)
+}
