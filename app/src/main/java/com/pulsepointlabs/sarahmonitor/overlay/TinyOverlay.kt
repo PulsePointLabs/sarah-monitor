@@ -470,7 +470,7 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
                 chips = StressChips.KEYS.associate { (key, label) ->
                     // 0.60: the reading itself (HRV ms, bpm, breaths a minute), colored by its push on stress.
                     val c = slots.firstOrNull { it.key == key }
-                    label to ChipValue(c?.takeIf { it.score != null }?.shown ?: "--", StateWords.stress(c?.score).color())
+                    label to ChipValue(StressChips.text(key, c, st.activity), if (key == "activity") null else StateWords.stress(c?.score).color())
                 },
                 series = recent.values(Metric.Stress), band = { v -> levelColor(StateWords.stress(v.safeInt())!!.level) }
             )

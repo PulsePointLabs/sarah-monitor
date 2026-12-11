@@ -92,4 +92,11 @@ object StressChips {
     val KEYS = listOf("hrv" to "HRV", "hr" to "Heart", "breath" to "Breath", "tension" to "Pelvic", "activity" to "Moving")
 
     fun labels(tension: Boolean): List<String> = KEYS.filter { tension || it.first != "tension" }.map { it.second }
+
+    /**
+     * What a chip reads. Activity is context, never scored, so it reads what the strap says he's doing (0.63.1: the
+     * 0.60 "real values" change showed "--" for any unscored driver, and Moving went blank for good). Pure; tested.
+     */
+    fun text(key: String, c: com.pulsepointlabs.sarahmonitor.core.StressComponent?, activity: com.pulsepointlabs.sarahmonitor.core.Activity?): String =
+        if (key == "activity") activity?.label ?: "--" else c?.takeIf { it.score != null }?.shown ?: "--"
 }
