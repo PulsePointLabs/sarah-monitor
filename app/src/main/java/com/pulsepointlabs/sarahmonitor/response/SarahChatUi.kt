@@ -618,6 +618,8 @@ internal fun rememberPhoto(name: String, px: Int): ImageBitmap? {
     val key = "$name@$px"
     val img by produceState(photoCache.get(key), key) {
         if (value == null) value = withContext(Dispatchers.IO) {
+            // 0.63: not on this phone: fetched from the home base, where every photo is kept.
+            if (!SarahPhotos.file(context, name).exists()) com.pulsepointlabs.sarahmonitor.home.HomeBase.fetchPhoto(name)
             SarahPhotos.thumbnail(SarahPhotos.file(context, name), px)?.asImageBitmap()?.also { photoCache.put(key, it) }
         }
     }
@@ -646,7 +648,7 @@ class PhotoDraft {
     val files = mutableStateListOf<File>()
     var kind by mutableStateOf(SarahPhotos.Kind.General)
     val full get() = files.size >= SarahThread.MAX_PHOTOS
-    fun discard() { files.forEach { it.delete() }; files.clear() }
+    fun discard() { files.forEach { PhotoInfo.forget(it.name); it.delete() }; files.clear() }
 }
 
 /**
@@ -696,19 +698,31 @@ fun rememberPhotoPickers(draft: PhotoDraft, onProblem: (String) -> Unit): Pair<(
 @Composable
 fun PhotoTray(draft: PhotoDraft, onAddMore: (() -> Unit)?) {
     if (draft.files.isEmpty()) return
+    val info by PhotoInfo.all.collectAsState()
+    var dating by remember { mutableStateOf<File?>(null) }
+    dating?.let { f -> PhotoDatePicker(PhotoInfo.taken(f.name), { dating = null }) { PhotoInfo.setTaken(f.name, PhotoInfo.onDay(PhotoInfo.taken(f.name), it, java.time.ZoneId.systemDefault())); dating = null } }
     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(draft.files, key = { it.name }) { f ->
                 val img by produceState<ImageBitmap?>(null, f) { value = withContext(Dispatchers.IO) { SarahPhotos.thumbnail(f, 300)?.asImageBitmap() } }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.size(76.dp)) {
                     Box(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).background(MonitorColors.panel)) {
                         img?.let { Image(it, contentDescription = "Photo to send", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                     }
                     Box(
                         Modifier.align(Alignment.TopEnd).padding(3.dp).size(24.dp).background(Color.Black.copy(alpha = 0.7f), CircleShape)
-                            .clickable { draft.files.remove(f); f.delete() },
+                            .clickable { draft.files.remove(f); PhotoInfo.forget(f.name); f.delete() },
                         contentAlignment = Alignment.Center
                     ) { Icon(Icons.Default.Close, contentDescription = "Remove this photo", tint = Color.White, modifier = Modifier.size(16.dp)) }
+                }
+                // 0.63: when it was taken (from the photo itself when it says); tap to set it, so an older photo lands where it belongs.
+                val taken = info[f.name]?.taken
+                Text(
+                    taken?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US)) } ?: "Today",
+                    color = if (taken != null && taken < System.currentTimeMillis() - 36 * 3_600_000L) ClimaxPink else MonitorColors.label, fontSize = 13.sp, maxLines = 1,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { dating = f }.padding(horizontal = 4.dp, vertical = 2.dp)
+                )
                 }
             }
             if (onAddMore != null && !draft.full) item {
@@ -718,6 +732,13 @@ fun PhotoTray(draft: PhotoDraft, onAddMore: (() -> Unit)?) {
                 ) { Icon(Icons.Default.Add, contentDescription = "Add more photos", tint = ClimaxPink, modifier = Modifier.size(28.dp)) }
             }
         }
+        val repeats = draft.files.mapNotNull { f -> PhotoInfo.lookalike(f.name)?.takeIf { o -> draft.files.none { it.name == o } }?.let { f to it } }
+        if (repeats.isNotEmpty()) Text(
+            if (repeats.size == 1) "One of these looks like a photo you've already sent (${dayOfName(repeats[0].second)}). Remove it if it's the same picture."
+            else "${repeats.size} of these look like photos you've already sent. Remove them if they're the same pictures.",
+            color = MonitorColors.warn, fontSize = 13.sp, lineHeight = 18.sp
+        )
+        Text("Tap a date to change it: older photos go into the timeline on the day they were taken.", color = MonitorColors.dim, fontSize = 13.sp, lineHeight = 18.sp)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SarahPhotos.Kind.entries.forEach { k ->
                 val on = draft.kind == k
@@ -918,4 +939,23 @@ fun MiniThread(sinceT: Long, modifier: Modifier = Modifier) {
         }
     }
     viewing?.let { (line, start) -> AnnotatedViewer(viewerPhotos(line), start) { viewing = null } }
+}
+
+/** The day a kept photo was taken (or sent), for short notes. */
+internal fun dayOfName(name: String): String = (PhotoInfo.taken(name) ?: name.substringBefore('-').toLongOrNull() ?: 0L).let {
+    java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US))
+}
+
+/** 0.63: a calendar for the day a photo was taken; [onPick] gets that day's midnight UTC, as the picker gives it. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun PhotoDatePicker(initial: Long?, onDismiss: () -> Unit, onPick: (Long) -> Unit) {
+    val start = (initial ?: System.currentTimeMillis()).let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli() }
+    val st = androidx.compose.material3.rememberDatePickerState(initialSelectedDateMillis = start)
+    androidx.compose.material3.DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { Text("Save", color = ClimaxPink, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable { st.selectedDateMillis?.let(onPick) ?: onDismiss() }.padding(horizontal = 14.dp, vertical = 10.dp)) },
+        dismissButton = { Text("Cancel", color = MonitorColors.label, fontSize = 15.sp, modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onDismiss).padding(horizontal = 14.dp, vertical = 10.dp)) },
+        colors = androidx.compose.material3.DatePickerDefaults.colors(containerColor = MonitorColors.panel)
+    ) { androidx.compose.material3.DatePicker(st, colors = androidx.compose.material3.DatePickerDefaults.colors(containerColor = MonitorColors.panel)) }
 }

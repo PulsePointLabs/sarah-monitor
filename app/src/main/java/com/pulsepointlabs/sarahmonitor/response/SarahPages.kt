@@ -99,8 +99,8 @@ enum class ChatPage { Thread, Photos, Notebook, Body }
 
 private val dayFmt = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US)
 private val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
-private fun dayOf(t: Long) = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).format(dayFmt)
-private fun whenOf(t: Long) = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).let { it.format(dayFmt) + " · " + it.format(timeFmt) }
+internal fun dayOf(t: Long) = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).format(dayFmt)
+internal fun whenOf(t: Long) = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).let { it.format(dayFmt) + " · " + it.format(timeFmt) }
 
 /** A circle's color: her pink, amber when it may need care. */
 fun findingColor(f: AnatomyLog.Finding): Color = if (f.concern) MonitorColors.warn else ClimaxPink
@@ -131,14 +131,18 @@ fun AnnotatedImage(img: ImageBitmap, findings: List<AnatomyLog.Finding>, modifie
             findings.forEach { f ->
                 val p = f.pin ?: return@forEach
                 val c = Offset(dx + p.x * iw * s, dy + p.y * ih * s)
-                val r = (p.r * minOf(iw, ih) * s).coerceAtLeast(10.dp.toPx())
+                // 0.63: an oval that fits the structure (older findings have a circle).
+                val rx = (p.r * minOf(iw, ih) * s).coerceAtLeast(10.dp.toPx())
+                val ry = ((p.ry ?: p.r) * minOf(iw, ih) * s).coerceAtLeast(10.dp.toPx())
                 val strong = lit == f.id
-                val color = findingColor(f)
-                drawCircle(Color.Black.copy(alpha = 0.42f), r, c, style = Stroke(halo + if (strong) 2.dp.toPx() else 0f))
-                drawCircle(color, r, c, style = Stroke(ring * if (strong) 1.8f else 1f))
+                val faded = lit != null && !strong
+                val color = findingColor(f).copy(alpha = if (faded) 0.45f else 1f)
+                val tl = Offset(c.x - rx, c.y - ry); val sz = androidx.compose.ui.geometry.Size(rx * 2, ry * 2)
+                drawOval(Color.Black.copy(alpha = if (faded) 0.2f else 0.42f), tl, sz, style = Stroke(halo + if (strong) 2.dp.toPx() else 0f))
+                drawOval(color, tl, sz, style = Stroke(ring * if (strong) 1.8f else 1f))
                 if (numbers && f.n != null) {
                     val b = 10.dp.toPx()
-                    val at = Offset(c.x + r * 0.707f, c.y - r * 0.707f)
+                    val at = Offset(c.x + rx * 0.707f, c.y - ry * 0.707f)
                     drawCircle(Color.Black.copy(alpha = 0.55f), b + 1.5.dp.toPx(), at)
                     drawCircle(color, b, at)
                     val t = measurer.measure("${f.n}", TextStyle(color = MonitorColors.background, fontSize = 13.sp, fontWeight = FontWeight.Bold))
@@ -149,27 +153,40 @@ fun AnnotatedImage(img: ImageBitmap, findings: List<AnatomyLog.Finding>, modifie
     }
 }
 
-/** One row of the legend: the number in its color, what it is, and how it stands. */
+/** 0.63: how a finding stands, as a small colored pill (Baseline, Changed, New...; "watch" when it may need care). */
 @Composable
-private fun LegendRow(f: AnatomyLog.Finding, expanded: Boolean, onTap: (() -> Unit)? = null) {
+fun StatusPill(f: AnatomyLog.Finding) {
+    val tint = if (f.concern) MonitorColors.warn else if (f.status in setOf(AnatomyLog.Status.Baseline, AnatomyLog.Status.Unchanged)) MonitorColors.text.copy(alpha = 0.8f) else statusColor(f.status)
+    Text(
+        f.status.label + if (f.concern) " · watch" else "", color = tint, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, lineHeight = 15.sp,
+        modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.14f)).border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+    )
+}
+
+/** One row of the legend: the number in its color, what it is, and (0.63) how it stands in a pill on the right. */
+@Composable
+internal fun LegendRow(f: AnatomyLog.Finding, expanded: Boolean, onTap: (() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).let { if (onTap != null) it.clickable(onClick = onTap) else it }.padding(vertical = 4.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Box(Modifier.padding(top = 1.dp).size(20.dp).background(findingColor(f), CircleShape), contentAlignment = Alignment.Center) {
-            Text(f.n?.toString() ?: "•", color = MonitorColors.background, fontSize = 13.sp, fontWeight = FontWeight.Bold, lineHeight = 13.sp)
-        }
+        NumberBadge(f)
         Column(Modifier.weight(1f)) {
-            val status = f.status.label + if (f.concern) " · watch" else ""
-            val statusTint = if (f.concern) MonitorColors.warn else statusColor(f.status)
             // Under a photo it stays one line; in the viewer the whole label shows (wrapping if it has to).
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(f.label, color = MonitorColors.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, lineHeight = 19.sp,
-                    maxLines = if (expanded) 3 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                Text(status, color = statusTint, fontSize = 13.sp, lineHeight = 19.sp, maxLines = 1)
-            }
-            if (expanded && f.detail.isNotBlank()) Text(f.detail, color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp)
+            Text(f.label, color = MonitorColors.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, lineHeight = 19.sp,
+                maxLines = if (expanded) 3 else 1, overflow = TextOverflow.Ellipsis)
+            if (expanded && f.detail.isNotBlank()) Text(AnatomyLog.youText(f.detail), color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp)
         }
+        StatusPill(f)
+    }
+}
+
+/** A finding's number in its color (a dot when it isn't circled on a photo). */
+@Composable
+internal fun NumberBadge(f: AnatomyLog.Finding) {
+    Box(Modifier.padding(top = 1.dp).size(20.dp).background(findingColor(f), CircleShape), contentAlignment = Alignment.Center) {
+        Text(f.n?.toString() ?: "•", color = MonitorColors.background, fontSize = 13.sp, fontWeight = FontWeight.Bold, lineHeight = 13.sp)
     }
 }
 
@@ -311,7 +328,7 @@ fun PageHeader(title: String, subtitle: String?, onBack: () -> Unit, trailing: @
 }
 
 @Composable
-private fun Pill(label: String, on: Boolean, color: Color = ClimaxPink, onClick: () -> Unit) {
+internal fun Pill(label: String, on: Boolean, color: Color = ClimaxPink, onClick: () -> Unit) {
     Text(
         label, color = if (on) MonitorColors.background else color, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1,
         modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) color else color.copy(alpha = 0.08f))
@@ -504,196 +521,6 @@ private fun AddToNotebook() {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             val min = if (kind == SarahNotebook.Kind.Word) 2 else 4
             Pill("Save", text.trim().length >= min) { if (text.trim().length >= min) { SarahNotebook.add(kind, text.trim().take(if (kind == SarahNotebook.Kind.Word) 40 else SarahNotebook.MAX_TEXT)); text = "" } }
-        }
-    }
-}
-
-// ---------------------------------------------------------------- Head to toe -----------------------------------
-
-/**
- * Head to toe: every region of his body (or the pelvic and genital exam), what's on file, baseline to latest. Tap a
- * region for its timeline and its baseline and latest photos side by side. Wide screens show both at once.
- */
-@Composable
-fun BodyAtlasPage(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
-    val all by AnatomyLog.findings.collectAsState()
-    val version by SarahMemory.version.collectAsState()
-    // Opens on the exam with the newest finding.
-    var scope by remember { mutableStateOf(all.filter { it.removed == null }.maxByOrNull { it.t }?.let { AnatomyLog.region(it.region)?.scope } ?: AnatomyLog.Scope.Body) }
-    var open by remember { mutableStateOf<String?>(null) }
-    var viewing by remember { mutableStateOf<Pair<List<ViewerPhoto>, Int>?>(null) }
-    /** 0.62: a photo sent from here, for the open region (or none picked yet). */
-    var shooting by remember { mutableStateOf(false) }
-    if (onBack != null) BackHandler { if (open != null) open = null else onBack() }
-    val captions = remember(version) { SarahMemory.all().filter { it.photos.isNotEmpty() }.flatMap { l -> l.photos.map { it to l } }.toMap() }
-    fun photo(name: String) = captions[name].let { l -> ViewerPhoto(name, l?.t ?: name.substringBefore('-').toLongOrNull() ?: 0L, l?.text.orEmpty(), true) }
-    val sums = remember(all, scope) { AnatomyLog.summaries(all, scope) }
-    val onFile = all.count { it.removed == null }
-    /** The region a photo from here is for: the one open, or on a wide screen the one shown beside the list. */
-    var shownRegion by remember { mutableStateOf<String?>(null) }
-    Column(modifier.background(MonitorColors.background)) {
-        if (onBack != null) PageHeader("Head to toe", if (onFile == 0) "Nothing on file yet" else "$onFile finding${if (onFile == 1) "" else "s"} on file", { if (open != null) open = null else onBack() })
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            AnatomyLog.Scope.entries.forEach { s -> Pill(s.label, scope == s) { scope = s; open = null } }
-            Spacer(Modifier.weight(1f))
-            AddPhotoButton { shooting = true }
-        }
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val wide = maxWidth >= 840.dp
-            val shownKey = open ?: if (wide) sums.filter { it.latest != null }.maxByOrNull { it.latest!!.t }?.region?.key else null
-            SideEffect { shownRegion = shownKey }
-            val list: @Composable (Modifier) -> Unit = { m ->
-                LazyColumn(m, contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (onFile == 0) item {
-                        Text(
-                            "Send Sarah an anatomical photo, or tell her about a mark or a change, and she starts his baseline here: each region gets its first finding, and later ones are compared with it.",
-                            color = MonitorColors.label, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(bottom = 6.dp)
-                        )
-                    }
-                    item(key = "count") {
-                        val have = sums.count { it.count > 0 }
-                        if (onFile > 0) Text("$have of ${sums.size} regions have a baseline", color = MonitorColors.label, fontSize = 13.sp, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp))
-                    }
-                    items(sums, key = { it.region.key }) { s -> RegionCard(s, selected = shownKey == s.region.key) { open = if (open == s.region.key) null else s.region.key } }
-                }
-            }
-            val detail: @Composable (Modifier, String) -> Unit = { m, key ->
-                RegionDetail(m, key, all, ::photo) { names, i -> viewing = names to i }
-            }
-            // Wide: the detail pane is never blank when there's something on file; it opens on the newest finding's region.
-            val sel = shownKey
-            if (wide) Row(Modifier.fillMaxSize()) {
-                list(Modifier.width(380.dp).fillMaxHeight())
-                Box(Modifier.width(1.dp).fillMaxHeight().background(MonitorColors.panelBorder))
-                if (sel != null) detail(Modifier.weight(1f).fillMaxHeight(), sel)
-                else Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                    Text("Pick a region to see its baseline, latest and timeline.", color = MonitorColors.dim, fontSize = 15.sp)
-                }
-            } else if (sel != null) detail(Modifier.fillMaxSize(), sel)
-            else list(Modifier.fillMaxSize())
-        }
-    }
-    viewing?.let { (p, i) -> AnnotatedViewer(p, i) { viewing = null } }
-    if (shooting) SarahPhotoDialog({ shooting = false }, SarahPhotos.Kind.Anatomical, shownRegion?.let { AnatomyLog.region(it) }?.takeIf { it.scope == scope }, fromAtlas = true, scope = scope)
-}
-
-/** Camera button on Head to toe: the photo goes to Sarah for the region on screen (or the exam, when none is). */
-@Composable
-private fun AddPhotoButton(onClick: () -> Unit) {
-    Row(
-        Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(20.dp)).background(ClimaxPink.copy(alpha = 0.12f))
-            .border(1.dp, ClimaxPink.copy(alpha = 0.6f), RoundedCornerShape(20.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Icon(androidx.compose.material.icons.Icons.Default.PhotoCamera, contentDescription = "Send Sarah a photo for head to toe", tint = ClimaxPink, modifier = Modifier.size(18.dp))
-        Text("Add photo", color = ClimaxPink, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-    }
-}
-
-@Composable
-private fun RegionCard(s: AnatomyLog.Summary, selected: Boolean, onClick: () -> Unit) {
-    val latest = s.latest
-    // Nothing on file yet: one quiet line, so the regions with findings stand out.
-    if (latest == null) {
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) ClimaxPink.copy(alpha = 0.1f) else Color.Transparent)
-                .border(1.dp, if (selected) ClimaxPink.copy(alpha = 0.6f) else MonitorColors.panelBorder.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(Modifier.size(10.dp).border(1.dp, MonitorColors.dim, CircleShape))
-            Text(s.region.label, color = MonitorColors.label, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
-            Text("No baseline yet", color = MonitorColors.dim, fontSize = 13.sp, maxLines = 1)
-        }
-        return
-    }
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (selected) ClimaxPink.copy(alpha = 0.1f) else MonitorColors.panel)
-            .border(1.dp, if (selected) ClimaxPink.copy(alpha = 0.6f) else MonitorColors.panelBorder, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick).padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Box(Modifier.size(10.dp).background(when {
-            s.count == 0 -> MonitorColors.panelBorder
-            s.concern -> MonitorColors.warn
-            latest != null && latest.status in setOf(AnatomyLog.Status.New, AnatomyLog.Status.Changed) -> statusColor(latest.status)
-            else -> ClimaxPink
-        }, CircleShape))
-        Column(Modifier.weight(1f)) {
-            Text(s.region.label, color = MonitorColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            Text(
-                latest.label + " · " + latest.status.label.lowercase() + " · " + dayOf(latest.t),
-                color = MonitorColors.label, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (s.count > 0) Text("${s.count}", color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun RegionDetail(modifier: Modifier, key: String, all: List<AnatomyLog.Finding>, photo: (String) -> ViewerPhoto, onView: (List<ViewerPhoto>, Int) -> Unit) {
-    val region = AnatomyLog.region(key) ?: return
-    val mine = remember(all, key) { all.filter { it.region == key && it.removed == null }.sortedBy { it.t } }
-    val photos = mine.mapNotNull { it.pin?.photo }.distinct()
-    var menuFor by remember { mutableStateOf<String?>(null) }
-    LazyColumn(modifier, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            Text(region.label, color = MonitorColors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Text(
-                if (mine.isEmpty()) "No baseline yet." else "${mine.size} finding${if (mine.size == 1) "" else "s"} since ${dayOf(mine.first().t)}" + if (photos.isNotEmpty()) " · ${photos.size} photo${if (photos.size == 1) "" else "s"}" else "",
-                color = MonitorColors.label, fontSize = 13.sp
-            )
-        }
-        // Baseline and latest photos side by side, only this region's circles on them.
-        if (photos.isNotEmpty()) item {
-            val first = photos.first(); val last = photos.last()
-            val viewer = photos.map(photo)
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOfNotNull(first to "Baseline", (last to "Latest").takeIf { last != first }).forEach { (name, label) ->
-                    Column(Modifier.weight(1f)) {
-                        Text(label + " · " + dayOf(photo(name).t), color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp))
-                        val img = rememberPhoto(name, 900)
-                        val there = SarahPhotos.file(LocalContext.current, name).exists()
-                        Box(Modifier.fillMaxWidth().aspectRatio(0.8f).clip(RoundedCornerShape(10.dp)).background(MonitorColors.panel).clickable { if (there) onView(viewer, photos.indexOf(name)) }, contentAlignment = Alignment.Center) {
-                            img?.let { AnnotatedImage(it, mine.filter { f -> f.pin?.photo == name }, Modifier.fillMaxSize(), crop = true) }
-                            // Photos from before 0.62 lived only on the phone; a reinstall lost them (the findings were kept).
-                            if (!there) Text("Photo not on this phone", color = MonitorColors.dim, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(8.dp))
-                        }
-                    }
-                }
-                if (last == first) Spacer(Modifier.weight(1f))
-            }
-        }
-        if (mine.isEmpty()) item {
-            Text(
-                "Nothing on file for this region. Send Sarah a photo of it (anatomical), or tell her about it in the chat or out loud, and its baseline starts here.",
-                color = MonitorColors.label, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp)
-            )
-        } else item { Text("Timeline", color = ClimaxPink, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp)) }
-        items(mine.asReversed(), key = { it.id }) { f ->
-            Box {
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MonitorColors.panel).border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(12.dp))
-                        .clickable { f.pin?.photo?.let { onView(photos.map(photo), photos.indexOf(it).coerceAtLeast(0)) } ?: run { menuFor = f.id } }
-                        .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 2.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        LegendRow(f, expanded = true)
-                        Text(whenOf(f.t) + " · " + when (f.source) { "photo" -> "from a photo"; "mark" -> "from a note"; else -> "from the chat" },
-                            color = MonitorColors.dim, fontSize = 13.sp, modifier = Modifier.padding(start = 32.dp, top = 2.dp))
-                    }
-                    Box(Modifier.size(40.dp).clip(CircleShape).clickable { menuFor = f.id }, contentAlignment = Alignment.Center) {
-                        Text("⋮", color = MonitorColors.label, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                DropdownMenu(expanded = menuFor == f.id, onDismissRequest = { menuFor = null }, containerColor = MonitorColors.panel) {
-                    DropdownMenuItem(text = { Text("Remove this finding") }, onClick = { menuFor = null; AnatomyLog.remove(f.id) })
-                    AnatomyLog.REGIONS.filter { it.scope == region.scope && it.key != key }.forEach { r ->
-                        DropdownMenuItem(text = { Text("Move to ${r.label}") }, onClick = { menuFor = null; AnatomyLog.move(f.id, r.key) })
-                    }
-                }
-            }
         }
     }
 }

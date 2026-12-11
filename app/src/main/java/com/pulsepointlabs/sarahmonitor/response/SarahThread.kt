@@ -139,9 +139,11 @@ object SarahThread {
             // The message he's replying to, and the photos that go with it (if any) so she can see them again.
             val quoted = line.replyTo?.let { r -> all.lastOrNull { it.t == r } }
             val reply = if (line.photos.isNotEmpty()) {
-                val jpegs = jpegs(c, line.photos, 1568)
+                // 0.63: each with its ruler grid, so her circles land on what they name.
+                val prepared = PhotoPlacement.prepare(c, line.photos)
+                val jpegs = prepared.map { it.jpeg }
                 if (jpegs.isEmpty()) { _failed.value = Failed(t, "the photos couldn't be opened"); return }
-                SarahChat.replyWithPhotos(jpegs, kind, line.text, replyingTo = quoted, names = line.photos, onBody = {
+                SarahChat.replyWithPhotos(jpegs, kind, line.text, replyingTo = quoted, names = line.photos, prepared = prepared.takeIf { it.size == line.photos.size }, context = c, onBody = {
                     // 0.51: a picture of his body sent as "general" is filed as anatomical.
                     if (kind != "anatomical") SarahMemory.rewrite { all -> all.map { if (it.t == t && it.who == "ben") it.copy(tag = "Anatomical photo") else it } }
                 })

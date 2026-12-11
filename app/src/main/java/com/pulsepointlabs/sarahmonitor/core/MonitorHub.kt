@@ -295,6 +295,7 @@ object MonitorHub {
         com.pulsepointlabs.sarahmonitor.response.SarahThread.load(app)
         com.pulsepointlabs.sarahmonitor.response.SarahNotebook.load(app)
         com.pulsepointlabs.sarahmonitor.response.AnatomyLog.load(app)
+        com.pulsepointlabs.sarahmonitor.response.PhotoInfo.load(app)
         // The home base (his PC over Tailscale): finished sessions, memory and records go there; never on the live path.
         com.pulsepointlabs.sarahmonitor.home.HomeBase.load(app, scope)
         com.pulsepointlabs.sarahmonitor.response.SarahPersonality.load(app)

@@ -210,7 +210,7 @@ class Archive(val root: File) {
     companion object {
         /** Health records, and (0.51) Sarah's notebook and his head-to-toe findings (words only, no photos). */
         /** Records whose entries have an id and keep removals marked: merged rather than replaced. */
-        val BY_ID = setOf("sarah_notebook.json", "anatomy_findings.json")
+        val BY_ID = setOf("sarah_notebook.json", "anatomy_findings.json", "photo_info.json")
 
         /** [kept] with [incoming] laid over it by id (incoming wins), in time order. Pure; unit-tested. */
         fun mergeById(kept: JSONArray, incoming: JSONArray): JSONArray {
@@ -219,7 +219,7 @@ class Archive(val root: File) {
             return JSONArray(byId.values.sortedBy { it.optLong("t") })
         }
 
-        val RECORDS = setOf("bp_readings.json", "glucose_readings.json", "body_readings.json", "spo2_readings.json", "sarah_notebook.json", "anatomy_findings.json")
+        val RECORDS = setOf("bp_readings.json", "glucose_readings.json", "body_readings.json", "spo2_readings.json", "sarah_notebook.json", "anatomy_findings.json", "photo_info.json")
         private val PHOTO = Regex("^[0-9]{10,16}-[A-Za-z0-9]{1,12}\\.jpg$")
         private val DAY = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
         private val ID = Regex("^[A-Za-z0-9_-]{4,80}$")

@@ -135,7 +135,8 @@ object ClaudeText {
     suspend fun askWithImages(
         system: String, text: String, images: List<ByteArray>, model: String, maxTokens: Long = 2_000L,
         // 0.54: photo replies can look back too ("here's my evening, how did my body do from five thirty to ten?").
-        tools: List<Tool> = emptyList(), run: (suspend (String, org.json.JSONObject) -> String)? = null, maxRounds: Int = 3
+        tools: List<Tool> = emptyList(), run: (suspend (String, org.json.JSONObject) -> String)? = null, maxRounds: Int = 3,
+        timeoutSec: Long = 60L
     ): String? = withContext(Dispatchers.IO) {
         val key = ResponseSettings.apiKey.value
         if (key.isBlank()) { lastProblem = "no Anthropic key"; return@withContext null }
@@ -157,7 +158,7 @@ object ClaudeText {
                 .addUserMessageOfContentBlockParams(blocks)
                 .apply { noThinking(model) }
             if (run != null) tools.forEach { b.addTool(betaTool(it)) }
-            val client = AnthropicOkHttpClient.builder().apiKey(key).timeout(Duration.ofSeconds(60)).maxRetries(1).build()
+            val client = AnthropicOkHttpClient.builder().apiKey(key).timeout(Duration.ofSeconds(timeoutSec)).maxRetries(1).build()
             var round = 0
             while (true) {
                 if (run != null && tools.isNotEmpty() && round == maxRounds) b.toolChoice(com.anthropic.models.beta.messages.BetaToolChoiceNone.builder().build())

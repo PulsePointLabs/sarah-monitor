@@ -186,7 +186,9 @@ object SarahChat {
      */
     suspend fun replyWithPhotos(
         jpegs: List<ByteArray>, kind: String, note: String, earlierAt: Long? = null, replyingTo: SarahMemory.Line? = null,
-        names: List<String> = emptyList(), onBody: (() -> Unit)? = null
+        names: List<String> = emptyList(), onBody: (() -> Unit)? = null,
+        // 0.63: the photos as gridded for placing circles (their sizes), and a context for the close look.
+        prepared: List<PhotoPlacement.Prepared>? = null, context: android.content.Context? = null
     ): String? {
         if (!ClaudeText.available) { problem = "no Anthropic key saved"; return null }
         val n = jpegs.size
@@ -200,13 +202,20 @@ object SarahChat {
             .put("his_health", com.pulsepointlabs.sarahmonitor.core.HealthContext.withSessions())
         // 0.51: new photos come back with what she found on them, circled, and whether they show his body at all.
         val mapping = earlierAt == null && names.size == jpegs.size
-        if (mapping) ctx.put("anatomy_on_file", AnatomyLog.forSarah(System.currentTimeMillis())).put("answer_format", PHOTO_JSON)
+        val grid = prepared?.takeIf { mapping && it.size == jpegs.size }
+        if (mapping) {
+            ctx.put("anatomy_on_file", AnatomyLog.forSarah(System.currentTimeMillis())).put("answer_format", PHOTO_JSON)
+            grid?.let { g -> ctx.put("picture_sizes", JSONArray(g.mapIndexed { i, p -> PhotoPlacement.gridNote(i + 1, p) })) }
+            examWho()?.let { ctx.put("examined", it) }
+            photoDates(names)?.let { ctx.put("photo_dates", it) }
+        }
         var lookedBack = false
         val now = System.currentTimeMillis()
-        val out = ClaudeText.askWithImages(system(), ctx.toString(), jpegs, ResponseSettings.model.value.id, maxTokens = if (mapping) 2_600L else 1_500L,
-            tools = listOf(LOOK_BACK), run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else "Unknown tool." })
+        val out = ClaudeText.askWithImages(system(), ctx.toString(), grid?.map { it.jpeg } ?: jpegs, ResponseSettings.model.value.id, maxTokens = if (mapping) 4_500L else 1_500L,
+            tools = listOf(LOOK_BACK), run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else "Unknown tool." },
+            timeoutSec = if (mapping) 150L else 60L)
             ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
-        val said = if (mapping) photoAnswer(out, names, onBody) else keepNotebook(out, "chat")
+        val said = if (mapping) photoAnswer(out, names, onBody, grid?.let(PhotoPlacement::sizes) ?: emptyList(), context) else keepNotebook(out, "chat")
         val text = said.trim().trim('"').replace(Regex("\\s+"), " ")
         if (text.isBlank()) { problem = "no reply"; return null }
         problem = null
@@ -230,16 +239,26 @@ object SarahChat {
     }
 
     /** Her JSON answer about new photos: the reply, the findings (saved, pinned to the photos) and whether it's his body. */
-    private fun photoAnswer(out: String, names: List<String>, onBody: (() -> Unit)?): String {
+    private suspend fun photoAnswer(out: String, names: List<String>, onBody: (() -> Unit)?, sizes: List<Pair<Int, Int>>, c: android.content.Context?): String {
         val o = parseJsonObject(out) ?: return keepNotebook(out, "chat")
         val now = System.currentTimeMillis()
-        AnatomyLog.add(AnatomyLog.parse(o.optJSONArray("findings"), names, now))
+        var found = AnatomyLog.parse(o.optJSONArray("findings"), names, now, sizes = sizes)
+        // 0.63: a close second look tightens each circle before it's saved.
+        if (c != null) names.forEach { n -> found = PhotoPlacement.refine(c, n, found, ResponseSettings.model.value.id) }
+        AnatomyLog.add(found)
         if (o.optBoolean("body_photo", false)) onBody?.invoke()
         o.optJSONArray("notebook")?.let { nb -> keepNotebook("x NOTEBOOK: $nb", "chat") }
         return keepNotebook(o.optString("reply"), "chat")
     }
 
     /** The JSON object in a reply (code fences and stray words around it ignored), or null. Pure; unit-tested. */
+    /** The JSON object in a reply, whatever it holds (null when there isn't one). */
+    fun parseAnyJson(text: String): JSONObject? {
+        val a = text.indexOf('{'); val b = text.lastIndexOf('}')
+        if (a < 0 || b <= a) return null
+        return runCatching { JSONObject(text.substring(a, b + 1)) }.getOrNull()
+    }
+
     fun parseJsonObject(text: String): JSONObject? {
         val a = text.indexOf('{'); val b = text.lastIndexOf('}')
         if (a < 0 || b <= a) return null
@@ -253,9 +272,37 @@ object SarahChat {
     }
 
     /** How she answers new photos. */
-    private val PHOTO_JSON = """Answer with JSON only, no code fences: {"reply": what you say to him (exactly as you'd normally answer, written for text-to-speech), "body_photo": true if any picture shows part of his body, "findings": [...], "notebook": [optional notebook entries, same objects as a NOTEBOOK line]}.
-findings: only for pictures of his body, else []. Document what a careful examiner would note on these pictures, 1 to 8 items, most notable first, normal anatomy included when it belongs in his baseline (rugae, foreskin coverage, a scar, a mole, hair pattern, skin color, symmetry). Each: {"photo": which picture (1 = first), "x", "y": the center of that structure as fractions of the picture's width and height (0,0 = top left), "r": a radius, as a fraction of the picture's shorter side, that circles it snugly (0.04 to 0.25), "region": one region key, "label": 2 to 5 words, "detail": one plain sentence, "status": compared with anatomy_on_file: baseline (first time it's documented), unchanged, changed, new or resolved, "concern": true only when it may need care}.
-Put each circle on the actual structure. If you can't place one accurately, leave x and y out (it's still documented, just not circled). Number nothing yourself: the app numbers the circles and shows a small legend beside the photo."""
+private val PHOTO_JSON = """Answer with JSON only, no code fences: {"reply": what you say to him (exactly as you'd normally answer, written for text-to-speech), "body_photo": true if any picture shows part of his body, "findings": [...], "notebook": [optional notebook entries, same objects as a NOTEBOOK line]}.
+findings: only for pictures of his body, else []. Examine these pictures the way a physician documents a physical exam: everything in frame that belongs in the record, 1 to 10 items, most notable first, normal anatomy included when it belongs in the baseline (rugae, foreskin coverage, a scar, a mole, hair pattern, skin color, symmetry, landmarks such as the median raphe). Each item:
+{"photo": which picture (1 = first),
+ "box": [x0, y0, x1, y1] a tight box around exactly that structure, in that picture's pixels (picture_sizes gives each size; read positions off the ruler grid's numbers), or leave it out if you can't place it precisely,
+ "region": one region key, "label": 2 to 5 words,
+ "detail": one plain sentence,
+ "exam": 2 to 4 sentences a physician would write: location (anatomical left/right, clock position for perianal findings with 12 o'clock anterior, distances in inches), size, shape, color, surface, borders, and what is absent that matters (no bleeding, no ulceration, no thrombosis), in correct anatomical terms with a plain word in parentheses where helpful,
+ "typical": one or two sentences on how it compares with typical anatomy for someone of the age and sex in "examined" (common variant, common at this age, or unusual),
+ "versus": one sentence on how it compares with anatomy_on_file (the baseline and earlier findings for that region, with dates), or "First documented." when nothing is on file,
+ "status": compared with anatomy_on_file: baseline (first time it's documented), unchanged, changed, new or resolved,
+ "concern": true only when it may need care}.
+If photo_dates says a picture was taken earlier, it is an older photo being added to the record: compare it with what was on file at that time, and findings on file dated after it are later than it.
+Write every finding for the person reading it, about their own body: neutral clinical voice or "you"/"your", never "he", "his", "him", a name, or "per Ben".
+Box only what you can actually see; one box per structure, snug to its visible outline. Number nothing yourself: the app numbers the circles and shows a legend beside the photo."""
+
+    /** Who's being examined (age and sex, when his profile has them), for "typical for age". */
+    private fun examWho(): String? {
+        val age = com.pulsepointlabs.sarahmonitor.vitals.BodyProfile.age()
+        val sex = if (com.pulsepointlabs.sarahmonitor.vitals.BodyProfile.male.value) "male" else "female"
+        return if (age != null) "$age-year-old $sex" else "adult $sex"
+    }
+
+    /** When each photo was taken, for the ones that are older than today (added to the record later). */
+    private fun photoDates(names: List<String>): JSONArray? {
+        val zone = java.time.ZoneId.systemDefault()
+        val day = java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US)
+        val old = names.mapIndexedNotNull { i, n ->
+            PhotoInfo.taken(n)?.takeIf { it < System.currentTimeMillis() - 36 * 3_600_000L }?.let { "Picture ${i + 1} was taken on ${java.time.Instant.ofEpochMilli(it).atZone(zone).format(day)}." }
+        }
+        return if (old.isEmpty()) null else JSONArray(old)
+    }
 
     /** How many words a reply may run. Pure; unit-tested. */
     fun replyWords(kind: String, lookedBack: Boolean, catchUp: Boolean): Int = when {

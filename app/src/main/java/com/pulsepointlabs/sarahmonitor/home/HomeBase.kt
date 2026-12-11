@@ -212,7 +212,8 @@ object HomeBase {
     private fun pushRecords() {
         val p = prefs ?: return
         for (name in listOf("bp_readings.json", "glucose_readings.json", "body_readings.json", "spo2_readings.json",
-            com.pulsepointlabs.sarahmonitor.response.SarahNotebook.FILE, com.pulsepointlabs.sarahmonitor.response.AnatomyLog.FILE)) {
+            com.pulsepointlabs.sarahmonitor.response.SarahNotebook.FILE, com.pulsepointlabs.sarahmonitor.response.AnatomyLog.FILE,
+            com.pulsepointlabs.sarahmonitor.response.PhotoInfo.FILE)) {
             val f = File(app.filesDir, name).takeIf { it.exists() } ?: continue
             val sha = HomeBundle.sha256(f)
             if (p.getString("rec_$name", null) == sha) continue
@@ -248,6 +249,7 @@ object HomeBase {
         com.pulsepointlabs.sarahmonitor.core.MonitorHub.spo2.mergeJson(items("spo2_readings.json"))
         com.pulsepointlabs.sarahmonitor.response.SarahNotebook.mergeFromHome(items(com.pulsepointlabs.sarahmonitor.response.SarahNotebook.FILE))
         com.pulsepointlabs.sarahmonitor.response.AnatomyLog.mergeFromHome(items(com.pulsepointlabs.sarahmonitor.response.AnatomyLog.FILE))
+        runCatching { com.pulsepointlabs.sarahmonitor.response.PhotoInfo.mergeFromHome(items(com.pulsepointlabs.sarahmonitor.response.PhotoInfo.FILE)) }
         val dir = com.pulsepointlabs.sarahmonitor.response.SarahPhotos.dir(app)
         val names = JSONObject(get("/v1/photos")).optJSONArray("names") ?: JSONArray()
         val sent = prefs?.getStringSet("photos_sent", emptySet()).orEmpty().toMutableSet()
@@ -255,11 +257,7 @@ object HomeBase {
             val name = names.getString(i)
             if (!Regex("^[0-9]{10,16}-[A-Za-z0-9]{1,12}\\.jpg$").matches(name)) continue
             val f = File(dir, name)
-            if (!f.exists()) slow.newCall(auth(Request.Builder().url(base() + "/v1/photos/$name").get()).build()).execute().use { r ->
-                if (!r.isSuccessful) error("photo $name: ${r.code}")
-                val tmp = File(dir, "$name.part"); r.body!!.byteStream().use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
-                if (!tmp.renameTo(f)) { tmp.delete(); error("photo $name not saved") }
-            }
+            if (!f.exists()) download(name, f)
             sent += name
         }
         prefs?.edit()?.putStringSet("photos_sent", HashSet(sent))?.apply()
@@ -315,6 +313,30 @@ object HomeBase {
     }
 
     // ---- HTTP ------------------------------------------------------------------------------------------------
+
+    private fun download(name: String, f: File) {
+        slow.newCall(auth(Request.Builder().url(base() + "/v1/photos/$name").get()).build()).execute().use { r ->
+            if (!r.isSuccessful) error("photo $name: ${r.code}")
+            val tmp = File(f.parentFile, "$name.part"); r.body!!.byteStream().use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
+            if (!tmp.renameTo(f)) { tmp.delete(); error("photo $name not saved") }
+        }
+    }
+
+    /** Photos asked for in the last few minutes that the PC didn't have (so a missing one isn't asked for every redraw). */
+    private val missing = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * 0.63: a photo this phone doesn't have, fetched from the home base when it's shown (a reinstall, or a photo
+     * restored after the first sync). True when it's on the phone now.
+     */
+    suspend fun fetchPhoto(name: String): Boolean = withContext(Dispatchers.IO) {
+        val f = com.pulsepointlabs.sarahmonitor.response.SarahPhotos.file(app, name)
+        if (f.exists()) return@withContext true
+        if (!paired || !Regex("^[0-9]{10,16}-[A-Za-z0-9]{1,12}\\.jpg$").matches(name)) return@withContext false
+        if ((missing[name] ?: 0L) > System.currentTimeMillis() - 300_000L) return@withContext false
+        runCatching { download(name, f) }.onFailure { missing[name] = System.currentTimeMillis() }
+        f.exists().also { if (it) prefs?.let { p -> p.edit().putStringSet("photos_sent", HashSet(p.getStringSet("photos_sent", emptySet()).orEmpty() + name)).apply() } }
+    }
 
     private fun auth(b: Request.Builder) = b.header("Authorization", "Bearer ${token.orEmpty()}")
 
