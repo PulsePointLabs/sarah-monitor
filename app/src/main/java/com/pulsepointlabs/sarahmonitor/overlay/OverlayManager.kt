@@ -920,7 +920,7 @@ class OverlayManager(private val base: Context) {
 
 /** Holds an overlay's content and gives all its touches to the window's gesture handler (Compose would swallow them). */
 /** Height of a minimized overlay's pill. */
-private const val MINI_H_DP = 40
+private const val MINI_H_DP = PillLayout.C_HEIGHT
 
 private class TouchFrame(
     context: Context, private val gesture: android.view.View.OnTouchListener, private val onMiddleClick: () -> Unit = {},

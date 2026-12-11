@@ -116,9 +116,15 @@ class TileLayoutTest {
             assertTrue("pill width $w", w in 120f..470f)
             shapes.forEach { s ->
                 assertTrue("${s.name} name", measure(s.name, PillLayout.NAME, TileFont.Name) <= cols.name + tol)
-                s.wordTemplate?.let { assertTrue("${s.name} word", measure(it, PillLayout.WORD, TileFont.Word) + 2 * PillLayout.WORD_PAD_X + 2f <= cols.word + tol) }
+                s.wordTemplate?.let { assertTrue("${s.name} word", measure(it, PillLayout.WORD, TileFont.Word) + (if (compact) 2f else 2 * PillLayout.WORD_PAD_X + 2f) <= cols.word + tol) }
             }
         }
+        // 0.63.4: the phone's three usual pills (stress, HRV, HR) stay well under half a phone wide (411 dp).
+        val usual = listOf(OverlayKind.Stress, OverlayKind.Hrv, OverlayKind.HeartRate).mapNotNull { TileShapes.of(it) }
+        val compactCols = PillLayout.columns(usual, true, measure)
+        val compactW = compactCols.width(true)
+        assertTrue("compact pill $compactW", compactW <= 172f)
+        assertTrue(compactW < PillLayout.columns(usual, false, measure).width(false) * 0.8f)
         // Fewer pills minimized: narrower columns (just what those need).
         val two = PillLayout.columns(listOf(TileShapes.of(OverlayKind.HeartRate)!!, TileShapes.of(OverlayKind.Hrv)!!), false, measure)
         assertTrue(two.width(false) < PillLayout.columns(shapes, false, measure).width(false))

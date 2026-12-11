@@ -34,3 +34,18 @@ class ReplyTimingTest {
         org.junit.Assert.assertEquals("Phone · 6.0 s (context 30k chars)", SarahChat.timingLine(false, 6_000L, null, 30_500))
     }
 }
+
+class ReplyLogTest {
+    private val ny = java.time.ZoneId.of("America/New_York")
+    private val at = java.time.ZonedDateTime.of(2026, 12, 11, 0, 1, 5, 0, ny).toInstant().toEpochMilli()
+
+    @org.junit.Test fun repliedLine() {
+        org.junit.Assert.assertEquals("2026-12-11 00:01:05 · app 9.9.9 · note (talk mode) · replied · Home base · 14.2 s (chat 12.9 s)",
+            com.pulsepointlabs.sarahmonitor.response.ReplyLog.line(at, "note (talk mode)", true, "9.9.9", "Home base · 14.2 s (chat 12.9 s)", null, "Home base", ny))
+    }
+
+    @org.junit.Test fun noReplyLineSaysWhy() {
+        val l = com.pulsepointlabs.sarahmonitor.response.ReplyLog.line(at, "note (talk mode)", false, "9.9.9", null, "400: Your credit balance is too low", "Phone (home base not reachable)", ny)
+        org.junit.Assert.assertEquals("2026-12-11 00:01:05 · app 9.9.9 · note (talk mode) · NO REPLY · the Anthropic account is out of credit · raw: 400: Your credit balance is too low · brain: Phone (home base not reachable)", l)
+    }
+}

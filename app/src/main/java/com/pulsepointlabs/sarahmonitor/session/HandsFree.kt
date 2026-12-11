@@ -752,6 +752,7 @@ class HandsFree(
             val reply = if (ProcedureLog.isQuestion(command)) answer(command) else chat(command, "", null)
             say(reply ?: noReply(false) ?: "Sorry, I couldn't work that out just now.")
             reply?.let { com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", it) } ?: failed(at)
+            logReply(at, "said (no recording)", reply != null)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = said)
             return
         }
@@ -777,6 +778,7 @@ class HandsFree(
             val sorted = sorting.await()
             mark(at, timed(sorted.copy(types = (sorted.types - "event") + "question", question = true, answer = reply)), raw, heardBy)
             if (reply == null) failed(at)
+            logReply(at, "question", reply != null)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             return
         }
@@ -791,6 +793,7 @@ class HandsFree(
             if (reply == null) say(noReply(true) ?: sorted.confirm)
             mark(at, timed(sorted.copy(answer = reply)), raw, heardBy)
             if (reply == null) failed(at)
+            logReply(at, "note (talk mode)", reply != null)
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             return
         } else {
@@ -799,6 +802,8 @@ class HandsFree(
             mark(at, timed(sorted), raw, heardBy)
             endCue()
             if (HandsFreeSettings.sayBack.value) say(sorted.confirm)
+            // Talk mode off: she logs it and doesn't answer (on the record, so a quiet night isn't a mystery).
+            com.pulsepointlabs.sarahmonitor.response.ReplyLog.add(at, "note (talk mode off: logged only${if (HandsFreeSettings.sayBack.value) ", said the confirmation" else ", silent"})", false, version())
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = sorted.note)
             followUpFor(sorted)
         }
@@ -807,6 +812,10 @@ class HandsFree(
             sorting.cancel(); throw e
         }
     }
+
+    private fun logReply(at: Long, what: String, replied: Boolean) = com.pulsepointlabs.sarahmonitor.response.ReplyLog.add(at, what, replied, version())
+
+    private fun version(): String? = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
 
     /** 0.63.2: why she couldn't answer (out of credit, no connection...), said plainly instead of a bare "Logged.". */
     private fun noReply(logged: Boolean): String? = com.pulsepointlabs.sarahmonitor.response.SarahChat.noReplySpoken(com.pulsepointlabs.sarahmonitor.response.SarahChat.problem, logged)

@@ -281,6 +281,15 @@ object HomeBase {
         }
     }
 
+    /** 0.63.4: Sarah's reply log (every spoken note answered or not, and why) copied to the PC's logs. */
+    fun pushReplyLog() {
+        if (!paired || !::scope.isInitialized) return
+        scope.launch(Dispatchers.IO) {
+            val text = com.pulsepointlabs.sarahmonitor.response.ReplyLog.text().ifBlank { return@launch }
+            runCatching { call(Request.Builder().url(base() + "/v1/logs/sarah-replies.txt").put(text.toRequestBody(BYTES))) }
+        }
+    }
+
     private fun pushCrash() {
         val p = prefs ?: return
         val text = com.pulsepointlabs.sarahmonitor.core.CrashLog.pending(app) ?: return

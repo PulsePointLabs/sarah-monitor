@@ -254,8 +254,9 @@ object TileLayout {
 data class PillColumns(val name: Float, val number: Float, val value: Float, val unit: Float, val detail: Float, val word: Float) {
     /** The whole pill's width in dp. [compact] (the phone): name, reading and state word only. */
     fun width(compact: Boolean): Float =
-        PillLayout.PAD_L + TileLayout.BAR_W + PillLayout.GAP + name + PillLayout.GAP + value +
-            (if (compact) 0f else PillLayout.GAP + detail) + PillLayout.GAP + word + PillLayout.PAD_R
+        if (compact) PillLayout.C_PAD + name + PillLayout.C_GAP + value + (if (word > 0f) PillLayout.C_GAP + word else 0f) + PillLayout.C_PAD
+        else PillLayout.PAD_L + TileLayout.BAR_W + PillLayout.GAP + name + PillLayout.GAP + value +
+            PillLayout.GAP + detail + PillLayout.GAP + word + PillLayout.PAD_R
 }
 
 /**
@@ -279,21 +280,38 @@ object PillLayout {
     const val ARROWS_GAP = 3f
     const val UNIT_GAP = 4f
 
+    /**
+     * 0.63.4 compact pill (every screen): no color tick, tight sides, a smaller number and the state word as plain
+     * colored text instead of a chip inside the pill. He asked twice for less empty space: the old one was 40 dp tall
+     * and about half a phone wide.
+     */
+    const val C_PAD = 8f
+    const val C_GAP = 5f
+    const val C_NUMBER = 16f
+    const val C_ARROWS_W = 9f
+    const val C_ARROWS_GAP = 2f
+    /** The compact pill's height in dp, and its corner radius. */
+    const val C_HEIGHT = 28
+    const val C_CORNER = 9f
+
+    fun numberSize(compact: Boolean) = if (compact) C_NUMBER else NUMBER
+
     fun columns(shapes: List<TileShape>, compact: Boolean, measure: (String, Float, TileFont) -> Float): PillColumns {
         var name = 0f; var number = 0f; var value = 0f; var unit = 0f; var detail = 0f; var word = 0f
         for (s in shapes) {
             name = max(name, measure(s.name, NAME, TileFont.Name))
             if (s.heroIsWord) value = max(value, measure(s.heroTemplate, WORD_HERO, TileFont.HeroWord))
             else {
-                val n = measure(s.heroTemplate, NUMBER, TileFont.Hero)
+                val n = measure(s.heroTemplate, numberSize(compact), TileFont.Hero)
                 number = max(number, n)
                 val u = if (compact || s.unit.isBlank()) 0f else measure(s.unit, UNIT, TileFont.Plain)
                 unit = max(unit, u)
             }
             if (!compact) detail = max(detail, measure(s.pillChip.label, DETAIL_LABEL, TileFont.Plain) + 4f + measure(s.pillChip.template, DETAIL_VALUE, TileFont.Value))
-            s.wordTemplate?.let { word = max(word, measure(it, WORD, TileFont.Word) + 2 * WORD_PAD_X + 2f) }
+            s.wordTemplate?.let { word = max(word, measure(it, WORD, TileFont.Word) + (if (compact) 2f else 2 * WORD_PAD_X + 2f)) }
         }
-        val numberCol = if (number > 0f) number + ARROWS_GAP + ARROWS_W + (if (unit > 0f) UNIT_GAP + unit else 0f) else 0f
+        val arrows = if (compact) C_ARROWS_GAP + C_ARROWS_W else ARROWS_GAP + ARROWS_W
+        val numberCol = if (number > 0f) number + arrows + (if (unit > 0f) UNIT_GAP + unit else 0f) else 0f
         return PillColumns(ceil(name), ceil(number), ceil(max(value, numberCol)), ceil(unit), ceil(detail), ceil(word))
     }
 }

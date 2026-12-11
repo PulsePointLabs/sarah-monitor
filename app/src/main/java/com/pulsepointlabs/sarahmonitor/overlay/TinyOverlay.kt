@@ -327,7 +327,9 @@ fun MiniOverlay(kind: OverlayKind, compact: Boolean, alignWith: Collection<Overl
     val measure = rememberMeasure()
     val density = LocalDensity.current
     val alpha = LocalPanelAlpha.current
-    val shapes = (alignWith + kind).distinct().mapNotNull { TileShapes.of(it, ctx) }
+    // Compact (0.63.4): each pill only as wide as its own name, number and longest word (HR no longer carries
+    // STRESS's width); it still never changes width as its readings change, and a stack keeps its right edges.
+    val shapes = (if (compact) listOf(kind) else (alignWith + kind).distinct()).mapNotNull { TileShapes.of(it, ctx) }
     val cols = remember(shapes, compact, measure) { PillLayout.columns(shapes, compact, measure) }
     val widthDp = cols.width(compact)
     val px = with(density) { widthDp.dp.roundToPx() }
@@ -335,7 +337,7 @@ fun MiniOverlay(kind: OverlayKind, compact: Boolean, alignWith: Collection<Overl
     val tint by animateColorAsState(read.valueColor, tween(800), label = "pill")
     val id by animateColorAsState(read.id, tween(600), label = "pillId")
     fun style(font: TileFont, size: Float) = tileStyle(font, size, density)
-    val shape = RoundedCornerShape(50)
+    val shape = if (compact) RoundedCornerShape(PillLayout.C_CORNER.dp) else RoundedCornerShape(50)
     Box(modifier) {
         Row(
             Modifier.align(Alignment.CenterEnd)
@@ -345,12 +347,14 @@ fun MiniOverlay(kind: OverlayKind, compact: Boolean, alignWith: Collection<Overl
                 .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), shape)
                 .background(tint.copy(alpha = 0.14f * alpha), shape)
                 .border(1.dp, tint.copy(alpha = 0.6f * alpha), shape)
-                .padding(start = PillLayout.PAD_L.dp, end = PillLayout.PAD_R.dp),
+                .padding(start = (if (compact) PillLayout.C_PAD else PillLayout.PAD_L).dp, end = (if (compact) PillLayout.C_PAD else PillLayout.PAD_R).dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val gap = PillLayout.GAP.dp
-            Box(Modifier.size(TileLayout.BAR_W.dp, 16.dp).background(id, RoundedCornerShape(2.dp)))
-            Spacer(Modifier.width(gap))
+            val gap = (if (compact) PillLayout.C_GAP else PillLayout.GAP).dp
+            if (!compact) {
+                Box(Modifier.size(TileLayout.BAR_W.dp, 16.dp).background(id, RoundedCornerShape(2.dp)))
+                Spacer(Modifier.width(gap))
+            }
             Text(read.shape.name, Modifier.width(cols.name.dp), color = id, style = style(TileFont.Name, PillLayout.NAME), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
             Spacer(Modifier.width(gap))
             Row(Modifier.width(cols.value.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -360,10 +364,10 @@ fun MiniOverlay(kind: OverlayKind, compact: Boolean, alignWith: Collection<Overl
                 } else {
                     Text(
                         read.value, Modifier.width(cols.number.dp), color = tint, textAlign = TextAlign.End,
-                        style = style(TileFont.Hero, PillLayout.NUMBER), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible
+                        style = style(TileFont.Hero, PillLayout.numberSize(compact)), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible
                     )
-                    Spacer(Modifier.width(PillLayout.ARROWS_GAP.dp))
-                    TrendArrows(read.strength ?: 0.0, Modifier.size(PillLayout.ARROWS_W.dp, 18.dp), invert = read.invert)
+                    Spacer(Modifier.width((if (compact) PillLayout.C_ARROWS_GAP else PillLayout.ARROWS_GAP).dp))
+                    TrendArrows(read.strength ?: 0.0, Modifier.size((if (compact) PillLayout.C_ARROWS_W else PillLayout.ARROWS_W).dp, if (compact) 15.dp else 18.dp), invert = read.invert)
                     if (!compact && cols.unit > 0f && read.unit.isNotBlank()) {
                         Spacer(Modifier.width(PillLayout.UNIT_GAP.dp))
                         Text(read.unit, color = MonitorColors.label, style = style(TileFont.Plain, PillLayout.UNIT), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
@@ -380,9 +384,15 @@ fun MiniOverlay(kind: OverlayKind, compact: Boolean, alignWith: Collection<Overl
                     Text(v.value, color = v.color ?: MonitorColors.text, style = style(TileFont.Value, PillLayout.DETAIL_VALUE), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
                 }
             }
-            Spacer(Modifier.width(gap))
-            Box(Modifier.width(cols.word.dp), contentAlignment = Alignment.CenterEnd) {
-                read.word?.let { WordChip(it, style(TileFont.Word, PillLayout.WORD), PillLayout.WORD_PAD_X, alpha) }
+            if (cols.word > 0f) {
+                Spacer(Modifier.width(gap))
+                Box(Modifier.width(cols.word.dp), contentAlignment = Alignment.CenterEnd) {
+                    read.word?.let { w ->
+                        // Compact: the word in its level color, no chip around it (a pill inside a pill was the padding).
+                        if (compact) Text(w.text, color = levelColor(w.level), style = style(TileFont.Word, PillLayout.WORD), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+                        else WordChip(w, style(TileFont.Word, PillLayout.WORD), PillLayout.WORD_PAD_X, alpha)
+                    }
+                }
             }
         }
     }
