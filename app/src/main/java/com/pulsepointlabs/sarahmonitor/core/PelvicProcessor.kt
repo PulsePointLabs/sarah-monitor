@@ -69,8 +69,16 @@ data class PelvicSnapshot(
     val toneKpa: Double? = null,
     val livePulses: Int = 0,
     /** The expulsion pattern is showing. */
-    val expelling: Boolean = false
+    val expelling: Boolean = false,
+    /**
+     * 0.64: a reference learned from his own squeezes since the rest was set (no 5 s capture needed): the typical
+     * peak of his stronger contractions. Null until there are [PelvicProcessor.AUTO_REF_MIN] of them. The Kegel
+     * trainer uses it when no reference was captured by hand.
+     */
+    val autoReferenceKpa: Double? = null
 ) {
+    /** The reference to score against: one captured by hand wins, else the one learned from his squeezes. */
+    val bestReferenceKpa: Double? get() = referenceKpa ?: autoReferenceKpa
     /** Above-rest pressure only when it may be analyzed (null while previewing, calibrating or faulted). */
     val usableAboveRestKpa: Double? get() = aboveRestKpa?.takeIf { quality.usable }
 }
@@ -138,6 +146,8 @@ class PelvicProcessor {
     private var binCount = 0
     private var binStart: Long? = null
     private val history = ArrayDeque<PelvicPulse>()
+    /** 0.64: when the current rest was set; the auto reference only learns from squeezes after it. */
+    private var restSetAtMs = Long.MIN_VALUE
 
     @Synchronized
     fun reset() {
@@ -147,6 +157,7 @@ class PelvicProcessor {
         logging = false; fault = null; stabilizeUntilMs = null; autoRestFromMs = Long.MIN_VALUE; recoveredSince = null; rebased = false
         seat = Seat.Unknown; ambientSince = null; settle.clear(); highSteadySince = null
         bins.clear(); binValues.clear(); binUsable = 0; binCount = 0; binStart = null; history.clear()
+        restSetAtMs = Long.MIN_VALUE
     }
 
     /** The last [HISTORY_MS] in five-second bins plus the contractions in it (what Sarah reads). */
@@ -360,11 +371,14 @@ class PelvicProcessor {
             event(timestampMs, "capture_failed", "too few samples (${values.size})")
             return
         }
-        val mean = values.average()
-        val sd = sqrt(values.sumOf { (it - mean) * (it - mean) } / values.size)
+        // 0.64: a twitch or a cough inside the five seconds no longer fails the capture: the top and bottom tenth
+        // are left out, and the limit is a little looser (he found it finicky).
+        val trimmed = values.sorted().let { v -> val k = v.size / 10; v.subList(k, v.size - k) }
+        val mean = trimmed.average()
+        val sd = sqrt(trimmed.sumOf { (it - mean) * (it - mean) } / trimmed.size)
         when (kind) {
             CaptureKind.Rest -> {
-                if (sd > MAX_REST_NOISE_KPA) {
+                if (sd > CAPTURE_NOISE_KPA) {
                     message = "Rest wasn't steady (±${com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(sd)}). Relax and repeat."
                     event(timestampMs, "capture_failed", "rest not steady ±${com.pulsepointlabs.sarahmonitor.core.Pressure.record(sd)}")
                 } else {
@@ -372,6 +386,7 @@ class PelvicProcessor {
                     restNoise = sd
                     rebased = false
                     reference = null
+                    restSetAtMs = timestampMs
                     integrity.reset()
                     val cleared = fault
                     // Recapturing rest is the user recalibrating: a fault ends here, under their control.
@@ -488,9 +503,18 @@ class PelvicProcessor {
             quality = quality,
             logging = logging,
             sustained = holdS != null && holdS > MAX_CONTRACTION_S,
-            seat = seat
+            seat = seat,
+            autoReferenceKpa = autoReference(nowMs, threshold)
         )
     }
+
+    /**
+     * 0.64 auto reference: the median of the stronger half of his contractions in the last [AUTO_REF_WINDOW_MS]
+     * since the rest was set (rises of [MIN_PULSE_S]–[MAX_CONTRACTION_S], at least twice the hold threshold). A few
+     * deliberate squeezes are enough; it follows him as he tires or gets stronger. Pure on the stored pulses.
+     */
+    private fun autoReference(nowMs: Long, threshold: Double): Double? =
+        autoReferenceOf(history.filter { it.onsetMs >= restSetAtMs && nowMs - it.endMs <= AUTO_REF_WINDOW_MS }.map { it.peakKpa }, threshold)
 
     /**
      * Seating from pressure alone. Room pressure for [OUT_MS] = out or deflated. A rise from there = placing; once it
@@ -548,6 +572,7 @@ class PelvicProcessor {
         seat = Seat.Seated
         capturedRest = mean
         restNoise = sd
+        restSetAtMs = t
         rebased = false
         fault = null
         stabilizeUntilMs = null
@@ -594,6 +619,8 @@ class PelvicProcessor {
         const val CAPTURE_MS = 5_000L
         const val MIN_CAPTURE_SAMPLES = 25
         const val MAX_REST_NOISE_KPA = 0.25
+        /** A hand-captured rest may wobble this much (after trimming); the automatic seating keeps [MAX_REST_NOISE_KPA]. */
+        const val CAPTURE_NOISE_KPA = 0.35
         const val AUTO_REST_WINDOW_MS = 30_000L
         const val AUTO_REST_MIN_SAMPLES = 20
         const val RELEASE_MS = 200L
@@ -603,6 +630,18 @@ class PelvicProcessor {
          * anything longer is reported as sustained elevation (origin unknown). Exploratory boundary.
          */
         const val MAX_CONTRACTION_S = 30.0
+
+        /** 0.64 auto reference: squeezes this many, in the last ten minutes. */
+        const val AUTO_REF_MIN = 3
+        const val AUTO_REF_WINDOW_MS = 10 * 60_000L
+
+        /** The median of the stronger half of these contraction peaks (each at least twice [threshold]). Pure; tested. */
+        fun autoReferenceOf(peaks: List<Double>, threshold: Double): Double? {
+            val strong = peaks.filter { it >= threshold * 2 }.sortedDescending()
+            if (strong.size < AUTO_REF_MIN) return null
+            val top = strong.take(maxOf(AUTO_REF_MIN, (strong.size + 1) / 2))
+            return percentile(top, 0.5)
+        }
 
         fun percentile(values: List<Double>, p: Double): Double {
             val sorted = values.sorted()

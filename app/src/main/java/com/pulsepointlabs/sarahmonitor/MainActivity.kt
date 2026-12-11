@@ -183,12 +183,11 @@ class MainActivity : ComponentActivity() {
                     )
                     val notice by MonitorHub.notice.collectAsState()
                     com.pulsepointlabs.sarahmonitor.ui.NoticeHost(notice, MonitorHub::dismissNotice)
-                    // 0.53: the listening pill floats over every app; without that permission it shows in here instead.
-                    if (!com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings.canDraw(this@MainActivity)) {
-                        val wide = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600
-                        com.pulsepointlabs.sarahmonitor.overlay.ListeningPillHost(
-                            wide, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (wide) 32.dp else 96.dp)
-                        )
+                    // 0.64: inside the app the listening state lives in the top bar's Sarah button (see ListenButton);
+                    // the floating pill is only for when another app is in front.
+                    // Focus mode has no bar: the same small pill sits in the top corner, clear of the readings.
+                    if (com.pulsepointlabs.sarahmonitor.overlay.FocusModeNow.on.value) Box(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(10.dp)) {
+                        com.pulsepointlabs.sarahmonitor.overlay.ListeningInBar(labeled = true, height = 34.dp)
                     }
                     // Picture-in-picture: the chosen cards on top; the app keeps running underneath (sets, sessions, state).
                     val pip by com.pulsepointlabs.sarahmonitor.ui.PipSettings.active.collectAsState()
@@ -463,6 +462,7 @@ private fun MonitorScreen(
     var focusMode by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = focusMode) { focusMode = false }
     LaunchedEffect(focusMode) {
+        com.pulsepointlabs.sarahmonitor.overlay.FocusModeNow.on.value = focusMode
         val w = (context as? android.app.Activity)?.window ?: return@LaunchedEffect
         val bars = androidx.core.view.WindowCompat.getInsetsController(w, w.decorView)
         if (focusMode) {
@@ -887,6 +887,8 @@ private fun ListenButton(labeled: Boolean) {
         enabled -> MonitorColors.warn
         else -> MonitorColors.label
     }
+    // 0.64: while she's taking a note, the button itself shows it (the floating pill only shows over other apps now).
+    if (com.pulsepointlabs.sarahmonitor.overlay.ListeningInBar(labeled, BAR_BUTTON_H)) return
     val label = when {
         status.listening -> "Sarah listening"
         enabled -> "Sarah: on"

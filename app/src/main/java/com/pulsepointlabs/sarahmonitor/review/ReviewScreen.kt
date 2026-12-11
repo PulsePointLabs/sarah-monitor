@@ -271,7 +271,7 @@ fun ReviewScreen(
         // The set's own pressure from the recording (every sample), in the same units the set was scored in.
         val pts = remember(k, d.pelvic.size) {
             d.pelvic.filter { it.timestampMs in (k.startMs - 3_000L)..(k.endMs + 5_000L) }
-                .mapNotNull { p -> p.aboveRestKpa?.let { com.pulsepointlabs.sarahmonitor.kegel.KegelPoint(p.timestampMs, com.pulsepointlabs.sarahmonitor.kegel.KegelAnalysis.toValue(it, k.referenceKpa)) } }
+                .mapNotNull { p -> p.aboveRestKpa?.let { com.pulsepointlabs.sarahmonitor.kegel.KegelPoint(p.timestampMs, com.pulsepointlabs.sarahmonitor.kegel.KegelAnalysis.toValue(it - k.floorKpa, k.referenceKpa)) } }
         }
         com.pulsepointlabs.sarahmonitor.kegel.KegelSetReview(k, pts) { kegelDetail = null }
     }

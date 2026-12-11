@@ -10,16 +10,18 @@ import kotlinx.coroutines.flow.asStateFlow
  * stress: the stress coaching stays quiet, the stress readings say "Aroused" in pink, and Sarah's replies know it.
  *
  * It starts at his latest such words and lasts [HOLD_MS] from them; each new mention restarts it. He ends it by saying
- * so ("stopped watching", "turned it off", "done", "came"). A plan ("I'll masturbate later") doesn't start it, nor
+ * so ("stopped watching", "turned it off", "done", "came") or by saying he's doing something else now (0.64). Talk
+ * about the label itself ("stress says aroused") doesn't start it. A plan ("I'll masturbate later") doesn't start it, nor
  * does a negation ("not watching porn"). Pure apart from the [active] flow; unit-tested.
  */
 object ArousalContext {
-    const val HOLD_MS = 45 * 60_000L
+    /** 0.64: 30 minutes (was 45) from his latest words about it; with nothing newer it goes back to plain stress. */
+    const val HOLD_MS = 30 * 60_000L
 
     /** Arousal right now. Bare "masturbate" is a plan; the -ing form is now. */
     private val ON = Regex(
         "\\b(porn\\w*|adult (?:content|videos?|clips?|material|site)|x-?rated|nsfw|onlyfans|sex (?:video|scene|tape)s?|" +
-            "masturbating|jerking(?: off)?|stroking|edging|horny|turned on|aroused|my arousal|getting hard|hard[- ]?on|" +
+            "masturbating|jerking(?: off)?|stroking|edging|horny|turned on|aroused|getting hard|hard[- ]?on|" +
             "(?:have|got|getting) an erection|erection (?:is )?(?:building|forming|coming)|making out|foreplay|having sex)\\b",
         RegexOption.IGNORE_CASE
     )
@@ -30,6 +32,20 @@ object ArousalContext {
             "\\b(?:i )?(?:just )?(?:came|ejaculated|climaxed|finished off)\\b|\\b(?:soft|limp) (?:now|again)\\b",
         RegexOption.IGNORE_CASE
     )
+    /**
+     * 0.64: talking about the app's word isn't being aroused ("stress says aroused", "watching my arousal be
+     * considered stress"). A match right after one of these is ignored.
+     */
+    private val META = Regex("\\b(?:it says|it said|shows?|showing|showed|reads|considered|labell?ed|calls?|called|flagged|marked|stress|overlay|app|card)\\b[\\w\\s']{0,12}$", RegexOption.IGNORE_CASE)
+    /**
+     * 0.64: he says he's doing something else now ("I'm organizing the cottage", "back to work"): that's the new
+     * context, so it ends, unless the same sentence still says he's aroused.
+     */
+    private val MOVED_ON = Regex(
+        "\\b(?:i'?m|i am|now|back to)\\s+(?:now\\s+|just\\s+|back\\s+|going\\s+to\\s+)?(?:organiz|clean|cook|eat|work|driv|walk|shower|study|nap|sleep|go(?:ing)? to bed|" +
+            "do(?:ing)? (?:chores|laundry|dishes)|chores|laundry|dishes|teach|grad|cod|program|errand|shop)\\w*",
+        RegexOption.IGNORE_CASE
+    )
     private val NEGATION = Regex("\\b(?:not|never|no|isn'?t|aren'?t|wasn'?t|don'?t|didn'?t|won'?t|without)\\b[\\w\\s']{0,14}$", RegexOption.IGNORE_CASE)
 
     /** What one sentence of his says: true = aroused now, false = it ended, null = neither. */
@@ -37,8 +53,9 @@ object ArousalContext {
         var verdict: Boolean? = null
         text.split(Regex("(?<=[.!?])\\s+")).forEach { s ->
             if (OFF.containsMatchIn(s)) { verdict = false; return@forEach }
-            val m = ON.findAll(s).firstOrNull { !NEGATION.containsMatchIn(s.substring(0, it.range.first)) }
+            val m = ON.findAll(s).firstOrNull { val before = s.substring(0, it.range.first); !NEGATION.containsMatchIn(before) && !META.containsMatchIn(before) }
             if (m != null) verdict = true
+            else if (MOVED_ON.containsMatchIn(s)) verdict = false
         }
         return verdict
     }

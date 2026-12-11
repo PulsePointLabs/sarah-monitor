@@ -107,6 +107,23 @@ class TileLayoutTest {
         assertEquals("Approaching climax", TileLayout.pickWord("Approaching climax", "Approaching", wide.heroSize, wide.hero.w, measure))
     }
 
+    /** 0.64: the compact pill is only as wide as what it shows: no gap around a short number or a short word. */
+    @Test fun compactPillFitsItsContent() {
+        val name = measure("STRESS", PillLayout.NAME, TileFont.Name)
+        fun w(n: String, word: String) = PillLayout.compactWidth(name, measure(n, PillLayout.C_NUMBER, TileFont.Hero), true,
+            measure(word, PillLayout.WORD, TileFont.Word) + 2 * PillLayout.C_WORD_PAD, 0f)
+        val small = w("1", "Calm")
+        val big = w("100", "Elevated")
+        assertTrue("$small < $big", small < big)
+        // Nothing but the pieces and the fixed gaps.
+        val pieces = name + measure("1", PillLayout.C_NUMBER, TileFont.Hero) + PillLayout.C_ARROWS_GAP + PillLayout.C_ARROWS_W +
+            measure("Calm", PillLayout.WORD, TileFont.Word) + 2 * PillLayout.C_WORD_PAD
+        assertTrue(small - pieces <= 2 * PillLayout.C_PAD + 2 * PillLayout.C_GAP + 1f)
+        // ECG: the trace instead of the word.
+        assertTrue(PillLayout.compactWidth(name, 20f, true, 0f, PillLayout.C_WAVE_W) >= PillLayout.C_WAVE_W + 20f)
+        assertTrue("phone pill $big", big <= 180f)
+    }
+
     @Test fun pillsShareOneWidth() {
         val shapes = kinds.mapNotNull { TileShapes.of(it) }
         for (compact in listOf(false, true)) {

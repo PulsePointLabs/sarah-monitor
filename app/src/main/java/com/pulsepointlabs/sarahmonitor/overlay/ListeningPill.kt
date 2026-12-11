@@ -106,8 +106,10 @@ class ListeningOverlay(private val base: Context, private val scope: CoroutineSc
             }
         }
         scope.launch {
-            ListenState.state.collect { s ->
-                if (s.phase == Phase.Off) {
+            // 0.64: only over other apps. With Sarah Monitor on screen the top bar's Sarah button shows the same
+            // thing in place (the floating pill sat over the monitor's readings while he dictated).
+            kotlinx.coroutines.flow.combine(ListenState.state, OverlaySettings.appInFront) { s, front -> s to front }.collect { (s, front) ->
+                if (s.phase == Phase.Off || front) {
                     // Let it fade out first.
                     if (view != null && removing?.isActive != true) removing = scope.launch { delay(450L); hide() }
                 } else {
@@ -301,3 +303,63 @@ private fun PillRing(s: ListenState.State, fraction: Float, accent: Color, size:
         }
     }
 }
+
+
+/**
+ * 0.64: the pill's state inside the app, in the top bar's Sarah button (same height as the bar's buttons): the ring,
+ * then "Listening", the last seconds of a pause, "Saving…" or "Saved · Note". Tap while listening for more time.
+ * Null when there's nothing to show (the button shows its usual on/off look then).
+ */
+@Composable
+fun ListeningInBar(labeled: Boolean, height: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier): Boolean {
+    val s by ListenState.state.collectAsState()
+    val hf by com.pulsepointlabs.sarahmonitor.core.MonitorHub.handsFree.status.collectAsState()
+    if (s.phase == Phase.Off) return false
+    val left = if (s.phase == Phase.Listening) ListenState.secondsLeft(s.quietMs, s.needMs) else null
+    val fraction = if (s.phase == Phase.Listening) ListenState.ringFraction(s.quietMs, s.needMs) else 1f
+    val accent by animateColorAsState(
+        when (s.phase) {
+            Phase.Listening -> if (left != null && fraction < 0.4f) MonitorColors.warn else ClimaxPink
+            Phase.Heard, Phase.Done -> MonitorColors.good
+            else -> ClimaxPink
+        }, tween(250), label = "barPillColor"
+    )
+    val words = InBarWords.of(s, left)
+    val tap = remember { MutableInteractionSource() }
+    Row(
+        modifier.height(height).clip(RoundedCornerShape(8.dp))
+            .background(accent.copy(alpha = 0.16f)).border(1.dp, accent.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
+            .clickable(tap, indication = null, enabled = s.phase == Phase.Listening) { ListenState.keepListening() }
+            .padding(start = 6.dp, end = if (labeled) 10.dp else 6.dp)
+            .widthIn(max = if (labeled) 260.dp else 140.dp)
+            .semantics { contentDescription = "Sarah: " + words + " " + hf.message },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        PillRing(s, fraction, accent, 20.dp)
+        Text(if (labeled) words else InBarWords.short(s, left), color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    }
+    return true
+}
+
+/** The in-bar pill's words. Pure; tested. */
+object InBarWords {
+    fun of(s: ListenState.State, left: Double?): String = when (s.phase) {
+        Phase.Listening -> (if (s.answering) "Your answer" else "Listening") +
+            if (left != null && left <= 4.0) " · ${"%.0f".format(kotlin.math.ceil(left))} s · tap for more" else ""
+        Phase.Heard -> "Got it"
+        Phase.Working -> "Saving…"
+        Phase.Done -> ListenState.savedParts(s.doneText)?.first?.let { "Saved · $it" } ?: "Got it"
+        Phase.Off -> ""
+    }
+    /** Phone width: one word. */
+    fun short(s: ListenState.State, left: Double?): String = when (s.phase) {
+        Phase.Listening -> if (left != null && left <= 4.0) "${"%.0f".format(kotlin.math.ceil(left))} s" else "Listening"
+        Phase.Heard, Phase.Done -> "Saved"
+        Phase.Working -> "Saving"
+        Phase.Off -> ""
+    }
+}
+
+/** Whether the app is in focus mode (no top bar), for where the in-app listening pill goes. */
+object FocusModeNow { val on = androidx.compose.runtime.mutableStateOf(false) }

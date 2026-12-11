@@ -23,7 +23,9 @@ data class KegelRecord(
     val squeezes: List<Triple<Long, Long, Int>>,
     /** Reference hold and hold threshold at the time (kPa); null on sets saved before 0.25.1. */
     val referenceKpa: Double? = null,
-    val thresholdKpa: Double? = null
+    val thresholdKpa: Double? = null,
+    /** 0.64: the set's relaxed floor (kPa above rest) its squeezes were measured from; 0 on older sets. */
+    val floorKpa: Double = 0.0
 ) {
     /** A plain read of the set. */
     fun story(): String {
@@ -70,7 +72,8 @@ data class KegelRecord(
                     (0 until reps.length()).map { reps.getJSONObject(it) }.map { Triple(it.getInt("rep"), it.getInt("on_target_pct"), if (it.isNull("strength_pct")) null else it.getInt("strength_pct")) },
                     sq,
                     o.optDouble("reference_kpa").takeIf { !o.isNull("reference_kpa") && it.isFinite() },
-                    o.optDouble("threshold_kpa").takeIf { !o.isNull("threshold_kpa") && it.isFinite() }
+                    o.optDouble("threshold_kpa").takeIf { !o.isNull("threshold_kpa") && it.isFinite() },
+                    o.optDouble("floor_kpa", 0.0).takeIf { it.isFinite() } ?: 0.0
                 )
             }.getOrNull()
         }

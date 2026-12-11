@@ -296,6 +296,20 @@ object PillLayout {
 
     fun numberSize(compact: Boolean) = if (compact) C_NUMBER else NUMBER
 
+    /** 0.64: the word's label inside the compact pill: the full overlay's label, with tight sides. */
+    const val C_WORD_PAD = 5f
+    /** ECG's live trace in its compact pill. */
+    const val C_WAVE_W = 64f
+
+    /**
+     * 0.64 compact pill width from what it shows right now: name, number (+ arrows), the word's label or ECG's trace.
+     * No fixed columns, so no empty space around a short number or word. Pure; tested.
+     */
+    fun compactWidth(name: Float, number: Float, arrows: Boolean, word: Float, wave: Float): Float = ceil(
+        C_PAD + name + C_GAP + number + (if (arrows) C_ARROWS_GAP + C_ARROWS_W else 0f) +
+            (if (word > 0f) C_GAP + word else 0f) + (if (wave > 0f) C_GAP + wave else 0f) + C_PAD
+    )
+
     fun columns(shapes: List<TileShape>, compact: Boolean, measure: (String, Float, TileFont) -> Float): PillColumns {
         var name = 0f; var number = 0f; var value = 0f; var unit = 0f; var detail = 0f; var word = 0f
         for (s in shapes) {

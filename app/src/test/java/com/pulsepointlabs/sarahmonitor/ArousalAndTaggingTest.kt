@@ -38,6 +38,20 @@ class ArousalAndTaggingTest {
         assertNull(ArousalContext.state(listOf(t0 + 60_000 to "watching porn"), t0))
     }
 
+    /** 0.64: talking about the label isn't arousal, and saying he's doing something else ends it. */
+    @Test fun labelTalkAndNewActivity() {
+        assertNull(ArousalContext.read("Funny, the stress overlay says aroused right now"))
+        assertNull(ArousalContext.read("Interesting to see arousal considered stress here"))
+        assertEquals(true, ArousalContext.read("Reading and stroking a bit"))
+        assertEquals(false, ArousalContext.read("I'm organizing the kitchen now"))
+        assertEquals(true, ArousalContext.read("I'm back to watching porn while I clean up"))
+        val t0 = 1_000_000_000L
+        val said = listOf(t0 to "watching porn for a bit", t0 + 5 * 60_000 to "I'm cleaning the kitchen now")
+        assertNull(ArousalContext.state(said, t0 + 6 * 60_000))
+        assertNotNull(ArousalContext.state(said.take(1), t0 + 25 * 60_000))
+        assertNull(ArousalContext.state(said.take(1), t0 + 31 * 60_000))
+    }
+
     @Test fun stressReadsAsArousedWhenHeSaidSo() {
         assertEquals(StateWord.AROUSED, StateWords.stress(72, aroused = true)?.level)
         assertEquals("High", StateWords.stress(72, aroused = false)?.text)

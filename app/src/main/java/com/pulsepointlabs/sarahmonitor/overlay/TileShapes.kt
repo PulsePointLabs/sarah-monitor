@@ -37,7 +37,8 @@ object TileShapes {
         )
         OverlayKind.Stress -> TileShape(
             "STRESS", "0–100", "100", arrows = true, wordTemplate = "Elevated",
-            chips = StressChips.labels(c.tension).map { TileChip(it, "100") },
+            // 0.64: Moving reads a word (Still … Vigorous); it was sized for "100" and spilled out of its chip.
+            chips = StressChips.labels(c.tension).map { TileChip(it, StressChips.template(it)) },
             trend = TileTrend.Spark, pillChip = TileChip("HRV", "100")
         )
         OverlayKind.BloodPressure -> TileShape(
@@ -66,7 +67,7 @@ object TileShapes {
         )
         OverlayKind.Respiration -> TileShape(
             "BREATHING", "/min", "00", arrows = true, wordTemplate = "Very fast",
-            chips = listOf(TileChip("Pattern", "Shallow"), TileChip("Position", "Right side"), TileChip("Moving", "Vigorous"), TileChip("Strokes", "000/m")),
+            chips = listOf(TileChip("Pattern", "Shallow"), TileChip("Position", "Right side"), TileChip("Moving", StressChips.ACTIVITY_TEMPLATE), TileChip("Strokes", "000/m")),
             trend = TileTrend.Spark, pillChip = TileChip("Pattern", "Shallow")
         )
         OverlayKind.Emg -> TileShape(
@@ -92,6 +93,18 @@ object StressChips {
     val KEYS = listOf("hrv" to "HRV", "hr" to "Heart", "breath" to "Breath", "tension" to "Pelvic", "activity" to "Moving")
 
     fun labels(tension: Boolean): List<String> = KEYS.filter { tension || it.first != "tension" }.map { it.second }
+
+    /** The widest value a chip shows: numbers for the drivers, the longest activity word for Moving (same as Breathing's). */
+    fun template(label: String): String = when (label) { "Moving" -> ACTIVITY_TEMPLATE; "Pelvic" -> "100%"; else -> "100" }
+    val ACTIVITY_TEMPLATE: String = com.pulsepointlabs.sarahmonitor.core.Activity.entries.maxBy { it.label.length }.label
+
+    /** Still reads calm, moving reads amber (heart rate and breathing are partly exertion then), the same on every overlay. */
+    fun activityColor(a: com.pulsepointlabs.sarahmonitor.core.Activity?): androidx.compose.ui.graphics.Color? = when {
+        a == null -> null
+        a == com.pulsepointlabs.sarahmonitor.core.Activity.Still -> com.pulsepointlabs.sarahmonitor.ui.MonitorColors.good
+        a.moving -> com.pulsepointlabs.sarahmonitor.ui.MonitorColors.warn
+        else -> null
+    }
 
     /**
      * What a chip reads. Activity is context, never scored, so it reads what the strap says he's doing (0.63.1: the

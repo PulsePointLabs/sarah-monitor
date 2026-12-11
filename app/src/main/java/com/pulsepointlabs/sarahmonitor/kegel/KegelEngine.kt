@@ -69,7 +69,11 @@ data class KegelResult(
  * Runs a guided set against the clock and scores it from CIVET pressure (above rest, as % of the reference hold;
  * without a reference, the hold threshold counts as "on"). Pure: the caller supplies the time and pressure.
  */
-class KegelSession(val routine: KegelRoutine, val reps: Int, val holdS: Double, val restS: Double, val startMs: Long) {
+class KegelSession(
+    val routine: KegelRoutine, val reps: Int, val holdS: Double, val restS: Double, val startMs: Long,
+    /** 0.64: the reference for the whole set, fixed when it starts (captured by hand or learned), so scoring never changes rules mid-set. */
+    val setReferenceKpa: Double? = null
+) {
     val steps = routine.steps(reps, holdS, restS)
     private val boundaries = steps.runningFold(0.0) { acc, s -> acc + s.seconds }
     val totalS: Double = boundaries.last()
@@ -77,6 +81,22 @@ class KegelSession(val routine: KegelRoutine, val reps: Int, val holdS: Double, 
     private val strength = mutableMapOf<Int, MutableList<Double>>()
     private var relaxGood = 0
     private var relaxN = 0
+
+    /**
+     * 0.64: the set's own relaxed level, kPa above rest, re-read from every Relax (and the Get ready) step: his resting
+     * pressure drifts a little over a set (posture, the probe settling), and a squeeze counts from where he actually
+     * rests now, not from where he rested when the sensor seated. Starts at 0 (the rest).
+     */
+    var floorKpa = 0.0; private set
+    private var floorStep = -1
+    private val floorVals = mutableListOf<Double>()
+    /** Samples skipped because he was moving (a shift reads as a squeeze); shown, never scolded. */
+    var movedSamples = 0; private set
+    var keptSamples = 0; private set
+    var movingNow = false; private set
+
+    /** The reference in use: the set's own (fixed at its start), else the one given with the sample. */
+    fun reference(given: Double?): Double? = setReferenceKpa?.takeIf { it > 0.3 } ?: given?.takeIf { it > 0.3 }
 
     data class Now(val index: Int, val step: KegelStep, val stepProgress: Double, val remainingS: Double, val done: Boolean)
 
@@ -90,17 +110,37 @@ class KegelSession(val routine: KegelRoutine, val reps: Int, val holdS: Double, 
         return Now(i, step, (into / step.seconds).coerceIn(0.0, 1.0), step.seconds - into, false)
     }
 
-    /** Feed a pressure sample (kPa above rest) taken at [nowMs]. */
-    fun sample(nowMs: Long, aboveRestKpa: Double?, referenceKpa: Double?, thresholdKpa: Double) {
+    /** This sample above the set's relaxed floor. */
+    fun aboveFloor(aboveRestKpa: Double): Double = aboveRestKpa - floorKpa
+
+    /**
+     * Feed a pressure sample (kPa above rest) taken at [nowMs]. [moveMg]: the strap's movement over the last second;
+     * at [MOVING_MG] or more the sample isn't scored (shifting on the table pushes the probe like a squeeze does).
+     */
+    fun sample(nowMs: Long, aboveRestKpa: Double?, referenceKpa: Double?, thresholdKpa: Double, moveMg: Double? = null) {
         val n = at(nowMs)
         if (n.done || aboveRestKpa == null) return
         val s = n.step
-        val pct = referenceKpa?.takeIf { it > 0.3 }?.let { aboveRestKpa / it * 100 }
+        movingNow = moveMg != null && moveMg >= MOVING_MG
+        if (movingNow) { if (s.kind != StepKind.Ready) movedSamples++; return }
+        if (s.kind != StepKind.Ready) keptSamples++
+        // The relaxed floor: the low end of each settled relax step, set when the step ends (so a relax is scored
+        // against the floor before it, and a drift is followed from the next squeeze on).
+        if (floorStep != n.index) {
+            // Inside the noise (half the hold threshold) it stays at the rest: only a real drift moves it.
+            if (floorVals.size >= 10) floorKpa = com.pulsepointlabs.sarahmonitor.core.PelvicProcessor.percentile(floorVals, 0.2)
+                .let { if (kotlin.math.abs(it) < thresholdKpa * 0.5) 0.0 else it }.coerceIn(-FLOOR_LIMIT_KPA, FLOOR_LIMIT_KPA)
+            floorVals.clear(); floorStep = n.index
+        }
+        if ((s.kind == StepKind.Relax || s.kind == StepKind.Ready) && n.stepProgress >= 0.4) floorVals += aboveRestKpa
+        val rel = aboveFloor(aboveRestKpa)
+        val ref = reference(referenceKpa)
+        val pct = ref?.let { rel / it * 100 }
         when (s.kind) {
             StepKind.Squeeze, StepKind.Hold -> {
                 if (n.stepProgress < 0.15 && s.kind == StepKind.Hold) return // give time to get there
                 val target = s.targetPct ?: 50
-                val on = if (pct != null) pct >= target * 0.7 else aboveRestKpa >= thresholdKpa
+                val on = if (pct != null) pct >= target * 0.7 else rel >= thresholdKpa
                 val (a, b) = onTarget[s.rep] ?: (0 to 0)
                 onTarget[s.rep] = (a + if (on) 1 else 0) to (b + 1)
                 pct?.let { strength.getOrPut(s.rep) { mutableListOf() } += it }
@@ -108,10 +148,17 @@ class KegelSession(val routine: KegelRoutine, val reps: Int, val holdS: Double, 
             StepKind.Relax, StepKind.PushOut -> {
                 if (n.stepProgress < 0.3) return
                 relaxN++
-                if (aboveRestKpa < thresholdKpa * 0.6) relaxGood++
+                if (rel < thresholdKpa * 0.6) relaxGood++
             }
             StepKind.Ready -> Unit
         }
+    }
+
+    companion object {
+        /** One second of strap movement at this level is a shift, not a squeeze (squeezes ran 7–12 mg, shifts 45+). */
+        const val MOVING_MG = 45.0
+        /** The floor follows drift up to this far from the rest; past it the sensor needs a new rest. */
+        const val FLOOR_LIMIT_KPA = 4.0
     }
 
     /** Each step's wall-clock window (for the review graph). */
@@ -129,13 +176,17 @@ class KegelSession(val routine: KegelRoutine, val reps: Int, val holdS: Double, 
     }
 
     /** Everything about this set as JSON, frozen onto its event so the review can rebuild it. */
-    fun toJson(r: KegelResult, stoppedEarly: Boolean, referenceKpa: Double? = null, thresholdKpa: Double? = null): JSONObject = JSONObject()
+    fun toJson(r: KegelResult, stoppedEarly: Boolean, referenceKpa: Double? = null, thresholdKpa: Double? = null, source: String? = null): JSONObject = JSONObject()
         .put("reference_kpa", referenceKpa ?: JSONObject.NULL).put("threshold_kpa", thresholdKpa ?: JSONObject.NULL)
         .put("routine", routine.name).put("routine_label", routine.label).put("reps", reps).put("hold_s", holdS).put("rest_s", restS)
         .put("start_ms", startMs).put("score", r.score).put("strength_pct", r.avgPctOfRef ?: JSONObject.NULL).put("relax_pct", r.relaxQualityPct ?: JSONObject.NULL)
         .put("stopped_early", stoppedEarly)
+        .put("floor_kpa", floorKpa).put("reference_source", source ?: referenceSourceOf(referenceKpa))
+        .put("moved_pct", if (movedSamples + keptSamples == 0) 0 else movedSamples * 100 / (movedSamples + keptSamples))
         .put("rep_scores", JSONArray().apply { repScores().forEach { put(JSONObject().put("rep", it.rep).put("on_target_pct", it.onTargetPct).put("strength_pct", it.avgPctOfRef ?: JSONObject.NULL)) } })
         .put("steps", JSONArray().apply { stepWindows().forEach { (s, a, b) -> put(JSONObject().put("kind", s.kind.name).put("rep", s.rep).put("target_pct", s.targetPct ?: JSONObject.NULL).put("start_ms", a).put("end_ms", b)) } })
+
+    private fun referenceSourceOf(given: Double?): String = if (reference(given) != null) "given" else "none"
 
     fun repScores(): List<RepScore> = onTarget.keys.sorted().map { r ->
         val (a, b) = onTarget[r]!!

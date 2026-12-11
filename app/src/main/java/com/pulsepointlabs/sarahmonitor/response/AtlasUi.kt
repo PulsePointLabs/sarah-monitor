@@ -52,6 +52,8 @@ import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
@@ -87,6 +89,8 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -422,6 +426,8 @@ private fun RegionView(key: String, live: List<AnatomyLog.Finding>, captions: Ma
                 color = MonitorColors.label, fontSize = 13.sp
             )
             val here = current?.let(onPhoto).orEmpty()
+            // 0.64: Sarah reads the findings here out loud (name and what it is, in number order).
+            if (mine.isNotEmpty()) ReadAloud("the findings in ${region.label}", { (here + mine.filter { it !in here }.asReversed()).flatMap { FindingSpeech.parts(it, full = false) } })
             if (here.isNotEmpty()) {
                 SectionTitle("On this photo")
                 here.forEach { f -> FindingRow(f, lit == f.id, { lit = if (lit == f.id) null else f.id }, { deleting = f.id }, { editing = f.id }, { viewing = f.id }) }
@@ -664,6 +670,7 @@ private fun FindingView(f: AnatomyLog.Finding, live: List<AnatomyLog.Finding>, o
                     WriteUpSection("Compared with your baseline", f.versus)
                     problem?.let { Text(it, color = MonitorColors.warn, fontSize = 13.sp) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ReadAloud("this write-up", { FindingSpeech.parts(f, full = true) })
                         if (f.pin != null) Pill(if (busy) "Sarah's writing…" else if (f.exam.isBlank()) "Have Sarah write it up" else "Rewrite", !busy) {
                             if (!busy) { busy = true; problem = null; scope.launch { if (AnatomyExam.writeUp(context, f, ResponseSettings.model.value.id) == null) problem = "Couldn't write it up: ${AnatomyExam.problem}"; busy = false } }
                         }
@@ -923,6 +930,7 @@ private fun FocusView(photos: List<String>, start: Int, live: List<AnatomyLog.Fi
                         modifier = Modifier.background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 5.dp))
                     FocusButton(Icons.Default.ChevronRight, "Later photo") { index = (index + 1) % photos.size }
                 }
+                if (findings.isNotEmpty()) ReadAloudRound { findings.flatMap { FindingSpeech.parts(it, full = false) } }
                 FocusButton(if (bubbles) Icons.Default.ChatBubbleOutline else Icons.Default.ChatBubbleOutline, if (bubbles) "Hide the labels" else "Show the labels", on = bubbles) { bubbles = !bubbles }
                 FocusButton(if (rings) Icons.Default.Visibility else Icons.Default.VisibilityOff, if (rings) "Hide the circles" else "Show the circles", on = rings) { rings = !rings }
             }
@@ -936,4 +944,89 @@ private fun FocusButton(icon: androidx.compose.ui.graphics.vector.ImageVector, l
     Box(Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = if (on) 0.55f else 0.3f)).border(1.dp, Color.White.copy(alpha = if (on) 0.3f else 0.1f), CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, contentDescription = label, tint = if (on) Color.White else Color.White.copy(alpha = 0.5f), modifier = Modifier.size(24.dp))
     }
+}
+
+
+// ---------------------------------------------------------------- Read aloud (0.64) ---------------------------
+
+/**
+ * What Sarah reads for a finding, one piece per paragraph (her HD voice takes about 4,000 characters a line): its
+ * number and name, what it is and where it stands, and with [full] her whole write-up. Pure; tested.
+ */
+internal object FindingSpeech {
+    fun parts(f: AnatomyLog.Finding, full: Boolean): List<String> {
+        val head = (f.n?.let { "Number $it. " } ?: "") + f.label.trim().trimEnd('.') + ". " +
+            AnatomyLog.youText(f.detail).trim().let { if (it.isBlank()) "" else it.trimEnd('.') + ". " } +
+            "Status: ${f.status.label.lowercase()}." + if (f.concern) " Worth showing a clinician." else ""
+        if (!full) return listOf(head.trim())
+        return listOf(head.trim()) + listOf("The exam" to f.exam, "Compared with typical anatomy" to f.typical, "Compared with your baseline" to f.versus)
+            .filter { it.second.isNotBlank() }
+            .flatMap { (t, b) -> chunks("$t. " + AnatomyLog.youText(b).trim()) }
+    }
+
+    /** Splits a long paragraph at sentence ends so no piece passes [MAX] characters. */
+    fun chunks(text: String, max: Int = MAX): List<String> {
+        if (text.length <= max) return listOf(text)
+        val out = mutableListOf<String>(); val cur = StringBuilder()
+        text.split(Regex("(?<=[.!?])\\s+")).forEach { s ->
+            if (cur.isNotEmpty() && cur.length + s.length + 1 > max) { out += cur.toString(); cur.clear() }
+            if (cur.isNotEmpty()) cur.append(' ')
+            cur.append(s.take(max))
+        }
+        if (cur.isNotEmpty()) out += cur.toString()
+        return out
+    }
+
+    const val MAX = 3_500
+}
+
+/** One reading at a time, app-wide: a second tap (or another speaker button) stops it. */
+private object Reader {
+    val job = mutableStateOf<kotlinx.coroutines.Job?>(null)
+    val owner = mutableStateOf<String?>(null)
+    fun stop() { job.value?.cancel(); job.value = null; owner.value = null; com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.hush() }
+    fun read(scope: kotlinx.coroutines.CoroutineScope, key: String, parts: List<String>, onProblem: (String) -> Unit) {
+        stop()
+        owner.value = key
+        job.value = scope.launch {
+            try {
+                for (p in parts) com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.say(p, urgent = true)?.let { onProblem(it); return@launch }
+            } finally { if (owner.value == key) { owner.value = null; job.value = null } }
+        }
+    }
+}
+
+@Composable
+private fun rememberReader(key: String, parts: () -> List<String>): Pair<Boolean, () -> Unit> {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val reading = Reader.owner.value == key
+    androidx.compose.runtime.DisposableEffect(key) { onDispose { if (Reader.owner.value == key) Reader.stop() } }
+    return reading to {
+        if (reading) Reader.stop()
+        else Reader.read(scope, key, parts()) { why -> android.widget.Toast.makeText(context, "Sarah can't read it right now: $why", android.widget.Toast.LENGTH_LONG).show() }
+    }
+}
+
+/** "Read aloud" with a speaker; "Stop reading" while she reads. */
+@Composable
+private fun ReadAloud(what: String, parts: () -> List<String>) {
+    val (reading, toggle) = rememberReader(what, parts)
+    Row(
+        Modifier.heightIn(min = 36.dp).clip(RoundedCornerShape(18.dp)).background(if (reading) ClimaxPink else ClimaxPink.copy(alpha = 0.08f))
+            .border(1.dp, ClimaxPink.copy(alpha = if (reading) 1f else 0.6f), RoundedCornerShape(18.dp))
+            .clickable(onClick = toggle).padding(horizontal = 12.dp)
+            .semantics { contentDescription = if (reading) "Stop reading" else "Read $what aloud" },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(if (reading) Icons.Default.Stop else Icons.Default.VolumeUp, contentDescription = null, tint = if (reading) MonitorColors.background else ClimaxPink, modifier = Modifier.size(20.dp))
+        Text(if (reading) "Stop reading" else "Read aloud", color = if (reading) MonitorColors.background else ClimaxPink, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/** The same, as a round button on the full-screen photo. */
+@Composable
+private fun ReadAloudRound(parts: () -> List<String>) {
+    val (reading, toggle) = rememberReader("this photo", parts)
+    FocusButton(if (reading) Icons.Default.Stop else Icons.Default.VolumeUp, if (reading) "Stop reading" else "Read these findings aloud", on = true, onClick = toggle)
 }

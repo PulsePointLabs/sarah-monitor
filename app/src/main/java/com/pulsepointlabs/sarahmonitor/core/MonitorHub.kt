@@ -163,6 +163,9 @@ object MonitorHub {
     private val strokes = StrokeDetector()
     /** Movement, posture and chest-wall breathing from the strap accelerometer (0.49). */
     private val bodyMotion = BodyMotion()
+    /** 0.64: the strap's movement over the last second (mg), or null without a live strap. For the Kegel trainer. */
+    fun moveNowMg(now: Long = System.currentTimeMillis()): Double? =
+        bodyMotion.recentMoveMg?.takeIf { kotlin.math.abs(now - bodyMotion.recentAtMs) <= 10_000L }
     private val _motion = MutableStateFlow<MotionRead?>(null)
     /** What he's doing and how he's positioned, refreshed once a second; null without the accelerometer. */
     val motion: StateFlow<MotionRead?> = _motion

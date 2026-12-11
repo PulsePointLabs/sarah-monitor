@@ -61,6 +61,12 @@ class BodyMotion(private val rateHz: Double = 25.0) {
     var motion: MotionRead? = null; private set
     /** Movement of the latest sample, mg (gravity and breathing taken out). */
     var lastMoveMg = 0.0; private set
+    /** 0.64: movement over the last second, mg, and when (the 10 s read is too slow to tell a shift from a squeeze). */
+    private val shortT = ArrayDeque<Long>()
+    private val shortV = ArrayDeque<Double>()
+    private var shortSum = 0.0
+    val recentMoveMg: Double? get() = if (shortV.isEmpty()) null else shortSum / shortV.size
+    val recentAtMs: Long get() = shortT.lastOrNull() ?: Long.MIN_VALUE
     var breath: ChestBreath? = null; private set
 
     fun reset() {
@@ -68,6 +74,7 @@ class BodyMotion(private val rateHz: Double = 25.0) {
         moveT.clear(); moveV.clear(); moveSum = 0.0; gT.clear(); gV.clear(); gSum.fill(0.0)
         brT.clear(); brV.clear(); brMove.clear(); decim = 0; lastT = Long.MIN_VALUE; lastRun = 0L; warm = 0
         motion = null; breath = null; lastPosture = null; postureSince = 0L; lastMoveMg = 0.0
+        shortT.clear(); shortV.clear(); shortSum = 0.0
     }
 
     /** One sample. Returns the latest read (refreshed once a second). */
@@ -89,6 +96,8 @@ class BodyMotion(private val rateHz: Double = 25.0) {
         // The high-pass needs about a second to settle after a start.
         val move = if (warm < rateHz.toInt()) { warm++; 0.0 } else sqrt(m2)
         lastMoveMg = move
+        shortT.addLast(ms); shortV.addLast(move); shortSum += move
+        while (ms - shortT.first() > SHORT_WINDOW_MS) { shortT.removeFirst(); shortSum -= shortV.removeFirst() }
         moveT.addLast(ms); moveV.addLast(move); moveSum += move
         while (ms - moveT.first() > MOVE_WINDOW_MS) { moveT.removeFirst(); moveSum -= moveV.removeFirst() }
         gT.addLast(ms); gV.addLast(a); for (k in 0..2) gSum[k] += a[k]
@@ -132,6 +141,7 @@ class BodyMotion(private val rateHz: Double = 25.0) {
 
     companion object {
         const val MOVE_WINDOW_MS = 10_000L
+        const val SHORT_WINDOW_MS = 1_000L
         const val GRAVITY_WINDOW_MS = 4_000L
         const val BREATH_WINDOW_MS = 40_000L
         const val BREATH_HZ = 5.0

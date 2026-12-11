@@ -266,6 +266,65 @@ private fun WordChip(word: StateWord, style: TextStyle, padX: Float, alpha: Floa
     )
 }
 
+/**
+ * 0.64 minimized pill (every screen): NAME, the number and its arrows, then the state word in its colored label, the
+ * same label the full overlay uses. Each piece is only as wide as what it shows right now, so a "1" doesn't sit in a
+ * box made for "100" and "Calm" doesn't sit in one made for "Elevated" (the gaps he saw either side of the number).
+ * ECG shows a short live trace in place of the word.
+ */
+@Composable
+private fun CompactPill(read: Live, modifier: Modifier, measure: (String, Float, TileFont) -> Float, onWidth: (Int) -> Unit) {
+    val density = LocalDensity.current
+    val alpha = LocalPanelAlpha.current
+    fun style(font: TileFont, size: Float) = tileStyle(font, size, density)
+    val word = read.word?.takeIf { !read.ecg }
+    val heroText = if (read.shape.heroIsWord) (read.short ?: read.value) else read.value
+    val nameW = measure(read.shape.name, PillLayout.NAME, TileFont.Name)
+    val numberW = if (read.shape.heroIsWord) measure(heroText, PillLayout.WORD_HERO, TileFont.HeroWord) else measure(heroText, PillLayout.C_NUMBER, TileFont.Hero)
+    val wordW = word?.let { measure(it.text, PillLayout.WORD, TileFont.Word) + 2 * PillLayout.C_WORD_PAD } ?: 0f
+    val arrows = !read.shape.heroIsWord && read.shape.arrows
+    val widthDp = PillLayout.compactWidth(nameW, numberW, arrows, wordW, if (read.ecg) PillLayout.C_WAVE_W else 0f)
+    val px = with(density) { widthDp.dp.roundToPx() }
+    LaunchedEffect(px) { onWidth(px) }
+    val tint by animateColorAsState(read.valueColor, tween(800), label = "pill")
+    val id by animateColorAsState(read.id, tween(600), label = "pillId")
+    val shape = RoundedCornerShape(PillLayout.C_CORNER.dp)
+    val gap = PillLayout.C_GAP.dp
+    Box(modifier) {
+        Row(
+            Modifier.align(Alignment.CenterEnd)
+                .wrapContentWidth(align = Alignment.End, unbounded = true)
+                .width(widthDp.dp)
+                .fillMaxHeight()
+                .background(MonitorColors.panel.copy(alpha = MonitorColors.panel.alpha * alpha), shape)
+                .background(tint.copy(alpha = 0.14f * alpha), shape)
+                .border(1.dp, tint.copy(alpha = 0.6f * alpha), shape)
+                .padding(horizontal = PillLayout.C_PAD.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(read.shape.name, color = id, style = style(TileFont.Name, PillLayout.NAME), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+            Spacer(Modifier.width(gap))
+            Text(
+                heroText, color = tint, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible,
+                style = if (read.shape.heroIsWord) style(TileFont.HeroWord, PillLayout.WORD_HERO) else style(TileFont.Hero, PillLayout.C_NUMBER)
+            )
+            if (arrows) {
+                Spacer(Modifier.width(PillLayout.C_ARROWS_GAP.dp))
+                TrendArrows(read.strength ?: 0.0, Modifier.size(PillLayout.C_ARROWS_W.dp, 15.dp), invert = read.invert)
+            }
+            word?.let { w ->
+                Spacer(Modifier.width(gap))
+                WordChip(w, style(TileFont.Word, PillLayout.WORD), PillLayout.C_WORD_PAD, alpha)
+            }
+            if (read.ecg) {
+                Spacer(Modifier.width(gap))
+                val samples by MonitorHub.h10.ecgSamples.collectAsState()
+                EcgSweep(samples, Modifier.size(PillLayout.C_WAVE_W.dp, (PillLayout.C_HEIGHT - 8).dp).clip(RoundedCornerShape(4.dp)))
+            }
+        }
+    }
+}
+
 /** Along the bottom: the trend line (in its level colors), Phase's arousal over its phase colors, or the live ECG. */
 @Composable
 private fun TrendStrip(read: Live, color: Color, modifier: Modifier) {
@@ -327,6 +386,7 @@ fun MiniOverlay(kind: OverlayKind, compact: Boolean, alignWith: Collection<Overl
     val measure = rememberMeasure()
     val density = LocalDensity.current
     val alpha = LocalPanelAlpha.current
+    if (compact) { CompactPill(read, modifier, measure, onWidth); return }
     // Compact (0.63.4): each pill only as wide as its own name, number and longest word (HR no longer carries
     // STRESS's width); it still never changes width as its readings change, and a stack keeps its right edges.
     val shapes = (if (compact) listOf(kind) else (alignWith + kind).distinct()).mapNotNull { TileShapes.of(it, ctx) }
@@ -480,7 +540,7 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
                 chips = StressChips.KEYS.associate { (key, label) ->
                     // 0.60: the reading itself (HRV ms, bpm, breaths a minute), colored by its push on stress.
                     val c = slots.firstOrNull { it.key == key }
-                    label to ChipValue(StressChips.text(key, c, st.activity), if (key == "activity") null else StateWords.stress(c?.score).color())
+                    label to ChipValue(StressChips.text(key, c, st.activity), if (key == "activity") StressChips.activityColor(st.activity) else StateWords.stress(c?.score).color())
                 },
                 series = recent.values(Metric.Stress), band = { v -> levelColor(StateWords.stress(v.safeInt())!!.level) }
             )
@@ -588,7 +648,7 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
                         else -> ChipValue("Free")
                     },
                     "Position" to ChipValue(mo?.posture?.label ?: "--"),
-                    "Moving" to ChipValue(mo?.activity?.label ?: "--"),
+                    "Moving" to ChipValue(mo?.activity?.label ?: "--", StressChips.activityColor(mo?.activity)),
                     "Strokes" to ChipValue(r.strokesPerMin?.let { if (r.stroking == true) "${it.roundToInt()}/m" else "pause" } ?: "--")
                 ),
                 series = series, band = { v -> levelColor(StateWords.breathing(v)!!.level) }

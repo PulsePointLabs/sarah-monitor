@@ -106,6 +106,7 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
     val scope = rememberCoroutineScope()
     var detail by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     // The set's pressure, kept so the detailed review opens the moment it ends.
+    // 0.64: kept in kPa above the set's floor and turned into % once the set ends, with the reference it ended on.
     val setPoints = remember { androidx.compose.runtime.mutableStateListOf<KegelPoint>() }
     var lastSet by remember { mutableStateOf<Pair<KegelRecord, List<KegelPoint>>?>(null) }
     var reviewing by remember { mutableStateOf(false) }
@@ -120,8 +121,9 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
         val wasAuto = autoSession
         autoSession = false
         val p = MonitorHub.pelvic.value
-        val json = s.toJson(r, early, p.referenceKpa, p.thresholdKpa)
-        KegelRecord.fromJson("live", json, at)?.let { lastSet = it to setPoints.toList() }
+        val ref = s.reference(p.bestReferenceKpa)
+        val json = s.toJson(r, early, ref, p.thresholdKpa, KegelRef.source(p, s))
+        KegelRecord.fromJson("live", json, at)?.let { lastSet = it to setPoints.map { q -> KegelPoint(q.t, KegelAnalysis.toValue(q.v, ref)) } }
         if (MonitorHub.session.value != null) {
             MonitorHub.markEvent(
                 at, setOf("activity"), "Kegels: ${r.routine.label}, ${r.reps} reps, score ${r.score}" + if (early) " (stopped early)" else "",
@@ -139,10 +141,10 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
         while (true) {
             now = System.currentTimeMillis()
             val p = MonitorHub.pelvic.value
-            s.sample(now, p.aboveRestKpa, p.referenceKpa, p.thresholdKpa)
+            s.sample(now, p.aboveRestKpa, p.bestReferenceKpa, p.thresholdKpa, MonitorHub.moveNowMg(now))
             // Keep every new pressure sample of the set (10/s) for the review.
             val lastT = setPoints.lastOrNull()?.t ?: (s.startMs - 3_000L)
-            p.trace.forEach { q -> if (q.timestampMs > lastT) q.aboveRestKpa?.let { setPoints += KegelPoint(q.timestampMs, KegelAnalysis.toValue(it, p.referenceKpa)) } }
+            p.trace.forEach { q -> if (q.timestampMs > lastT) q.aboveRestKpa?.let { setPoints += KegelPoint(q.timestampMs, s.aboveFloor(it)) } }
             val n = s.at(now)
             if (n.index != lastIndex) {
                 lastIndex = n.index
@@ -186,7 +188,7 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
             MonitorHub.startSession(com.pulsepointlabs.sarahmonitor.session.SessionCategory.Kegel, "Kegels · ${routine.label} · $clock")
             autoSession = true
         }
-        session = KegelSession(routine, reps, hold, rest, System.currentTimeMillis())
+        session = KegelSession(routine, reps, hold, rest, System.currentTimeMillis(), MonitorHub.pelvic.value.bestReferenceKpa)
     }
 
     val running = session != null
@@ -201,19 +203,13 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
         }
     }
     val calibrationPanel: @Composable () -> Unit = {
-        Column(Modifier.width(340.dp).padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                when {
-                    pelvic.pressureKpa == null -> "CIVET not connected"
-                    // 0.59: the sensor seats itself; until it has, a reference can't be taken.
-                    pelvic.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Out -> "Sensor not in. Put it in and inflate it."
-                    pelvic.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Settling -> "Settling. Hold still a few seconds."
-                    pelvic.referenceKpa == null -> "Seated. Rest is set. Squeeze for a reference hold."
-                    else -> "Reference ${com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(pelvic.referenceKpa)} · rest ${pelvic.restSource.name.lowercase()}"
-                },
-                color = MonitorColors.text, fontSize = 13.sp
-            )
-            pelvic.capture?.let { Text(it.message, color = MonitorColors.warn, fontSize = 13.sp) }
+        // 0.64: calibration runs itself. Rest sets when the sensor seats; the reference learns from his squeezes
+        // (or from the set's own first squeezes). The 5 s captures are still here, by hand, for when he wants them.
+        Column(Modifier.width(360.dp).padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            KegelRef.lines(pelvic).forEach { (t, warn) -> Text(t, color = if (warn) MonitorColors.warn else MonitorColors.text, fontSize = 14.sp) }
+            pelvic.message?.takeIf { pelvic.capture == null && (it.startsWith("Rest") || it.startsWith("Reference") || it.startsWith("Hold")) }?.let { Text(it, color = MonitorColors.label, fontSize = 13.sp) }
+            pelvic.capture?.let { Text(it.message + " " + "%.0f".format(kotlin.math.ceil(it.remainingS)) + " s", color = MonitorColors.warn, fontSize = 13.sp) }
+            Text("Set by hand", color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             ChoiceChip("Capture rest (5 s relaxed)", false, relaxColor) { MonitorHub.startPelvicCapture(CaptureKind.Rest) }
             ChoiceChip("Capture reference (5 s squeeze)", false, relaxColor) { MonitorHub.startPelvicCapture(CaptureKind.Reference) }
         }
@@ -239,7 +235,7 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
         }
         val panels: @Composable () -> Unit = {
             PanelButton(androidx.compose.material.icons.Icons.Default.Tune, "Setup", squeezeColor) { setupPanel() }
-            PanelButton(androidx.compose.material.icons.Icons.Default.Compress, "Calibrate", if (pelvic.referenceKpa == null) MonitorColors.warn else relaxColor) { calibrationPanel() }
+            PanelButton(androidx.compose.material.icons.Icons.Default.Compress, "Calibrate", if (KegelRef.needsAttention(pelvic)) MonitorColors.warn else relaxColor) { calibrationPanel() }
             PanelButton(androidx.compose.material.icons.Icons.Default.ShowChart, "Progress", MonitorColors.rmssd) { Box(Modifier.width(380.dp).padding(horizontal = 8.dp)) { HistoryCard() } }
         }
         if (!running && !focusOnly) BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -262,7 +258,7 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
         )
         val s = session
         val n = s?.at(now)
-        val livePct = pelvic.aboveRestKpa?.let { a -> pelvic.referenceKpa?.takeIf { it > 0.3 }?.let { a / it * 100 } ?: (a / pelvic.thresholdKpa * 50) }
+        val livePct = KegelRef.livePct(pelvic, s)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             // As big as fits, never wider or taller than the space.
             BreathingRing(n?.step, n?.stepProgress ?: 0.0, n?.remainingS, livePct, Modifier.size(minOf(maxWidth, maxHeight)))
@@ -271,6 +267,8 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
         Column(Modifier.fillMaxWidth().widthIn(max = 620.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (s != null && n != null) {
                 Text(kegelCoach(n.step, livePct), color = if (n.step.kind in setOf(StepKind.Squeeze, StepKind.Hold)) squeezeColor else relaxColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                // 0.64: a shift reads like a squeeze, so those moments aren't scored. Said plainly, no advice.
+                if (s.movingNow) Text("Moving: this moment isn't scored", color = MonitorColors.label, fontSize = 14.sp)
                 RepDots(s, n.step.rep)
                 val (onTarget, strength, relax) = s.soFar()
                 val left = (s.totalS - (now - s.startMs) / 1000.0).coerceAtLeast(0.0)
@@ -280,7 +278,7 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
                     LiveStat("Relax", relax?.let { "$it%" }, relaxColor, Modifier.weight(1f))
                     LiveStat("Left", "${(left / 60).toInt()}:${"%02d".format((left % 60).toInt())}", MonitorColors.text, Modifier.weight(1f))
                 }
-                LiveTrace(pelvic, n.step.targetPct, Modifier.fillMaxWidth().height(54.dp))
+                LiveTrace(pelvic, s, n.step.targetPct, Modifier.fillMaxWidth().height(54.dp))
                 ChoiceChip("■ Stop", false, MonitorColors.alarm) { finish(s, System.currentTimeMillis(), early = true) }
             } else {
                 Text(
@@ -327,12 +325,12 @@ private fun LiveStat(label: String, value: String?, color: Color, modifier: Modi
 
 /** The last 20 s of squeeze (% of reference) with the current target as a dashed line. */
 @Composable
-private fun LiveTrace(p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot, targetPct: Int?, modifier: Modifier) {
+private fun LiveTrace(p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot, s: KegelSession, targetPct: Int?, modifier: Modifier) {
     val pts = p.trace.takeLast(400)
     Canvas(modifier.background(MonitorColors.panel, RoundedCornerShape(8.dp)).border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(8.dp))) {
         val end = pts.lastOrNull()?.timestampMs ?: return@Canvas
         val start = end - 20_000L
-        fun pct(a: Double) = p.referenceKpa?.takeIf { it > 0.3 }?.let { a / it * 100 } ?: (a / p.thresholdKpa * 50)
+        fun pct(a: Double) = KegelRef.pct(s.aboveFloor(a), s.reference(p.bestReferenceKpa), p.thresholdKpa)
         fun y(v: Double) = size.height - (v / 120.0).toFloat().coerceIn(0f, 1f) * (size.height - 6f) - 3f
         targetPct?.let { t ->
             drawLine(MonitorColors.warn, Offset(0f, y(t.toDouble())), Offset(size.width, y(t.toDouble())), 1.5f,
@@ -465,14 +463,14 @@ internal fun DetailTrainer(
     onFocus: () -> Unit, onStop: () -> Unit, modifier: Modifier
 ) {
     val n = s.at(now)
-    val ref = pelvic.referenceKpa?.takeIf { it > 0.3 }
-    val livePct = pelvic.aboveRestKpa?.let { a -> ref?.let { a / it * 100 } ?: (a / pelvic.thresholdKpa * 50) }
+    val ref = s.reference(pelvic.bestReferenceKpa)
+    val livePct = KegelRef.livePct(pelvic, s)
     // Squeezes so far, measured the same way as the review (recomputed once a second).
     val tick = now / 1000
     val soFar = remember(tick) {
         val json = s.toJson(s.result(now), false, ref, pelvic.thresholdKpa)
         val rec = KegelRecord.fromJson("live", json, now)
-        val pts = pelvic.trace.mapNotNull { q -> q.aboveRestKpa?.let { KegelPoint(q.timestampMs, KegelAnalysis.toValue(it, ref)) } }
+        val pts = pelvic.trace.mapNotNull { q -> q.aboveRestKpa?.let { KegelPoint(q.timestampMs, KegelAnalysis.toValue(s.aboveFloor(it), ref)) } }
         rec?.let { KegelAnalysis.contractions(it, pts).filter { c -> c.startMs <= now } } ?: emptyList()
     }
     val (onTarget, strength, relax) = s.soFar()
@@ -636,5 +634,46 @@ private fun HistoryCard() {
             byRoutine.entries.joinToString("   ") { (k, v) -> "${k.label}: best ${v.maxOf { it.score }}" },
             color = MonitorColors.label, fontSize = 12.sp
         )
+    }
+}
+
+
+/**
+ * 0.64: one place for the reference and the live squeeze: a reference captured by hand wins, then the one learned
+ * from his squeezes (fixed for a set when it starts); the squeeze counts from the set's relaxed floor. Pure; tested.
+ */
+internal object KegelRef {
+    fun pct(rel: Double, ref: Double?, threshold: Double): Double = ref?.takeIf { it > 0.3 }?.let { rel / it * 100 } ?: (rel / threshold * 50)
+
+    fun livePct(p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot, s: KegelSession?): Double? =
+        p.aboveRestKpa?.let { a -> pct(s?.aboveFloor(a) ?: a, s?.reference(p.bestReferenceKpa) ?: p.bestReferenceKpa, p.thresholdKpa) }
+
+    fun source(p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot, s: KegelSession?): String = when {
+        s?.setReferenceKpa == null -> "none"
+        p.referenceKpa != null -> "captured"
+        else -> "learned"
+    }
+
+    /** Amber only when something needs him: the sensor isn't seated or there's no rest. A missing reference learns itself. */
+    fun needsAttention(p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot): Boolean =
+        p.pressureKpa == null || p.restKpa == null || p.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Out || p.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Settling
+
+    /** The calibration panel's lines, plain words, with whether each wants attention. */
+    fun lines(p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot): List<Pair<String, Boolean>> {
+        val u = com.pulsepointlabs.sarahmonitor.core.Pressure::withUnit
+        if (p.pressureKpa == null) return listOf("CIVET not connected" to true)
+        val rest = when {
+            p.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Out -> "Sensor not in. Put it in and inflate it; rest sets itself." to true
+            p.seat == com.pulsepointlabs.sarahmonitor.core.Seat.Settling -> "Settling. Rest sets itself in a few seconds." to true
+            p.restKpa == null -> "No rest yet." to true
+            p.restSource == com.pulsepointlabs.sarahmonitor.core.RestSource.Captured -> "Rest ${u(p.restKpa)}, set automatically or by hand." to false
+            else -> "Rest ${u(p.restKpa)} (following the resting level)." to false
+        }
+        val ref = when {
+            p.referenceKpa != null -> "Reference ${u(p.referenceKpa)}, captured by hand." to false
+            p.autoReferenceKpa != null -> "Reference ${u(p.autoReferenceKpa)}, learned from your squeezes." to false
+            else -> "Reference: learns itself from your first few squeezes (the next set uses it). Nothing to press." to false
+        }
+        return listOf(rest, ref, "During a set the starting point follows your relaxed level, and moments you're moving aren't scored." to false)
     }
 }

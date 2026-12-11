@@ -18,4 +18,13 @@ class StressChipsTest {
         assertEquals("--", StressChips.text("hrv", StressComponent("hrv", "HRV", null, "", "62 ms"), Activity.Still))
         assertEquals("--", StressChips.text("breath", null, Activity.Still))
     }
+
+    /** 0.64: every chip is sized for what it really shows (Moving said "Vigorous" in a box made for "100"). */
+    @Test fun chipTemplatesFitTheirValues() {
+        val stress = TileShapes.of(OverlayKind.Stress)!!.chips.associate { it.label to it.template }
+        Activity.entries.forEach { assert(it.label.length <= stress.getValue("Moving").length) { "Moving: ${it.label}" } }
+        assertEquals(TileShapes.of(OverlayKind.Respiration)!!.chips.first { it.label == "Moving" }.template, stress["Moving"])
+        assert("100%".length <= stress.getValue("Pelvic").length)
+        listOf("HRV", "Heart", "Breath").forEach { assert("100".length <= stress.getValue(it).length) }
+    }
 }
