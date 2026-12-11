@@ -50,8 +50,11 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -338,7 +341,7 @@ fun PhotosPage(onBack: () -> Unit) {
     }
     val shown = when (filter) { 1 -> photos.filter { it.anatomical }; 2 -> photos.filter { !it.anatomical }; else -> photos }
     Column(Modifier.fillMaxSize().background(MonitorColors.background)) {
-        PageHeader("Photos", "${photos.size} sent to Sarah · kept on this phone", onBack)
+        PageHeader("Photos", "${photos.size} sent to Sarah · copied to your PC", onBack)
         // On a wide screen the filters and the grid share one centered column.
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { Column(Modifier.widthIn(max = 1100.dp).fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -519,19 +522,26 @@ fun BodyAtlasPage(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
     var scope by remember { mutableStateOf(all.filter { it.removed == null }.maxByOrNull { it.t }?.let { AnatomyLog.region(it.region)?.scope } ?: AnatomyLog.Scope.Body) }
     var open by remember { mutableStateOf<String?>(null) }
     var viewing by remember { mutableStateOf<Pair<List<ViewerPhoto>, Int>?>(null) }
+    /** 0.62: a photo sent from here, for the open region (or none picked yet). */
+    var shooting by remember { mutableStateOf(false) }
     if (onBack != null) BackHandler { if (open != null) open = null else onBack() }
     val captions = remember(version) { SarahMemory.all().filter { it.photos.isNotEmpty() }.flatMap { l -> l.photos.map { it to l } }.toMap() }
     fun photo(name: String) = captions[name].let { l -> ViewerPhoto(name, l?.t ?: name.substringBefore('-').toLongOrNull() ?: 0L, l?.text.orEmpty(), true) }
     val sums = remember(all, scope) { AnatomyLog.summaries(all, scope) }
     val onFile = all.count { it.removed == null }
+    /** The region a photo from here is for: the one open, or on a wide screen the one shown beside the list. */
+    var shownRegion by remember { mutableStateOf<String?>(null) }
     Column(modifier.background(MonitorColors.background)) {
         if (onBack != null) PageHeader("Head to toe", if (onFile == 0) "Nothing on file yet" else "$onFile finding${if (onFile == 1) "" else "s"} on file", { if (open != null) open = null else onBack() })
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             AnatomyLog.Scope.entries.forEach { s -> Pill(s.label, scope == s) { scope = s; open = null } }
+            Spacer(Modifier.weight(1f))
+            AddPhotoButton { shooting = true }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 840.dp
             val shownKey = open ?: if (wide) sums.filter { it.latest != null }.maxByOrNull { it.latest!!.t }?.region?.key else null
+            SideEffect { shownRegion = shownKey }
             val list: @Composable (Modifier) -> Unit = { m ->
                 LazyColumn(m, contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (onFile == 0) item {
@@ -564,6 +574,20 @@ fun BodyAtlasPage(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
         }
     }
     viewing?.let { (p, i) -> AnnotatedViewer(p, i) { viewing = null } }
+    if (shooting) SarahPhotoDialog({ shooting = false }, SarahPhotos.Kind.Anatomical, shownRegion?.let { AnatomyLog.region(it) }?.takeIf { it.scope == scope }, fromAtlas = true, scope = scope)
+}
+
+/** Camera button on Head to toe: the photo goes to Sarah for the region on screen (or the exam, when none is). */
+@Composable
+private fun AddPhotoButton(onClick: () -> Unit) {
+    Row(
+        Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(20.dp)).background(ClimaxPink.copy(alpha = 0.12f))
+            .border(1.dp, ClimaxPink.copy(alpha = 0.6f), RoundedCornerShape(20.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(androidx.compose.material.icons.Icons.Default.PhotoCamera, contentDescription = "Send Sarah a photo for head to toe", tint = ClimaxPink, modifier = Modifier.size(18.dp))
+        Text("Add photo", color = ClimaxPink, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
 }
 
 @Composable
@@ -629,8 +653,11 @@ private fun RegionDetail(modifier: Modifier, key: String, all: List<AnatomyLog.F
                     Column(Modifier.weight(1f)) {
                         Text(label + " · " + dayOf(photo(name).t), color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp))
                         val img = rememberPhoto(name, 900)
-                        Box(Modifier.fillMaxWidth().aspectRatio(0.8f).clip(RoundedCornerShape(10.dp)).background(MonitorColors.panel).clickable { onView(viewer, photos.indexOf(name)) }) {
+                        val there = SarahPhotos.file(LocalContext.current, name).exists()
+                        Box(Modifier.fillMaxWidth().aspectRatio(0.8f).clip(RoundedCornerShape(10.dp)).background(MonitorColors.panel).clickable { if (there) onView(viewer, photos.indexOf(name)) }, contentAlignment = Alignment.Center) {
                             img?.let { AnnotatedImage(it, mine.filter { f -> f.pin?.photo == name }, Modifier.fillMaxSize(), crop = true) }
+                            // Photos from before 0.62 lived only on the phone; a reinstall lost them (the findings were kept).
+                            if (!there) Text("Photo not on this phone", color = MonitorColors.dim, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(8.dp))
                         }
                     }
                 }

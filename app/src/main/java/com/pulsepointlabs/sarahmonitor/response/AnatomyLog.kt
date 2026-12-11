@@ -14,7 +14,8 @@ import org.json.JSONObject
  * focused external pelvic and genital one, findings kept in their anatomical home, baseline kept apart from what's
  * active); none of its code or wording is used.
  *
- * Kept on the phone (anatomy_findings.json, no pictures) and copied to the home base with his other records.
+ * Kept on the phone (anatomy_findings.json) and copied to the home base with his other records; since 0.62 the photos
+ * go to the home base too, and a reinstalled phone gets both back.
  */
 object AnatomyLog {
     enum class Scope(val label: String) { Body("Head to toe"), Pelvic("Pelvic & genital") }
@@ -103,6 +104,17 @@ object AnatomyLog {
         if (list.isEmpty()) return
         _findings.value = _findings.value + list
         save()
+    }
+
+    /** 0.62: findings the home base kept (after a reinstall), added where this phone doesn't have their id. */
+    @Synchronized
+    fun mergeFromHome(a: JSONArray): Int {
+        val have = _findings.value.map { it.id }.toHashSet()
+        val add = fromJson(a).filter { it.id !in have }
+        if (add.isEmpty()) return 0
+        _findings.value = (_findings.value + add).sortedBy { it.t }
+        save()
+        return add.size
     }
 
     /** Takes a finding out (it stays in the file, marked). */

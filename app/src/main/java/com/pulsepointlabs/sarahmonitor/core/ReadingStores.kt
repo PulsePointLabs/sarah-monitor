@@ -128,6 +128,9 @@ abstract class JsonListStore<T>(context: Context, fileName: String) {
         return fresh.size
     }
 
+    /** 0.62: readings the home base kept (after a reinstall), added where they're missing. */
+    fun mergeJson(a: JSONArray): Int = addAll((0 until a.length()).mapNotNull { runCatching { fromJson(a.getJSONObject(it)) }.getOrNull() })
+
     @Synchronized
     fun remove(item: T) {
         val next = _items.value.filterNot { sameReading(it, item) }

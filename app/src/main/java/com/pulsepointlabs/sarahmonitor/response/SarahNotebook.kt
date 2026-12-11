@@ -76,6 +76,17 @@ object SarahNotebook {
         return names + words
     }
 
+    /** 0.62: entries the home base kept (after a reinstall), added where this phone doesn't have their id. */
+    @Synchronized
+    fun mergeFromHome(a: JSONArray): Int {
+        val have = _entries.value.map { it.id }.toHashSet()
+        val add = fromJson(a).filter { it.id !in have }
+        if (add.isEmpty()) return 0
+        _entries.value = (_entries.value + add).sortedBy { it.t }
+        save(); teachEars()
+        return add.size
+    }
+
     private fun teachEars() = com.pulsepointlabs.sarahmonitor.session.SpeechVocab.set(vocabulary())
 
     fun setLessonsOn(on: Boolean) { _lessonsOn.value = on; prefs?.edit()?.putBoolean("lessons_on", on)?.apply() }

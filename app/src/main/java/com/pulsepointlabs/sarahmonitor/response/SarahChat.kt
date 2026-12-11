@@ -87,6 +87,26 @@ object SarahMemory {
         _version.value++
     }
 
+    /**
+     * 0.62: the conversation the home base kept, after a reinstall: lines this phone doesn't have (same time, same
+     * speaker) are put back in order, the last 90 days. Photo lines get their photos back when the PC knew them.
+     */
+    @Synchronized
+    fun restore(more: List<Line>): Int {
+        val have = lines.map { it.t to it.who }.toHashSet()
+        val cutoff = System.currentTimeMillis() - KEEP_MS
+        val add = more.filter { it.t >= cutoff && (it.t to it.who) !in have }.map { l ->
+            if (l.photos.isEmpty()) l else l.copy(text = l.text.replace(PHOTO_PREFIX, ""))
+        }
+        if (add.isEmpty()) return 0
+        val next = (lines + add).sortedBy { it.t }.takeLast(MAX)
+        lines.clear(); lines.addAll(next)
+        save()
+        _version.value++
+        return add.size
+    }
+    private val PHOTO_PREFIX = Regex("^\\[Sent you (a photo|\\d+ photos), (anatomical|general)\\] ?")
+
     /** Everything kept (90 days), oldest first: what the chat shows. */
     @Synchronized
     fun all(): List<Line> = lines.toList()

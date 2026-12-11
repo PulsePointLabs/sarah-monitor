@@ -69,7 +69,7 @@ fun SarahPhotoButton(labeled: Boolean, height: Dp) {
         Icon(androidx.compose.material.icons.Icons.Default.PhotoCamera, contentDescription = "Send Sarah a photo", tint = c, modifier = Modifier.size(18.dp))
         if (labeled) Text("Photo", color = c, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
-    if (open) SarahPhotoDialog { open = false }
+    if (open) SarahPhotoDialog(onDismiss = { open = false })
 }
 
 /**
@@ -78,8 +78,8 @@ fun SarahPhotoButton(labeled: Boolean, height: Dp) {
  * he can answer her follow-up right there, or open the full chat.
  */
 @Composable
-fun SarahPhotoDialog(onDismiss: () -> Unit) {
-    val draft = remember { PhotoDraft() }
+fun SarahPhotoDialog(onDismiss: () -> Unit, kind: SarahPhotos.Kind = SarahPhotos.Kind.General, region: AnatomyLog.Region? = null, fromAtlas: Boolean = false, scope: AnatomyLog.Scope = AnatomyLog.Scope.Body) {
+    val draft = remember { PhotoDraft().apply { this.kind = kind } }
     var sentAt by remember { mutableStateOf<Long?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     val (openCamera, openGallery) = rememberPhotoPickers(draft) { problem = it }
@@ -96,7 +96,7 @@ fun SarahPhotoDialog(onDismiss: () -> Unit) {
         ) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (sentAt != null) { SarahAvatar(32.dp); Spacer(Modifier.width(10.dp)) }
-                Text(if (sentAt == null) "Send Sarah photos" else "Sarah", color = MonitorColors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(if (sentAt != null) "Sarah" else if (fromAtlas) "Photo for ${region?.label?.lowercase() ?: scope.label.lowercase()}" else "Send Sarah photos", color = MonitorColors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 if (sentAt != null) Text(
                     "Open chat", color = ClimaxPink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable { draft.discard(); onDismiss(); SarahThread.show() }.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -107,6 +107,10 @@ fun SarahPhotoDialog(onDismiss: () -> Unit) {
                 )
             }
             val since = sentAt
+            if (since == null && fromAtlas) Text(
+                "Sarah circles and numbers what she sees, compares it with what's on file, and files it under the right region.",
+                color = MonitorColors.label, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.padding(horizontal = 16.dp)
+            )
             if (since != null) MiniThread(since, Modifier.fillMaxWidth().heightIn(max = 440.dp).padding(horizontal = 10.dp))
             else if (draft.files.isEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BigChoice("Take a photo", Icons.Default.PhotoCamera, Modifier.weight(1f), openCamera)
@@ -118,10 +122,20 @@ fun SarahPhotoDialog(onDismiss: () -> Unit) {
                 draft = draft,
                 placeholder = if (since == null) "Add a note (optional)" else "Reply to Sarah",
                 background = MonitorColors.panel,
+                initialText = if (fromAtlas) atlasNote(region, scope) else "",
+                defaultKind = kind,
                 onSent = { if (sentAt == null) sentAt = System.currentTimeMillis() - 1 }
             )
         }
     }
+}
+
+/** What a head-to-toe photo says to Sarah unless he changes it: which exam and which region it's for. */
+fun atlasNote(region: AnatomyLog.Region?, scope: AnatomyLog.Scope = AnatomyLog.Scope.Body): String = when {
+    region == null && scope == AnatomyLog.Scope.Pelvic -> "For the pelvic & genital exam."
+    region == null -> "For head to toe."
+    region.scope == AnatomyLog.Scope.Pelvic -> "For the pelvic & genital exam: ${region.label.lowercase()}."
+    else -> "For head to toe: ${region.label.lowercase()}."
 }
 
 @Composable

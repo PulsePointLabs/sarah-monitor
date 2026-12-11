@@ -60,6 +60,10 @@ object HomeBase {
     private val quick = http.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).build()
     private val JSON = "application/json; charset=utf-8".toMediaType()
     private val BYTES = "application/octet-stream".toMediaType()
+    private val JPEG = "image/jpeg".toMediaType()
+    /** Photos and the restore: big transfers over a slow link get longer. */
+    private val slow = http.newBuilder().readTimeout(180, TimeUnit.SECONDS).build()
+    private const val RESTORED = "restored_062"
 
     @Synchronized
     fun load(c: Context, appScope: CoroutineScope) {
@@ -152,8 +156,12 @@ object HomeBase {
                     val ok = runCatching { sendSession(s, fp) }.onFailure { failed++ }.getOrDefault(false)
                     if (ok) sent++
                 }
+                // A fresh install gets back what the PC kept before it sends anything of its own.
+                if (!p.getBoolean(RESTORED, false)) runCatching { restore() }.onSuccess { p.edit().putBoolean(RESTORED, true).apply() }
+                    .onFailure { status.value = "Couldn't get everything back from the home base yet; trying again next time." }
                 pushMemory()
                 pushRecords()
+                pushPhotos()
                 pushStrap()
                 pushCrash()
                 lastSyncAt.value = System.currentTimeMillis(); p.edit().putLong("last_sync", lastSyncAt.value!!).apply()
@@ -193,7 +201,8 @@ object HomeBase {
         while (true) {
             val lines = SarahMemory.between(since + 1, Long.MAX_VALUE).take(400)
             if (lines.isEmpty()) return
-            val a = JSONArray(lines.map { JSONObject().put("t", it.t).put("who", it.who).put("text", it.forSarah()).put("tag", it.tag ?: "") })
+            val a = JSONArray(lines.map { JSONObject().put("t", it.t).put("who", it.who).put("text", it.forSarah()).put("tag", it.tag ?: "")
+                .apply { if (it.photos.isNotEmpty()) put("photos", JSONArray(it.photos)) } })
             post("/v1/memory", JSONObject().put("lines", a))
             since = lines.last().t
             p.edit().putLong("memory_t", since).apply()
@@ -210,6 +219,56 @@ object HomeBase {
             runCatching { call(Request.Builder().url(base() + "/v1/records/$name").put(f.asRequestBody(JSON))) }
                 .onSuccess { p.edit().putString("rec_$name", sha).apply() }
         }
+    }
+
+    /** 0.62: Sarah's photos, each sent once, so a reinstall or a new phone gets them back. */
+    private fun pushPhotos() {
+        val p = prefs ?: return
+        val sent = p.getStringSet("photos_sent", emptySet()).orEmpty().toMutableSet()
+        val files = com.pulsepointlabs.sarahmonitor.response.SarahPhotos.dir(app).listFiles { f -> f.name.endsWith(".jpg") }?.sortedBy { it.name } ?: return
+        for (f in files) {
+            if (f.name in sent) continue
+            if (runCatching { call(Request.Builder().url(base() + "/v1/photos/${f.name}").put(f.asRequestBody(JPEG)), slow) }.isFailure) break
+            sent += f.name
+            p.edit().putStringSet("photos_sent", HashSet(sent)).apply()
+        }
+    }
+
+    /**
+     * 0.62: once per install, before sending anything: what the PC kept comes back to the phone. Records are merged
+     * (nothing on the phone is replaced), photos this phone doesn't have are downloaded, and the last 90 days of
+     * conversation are put back. Throws if any part fails, so it's tried again on the next sync.
+     */
+    private fun restore() {
+        status.value = "Getting your records and photos back from the home base…"
+        fun items(name: String) = JSONObject(get("/v1/records/$name")).optJSONArray("items") ?: JSONArray()
+        com.pulsepointlabs.sarahmonitor.core.MonitorHub.bp.mergeJson(items("bp_readings.json"))
+        com.pulsepointlabs.sarahmonitor.core.MonitorHub.glucose.mergeJson(items("glucose_readings.json"))
+        com.pulsepointlabs.sarahmonitor.core.MonitorHub.body.mergeJson(items("body_readings.json"))
+        com.pulsepointlabs.sarahmonitor.core.MonitorHub.spo2.mergeJson(items("spo2_readings.json"))
+        com.pulsepointlabs.sarahmonitor.response.SarahNotebook.mergeFromHome(items(com.pulsepointlabs.sarahmonitor.response.SarahNotebook.FILE))
+        com.pulsepointlabs.sarahmonitor.response.AnatomyLog.mergeFromHome(items(com.pulsepointlabs.sarahmonitor.response.AnatomyLog.FILE))
+        val dir = com.pulsepointlabs.sarahmonitor.response.SarahPhotos.dir(app)
+        val names = JSONObject(get("/v1/photos")).optJSONArray("names") ?: JSONArray()
+        val sent = prefs?.getStringSet("photos_sent", emptySet()).orEmpty().toMutableSet()
+        for (i in 0 until names.length()) {
+            val name = names.getString(i)
+            if (!Regex("^[0-9]{10,16}-[A-Za-z0-9]{1,12}\\.jpg$").matches(name)) continue
+            val f = File(dir, name)
+            if (!f.exists()) slow.newCall(auth(Request.Builder().url(base() + "/v1/photos/$name").get()).build()).execute().use { r ->
+                if (!r.isSuccessful) error("photo $name: ${r.code}")
+                val tmp = File(dir, "$name.part"); r.body!!.byteStream().use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
+                if (!tmp.renameTo(f)) { tmp.delete(); error("photo $name not saved") }
+            }
+            sent += name
+        }
+        prefs?.edit()?.putStringSet("photos_sent", HashSet(sent))?.apply()
+        val from = System.currentTimeMillis() - 90 * 86_400_000L
+        val a = JSONObject(get("/v1/memory?from=$from", slow)).optJSONArray("lines") ?: JSONArray()
+        com.pulsepointlabs.sarahmonitor.response.SarahMemory.restore((0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+            com.pulsepointlabs.sarahmonitor.response.SarahMemory.Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null },
+                o.optJSONArray("photos")?.let { ph -> (0 until ph.length()).map { ph.getString(it) } } ?: emptyList())
+        })
     }
 
     /** 0.54: the strap log, a file a day, each sent again whenever it has grown. */

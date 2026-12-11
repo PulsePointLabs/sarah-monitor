@@ -94,8 +94,23 @@ class Server(val archive: Archive, val devices: Devices, val brain: Brain, val v
                 val a = json(ex).optJSONArray("lines") ?: JSONArray()
                 var added = 0
                 for (i in 0 until a.length()) { val o = a.getJSONObject(i)
-                    if (archive.memory.add(Memory.Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null }))) added++ }
+                    if (archive.memory.add(Memory.lineOf(o))) added++ }
                 send(ex, 200, JSONObject().put("added", added).put("total", archive.memory.size()).put("lastT", archive.memory.last()?.t ?: 0))
+            }
+            // 0.62: what a freshly installed phone gets back.
+            p == listOf("memory") && method == "GET" -> {
+                val from = query(ex)["from"]?.toLongOrNull() ?: 0L
+                send(ex, 200, JSONObject().put("lines", JSONArray(archive.memory.between(from, Long.MAX_VALUE).takeLast(3_000).map(Memory::json))))
+            }
+            p.size == 2 && p[0] == "records" && method == "GET" -> {
+                if (p[1] !in Archive.RECORDS) return send(ex, 404, JSONObject().put("error", "no such record"))
+                send(ex, 200, JSONObject().put("items", archive.record(p[1])))
+            }
+            p == listOf("photos") && method == "GET" -> send(ex, 200, JSONObject().put("names", JSONArray(archive.photoNames())))
+            p.size == 2 && p[0] == "photos" && method == "PUT" -> { archive.putPhoto(p[1], ex.requestBody.readBytes()); send(ex, 200, JSONObject().put("ok", true)) }
+            p.size == 2 && p[0] == "photos" && method == "GET" -> {
+                val f = archive.photo(p[1]) ?: return send(ex, 404, JSONObject().put("error", "no such photo"))
+                ex.responseHeaders.add("Content-Type", "image/jpeg"); ex.sendResponseHeaders(200, f.length()); ex.responseBody.use { o -> f.inputStream().use { it.copyTo(o) } }
             }
             p.size == 2 && p[0] == "records" && method == "PUT" -> { archive.putRecord(p[1], ex.requestBody.readBytes()); send(ex, 200, JSONObject().put("ok", true)) }
             p.size == 2 && p[0] == "strap" && method == "PUT" -> { archive.putStrap(p[1], ex.requestBody.readBytes()); send(ex, 200, JSONObject().put("ok", true)) }

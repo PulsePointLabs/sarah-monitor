@@ -44,7 +44,11 @@ enum class PipShape(val label: String, val w: Int, val h: Int) { Wide("Wide", 16
 object PipSettings {
     private const val PREFS = "sarahmonitor_pip"
     const val MAX_CARDS = 4
-    val cards = MutableStateFlow(listOf(CardType.HeartRate, CardType.Pelvic))
+    /** 0.62: heart rate, stress and HRV to start (pelvic was a "Not set up" half of the window without the CIVET). */
+    val cards = MutableStateFlow(listOf(CardType.HeartRate, CardType.Stress, CardType.Hrv))
+    /** 0.62: the card chooser is open (the toolbar button, or "Cards" on the picture-in-picture window). */
+    val chooser = MutableStateFlow(false)
+    const val ACTION_CARDS = "com.pulsepointlabs.sarahmonitor.PIP_CARDS"
     val shape = MutableStateFlow(PipShape.Wide)
     val autoEnter = MutableStateFlow(false)
     /** True while the app is showing as a picture-in-picture window. */
@@ -68,15 +72,32 @@ object PipSettings {
     fun setShape(c: Context, s: PipShape) { shape.value = s; save(c) }
     fun setAuto(c: Context, on: Boolean) { autoEnter.value = on; save(c) }
 
-    fun params(): PictureInPictureParams {
+    fun params(c: Context? = null): PictureInPictureParams {
         val s = shape.value
         val b = PictureInPictureParams.Builder().setAspectRatio(Rational(s.w, s.h))
+        // 0.62: a "Cards" button on the window (tap it once to see it): opens the app full size with the chooser.
+        c?.let { ctx ->
+            val pi = android.app.PendingIntent.getActivity(ctx, 7, cardsIntent(ctx), android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+            b.setActions(listOf(android.app.RemoteAction(android.graphics.drawable.Icon.createWithResource(ctx, android.R.drawable.ic_menu_edit), "Cards", "Change what's shown", pi)))
+        }
         if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(autoEnter.value).setSeamlessResizeEnabled(true)
         return b.build()
     }
 
     /** Starts picture-in-picture now. */
-    fun enter(activity: Activity): Boolean = runCatching { activity.enterPictureInPictureMode(params()) }.getOrDefault(false)
+    fun enter(activity: Activity): Boolean = runCatching { activity.enterPictureInPictureMode(params(activity)) }.getOrDefault(false)
+
+    /** Back to the full app (from the window), optionally with the card chooser open. */
+    fun cardsIntent(c: Context) = android.content.Intent(c, com.pulsepointlabs.sarahmonitor.MainActivity::class.java)
+        .setAction(ACTION_CARDS).addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    fun fullApp(c: Context, chooseCards: Boolean) {
+        chooser.value = chooseCards
+        runCatching { c.startActivity(android.content.Intent(c, com.pulsepointlabs.sarahmonitor.MainActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)) }
+    }
+
+    /** The cards the window shows: a sensor's cards drop out while that sensor isn't in use, unless nothing would be left. Pure. */
+    fun shown(cards: List<CardType>, inUse: Set<String>): List<CardType> = cards.filter { it.sensor == null || it.sensor in inUse }.ifEmpty { cards }
 }
 
 /**
@@ -85,8 +106,13 @@ object PipSettings {
  */
 @Composable
 fun PipContent() {
-    val cards by PipSettings.cards.collectAsState()
+    val chosen by PipSettings.cards.collectAsState()
+    val inUse by com.pulsepointlabs.sarahmonitor.core.MonitorHub.sensorsInUse.collectAsState()
+    val cards = PipSettings.shown(chosen, inUse)
+    val context = androidx.compose.ui.platform.LocalContext.current
     CompositionLocalProvider(LocalOverlayMode provides true) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val roomy = maxWidth >= 320.dp && maxHeight >= 200.dp
         BoxWithConstraints(Modifier.fillMaxSize().background(MonitorColors.background).padding(3.dp)) {
             val wide = maxWidth > maxHeight * 1.25f
             val tall = maxHeight > maxWidth * 1.25f
@@ -98,6 +124,17 @@ fun PipContent() {
                 tall -> Column(Modifier.fillMaxSize(), verticalArrangement = gap) { cards.forEach { MonitorCard(it, Modifier.weight(1f).fillMaxWidth()) } }
                 else -> Row(Modifier.fillMaxSize(), horizontalArrangement = gap) { cards.forEach { MonitorCard(it, Modifier.weight(1f).fillMaxHeight()) } }
             }
+        }
+        // 0.62: where the window passes taps through (a DeX window), the way back and the chooser are right here.
+        // On a phone, tap the window once: Android shows ⤢ (full app) and Cards.
+        if (roomy) Row(Modifier.align(Alignment.BottomEnd).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("Cards" to true, "Full app" to false).forEach { (label, choose) ->
+                Text(label, color = MonitorColors.text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                    modifier = Modifier.background(MonitorColors.panel.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
+                        .border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(14.dp)).clickable { PipSettings.fullApp(context, choose) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp))
+            }
+        }
         }
     }
 }
@@ -126,9 +163,11 @@ fun PipSettingsDialog(onStart: () -> Unit, onDismiss: () -> Unit) {
         title = { Text("Picture-in-picture", color = MonitorColors.text, fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("A small window with live cards that stays on top of other apps. To come back here, tap the window, then the expand button in its middle. To change the cards later, tap the window, then the pencil.",
+                    color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp)
                 Text("Cards (up to ${PipSettings.MAX_CARDS}, in the order you tap them)", color = MonitorColors.label, fontSize = 13.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CardType.entries.forEach { t ->
+                    CardType.entries.filter { it != CardType.SarahLive }.forEach { t ->
                         val i = cards.indexOf(t)
                         Chip(t.title, i >= 0, if (i >= 0) "${i + 1}" else null) { PipSettings.toggle(context, t) }
                     }

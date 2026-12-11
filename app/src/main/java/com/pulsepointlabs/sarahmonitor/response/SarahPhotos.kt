@@ -13,8 +13,8 @@ import java.util.UUID
 
 /**
  * Photos Ben sends Sarah (0.44.5; several at a time since 0.47.0): general ones or anatomical ones, from the camera or
- * the gallery, in any session or none. Each is kept on the phone only (app storage, not backed up, not sent to the
- * home base yet) and shown in their chat; when a session is recording it's marked there too. [SarahThread] sends them.
+ * the gallery, in any session or none. Each is kept on the phone and, since 0.62, copied to the home base (a reinstall
+ * gets them back from there), and shown in their chat; when a session is recording it's marked there too. [SarahThread] sends them.
  */
 object SarahPhotos {
     enum class Kind(val label: String, val key: String) { General("General", "general"), Anatomical("Anatomical", "anatomical") }

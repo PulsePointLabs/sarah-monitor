@@ -167,7 +167,7 @@ class MainActivity : ComponentActivity() {
         // Keep the system's picture-in-picture settings (shape, auto-enter) in step with the user's choices.
         lifecycleScope.launch {
             kotlinx.coroutines.flow.combine(com.pulsepointlabs.sarahmonitor.ui.PipSettings.shape, com.pulsepointlabs.sarahmonitor.ui.PipSettings.autoEnter) { _, _ -> Unit }
-                .collect { runCatching { setPictureInPictureParams(com.pulsepointlabs.sarahmonitor.ui.PipSettings.params()) } }
+                .collect { runCatching { setPictureInPictureParams(com.pulsepointlabs.sarahmonitor.ui.PipSettings.params(this@MainActivity)) } }
         }
         requestPermissions()
         val layoutStore = LayoutStore(this)
@@ -192,7 +192,9 @@ class MainActivity : ComponentActivity() {
                     }
                     // Picture-in-picture: the chosen cards on top; the app keeps running underneath (sets, sessions, state).
                     val pip by com.pulsepointlabs.sarahmonitor.ui.PipSettings.active.collectAsState()
-                    if (pip) com.pulsepointlabs.sarahmonitor.ui.PipContent()
+                    // 0.62: only while Android really has the window small; "active" outlived a closed window before
+                    // (DeX), which left the app stuck showing two cards with no way back.
+                    if (pip && isInPictureInPictureMode) com.pulsepointlabs.sarahmonitor.ui.PipContent()
                 }
             }
         }
@@ -204,6 +206,11 @@ class MainActivity : ComponentActivity() {
         com.pulsepointlabs.sarahmonitor.ui.PipSettings.active.value = isInPictureInPictureMode
     }
 
+    /** 0.62: back from the window (or a new window on DeX): picture-in-picture is whatever Android says it is now. */
+    private fun syncPip() { com.pulsepointlabs.sarahmonitor.ui.PipSettings.active.value = isInPictureInPictureMode }
+    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); syncPip() }
+
+
     /** Before Android 12 there's no auto-enter flag: start picture-in-picture by hand when the user leaves. */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
@@ -213,6 +220,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.action == com.pulsepointlabs.sarahmonitor.ui.PipSettings.ACTION_CARDS) com.pulsepointlabs.sarahmonitor.ui.PipSettings.chooser.value = true
         handleSharedExport(intent)
     }
 
@@ -311,11 +319,13 @@ class MainActivity : ComponentActivity() {
         MonitorHub.connectRemembered()
         // While on screen, let the service (re)claim microphone use for voice notes from the floating panel.
         MonitorService.start(this)
+        syncPip()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         OverlayDisplay.recordActivityDisplay(this)
+        syncPip()
     }
 
     private fun requestPermissions() {
@@ -461,7 +471,7 @@ private fun MonitorScreen(
     // ...and never while the chat is open over everything.
     val chatOpen by com.pulsepointlabs.sarahmonitor.response.SarahThread.open.collectAsState()
     val shortcuts = !chatOpen && reviewId == null && screen in setOf(Screen.Monitor, Screen.Response, Screen.Kegel)
-    var pipSettings by remember { mutableStateOf(false) }
+    val pipSettings by com.pulsepointlabs.sarahmonitor.ui.PipSettings.chooser.collectAsState()
     fun startPip() { (context as? android.app.Activity)?.let { com.pulsepointlabs.sarahmonitor.ui.PipSettings.enter(it) } }
     val actions = remember {
         CardActions(
@@ -508,7 +518,7 @@ private fun MonitorScreen(
                 onReset = { confirmReset = true },
                 onFocus = { reviewId = null; if (screen !in setOf(Screen.Monitor, Screen.Response, Screen.Kegel)) screen = Screen.Monitor; focusMode = true },
                 onPip = ::startPip,
-                onPipSettings = { pipSettings = true }
+                onPipSettings = { com.pulsepointlabs.sarahmonitor.ui.PipSettings.chooser.value = true }
             )
             if (!focusMode) Spacer(Modifier.size(8.dp))
             val openReview = reviewId
@@ -720,7 +730,9 @@ private fun MonitorScreen(
         )
     }
     if (showAddGlucose) AddGlucoseDialog(onDismiss = { showAddGlucose = false }, onMessage = onMessage)
-    if (pipSettings) com.pulsepointlabs.sarahmonitor.ui.PipSettingsDialog(onStart = { pipSettings = false; startPip() }, onDismiss = { pipSettings = false })
+    if (pipSettings) com.pulsepointlabs.sarahmonitor.ui.PipSettingsDialog(
+        onStart = { com.pulsepointlabs.sarahmonitor.ui.PipSettings.chooser.value = false; startPip() },
+        onDismiss = { com.pulsepointlabs.sarahmonitor.ui.PipSettings.chooser.value = false })
     if (confirmReset) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
@@ -758,7 +770,7 @@ internal fun TopBar(
     val omron by MonitorHub.omron.state.collectAsState()
     var menu by remember { mutableStateOf(false) }
     var photo by remember { mutableStateOf(false) }
-    if (photo) com.pulsepointlabs.sarahmonitor.response.SarahPhotoDialog { photo = false }
+    if (photo) com.pulsepointlabs.sarahmonitor.response.SarahPhotoDialog(onDismiss = { photo = false })
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Widths: full desktop bar (a wide DeX window), medium (DeX window / tablet), landscape phone, and portrait phone.
         // Full labeled bar only when everything fits (tabs, record, mark, Sarah, overlays, sensors, card tools).
@@ -833,15 +845,8 @@ internal fun TopBar(
             com.pulsepointlabs.sarahmonitor.howl.HowlButton({ com.pulsepointlabs.sarahmonitor.howl.HowlSheetState.open.value = true })
             if (full) {
                 BarIcon(androidx.compose.material.icons.Icons.Default.Fullscreen, "Focus mode (F)", onFocus)
-                // Picture-in-picture: tap for its menu (start, or choose cards and shape).
-                Box {
-                    var pipMenu by remember { mutableStateOf(false) }
-                    BarIcon(androidx.compose.material.icons.Icons.Default.PictureInPictureAlt, "Picture-in-picture (P)", { pipMenu = true })
-                    DropdownMenu(expanded = pipMenu, onDismissRequest = { pipMenu = false }, containerColor = MonitorColors.panel) {
-                        DropdownMenuItem(text = { Text("Start picture-in-picture (P)") }, onClick = { pipMenu = false; onPip() })
-                        DropdownMenuItem(text = { Text("Choose cards and shape…") }, onClick = { pipMenu = false; onPipSettings() })
-                    }
-                }
+                // Picture-in-picture: 0.62 opens the chooser straight away (cards, shape, then Start); P starts it directly.
+                BarIcon(androidx.compose.material.icons.Icons.Default.PictureInPictureAlt, "Picture-in-picture (P)", onPipSettings)
             }
             RecordButton(recording, now, compact = false, onClick = onRecord)
             MarkButton(enabled = recording != null, compact = !full, onClick = onMark)

@@ -740,10 +740,13 @@ fun PhotoTray(draft: PhotoDraft, onAddMore: (() -> Unit)?) {
  * at each pause ([LiveDictation]). Used by the chat and by the quick photo window.
  */
 @Composable
-fun ChatComposer(draft: PhotoDraft = remember { PhotoDraft() }, placeholder: String = "Message Sarah", background: Color = MonitorColors.background, onSent: () -> Unit = {}) {
+fun ChatComposer(
+    draft: PhotoDraft = remember { PhotoDraft() }, placeholder: String = "Message Sarah", background: Color = MonitorColors.background, onSent: () -> Unit = {},
+    initialText: String = "", defaultKind: SarahPhotos.Kind = SarahPhotos.Kind.General
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var field by remember { mutableStateOf(TextFieldValue("")) }
+    var field by remember { mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length))) }
     var note by remember { mutableStateOf<String?>(null) }
     var plus by remember { mutableStateOf(false) }
     val voice = remember { com.pulsepointlabs.sarahmonitor.session.LiveDictation(context, scope) }
@@ -778,7 +781,7 @@ fun ChatComposer(draft: PhotoDraft = remember { PhotoDraft() }, placeholder: Str
         if (!canSend) return
         val photos = draft.files.toList(); val kind = draft.kind
         val replyTo = replying?.t
-        draft.files.clear(); draft.kind = SarahPhotos.Kind.General
+        draft.files.clear(); draft.kind = defaultKind
         SarahThread.replyingTo.value = null
         val typed = field.text
         draftNo++
