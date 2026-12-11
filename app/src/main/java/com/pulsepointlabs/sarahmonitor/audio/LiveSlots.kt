@@ -159,6 +159,59 @@ object LivePlan {
     }
     const val SPREAD = 5
 
+    /** How many of a slot's readings (nearest first) are fetched right away rather than queued: now and ±3. */
+    const val URGENT = 7
+
+    /** A clip to have ready for a line: [line] pieces are words (the line cache), the rest numbers and stress words. */
+    data class Fetch(val text: String, val urgent: Boolean, val line: Boolean)
+
+    /** The text after slot [i], whose punctuation decides the clip's ending. */
+    fun after(parts: List<LiveSlots.Part>, i: Int): String = (parts.getOrNull(i + 1) as? LiveSlots.Part.Text)?.text ?: ""
+
+    /**
+     * 0.65.1: everything a line needs, most needed first. The words and every slot's reading as it is now (and ±3) go
+     * straight out together; the rest of the spread is queued, the slot she reaches first first. 0.65.0 queued a
+     * slot's whole spread before the next slot's, so a stress word or an alert's second number sat behind eleven spare
+     * clips and she stopped for about a second waiting for it.
+     */
+    fun prefetch(parts: List<LiveSlots.Part>, now: (String) -> Double?): List<Fetch> {
+        val out = LinkedHashMap<String, Fetch>()
+        parts.forEach { p -> if (p is LiveSlots.Part.Text) words(p.text).takeIf { it.isNotEmpty() }?.let { out.putIfAbsent("w|$it", Fetch(it, true, true)) } }
+        val lists = parts.mapIndexedNotNull { i, p ->
+            (p as? LiveSlots.Part.Live)?.let { s -> candidates(s, now(LiveSlots.source(s.key))).map { numberClip(it, after(parts, i)) } }
+        }
+        // Close readings for every slot, a rank at a time; then the far ones, the slot she reaches first first.
+        for (rank in 0 until URGENT) lists.forEach { l -> l.getOrNull(rank)?.let { t -> out.putIfAbsent("n|$t", Fetch(t, true, false)) } }
+        lists.forEach { l -> l.drop(URGENT).forEach { t -> out.putIfAbsent("n|$t", Fetch(t, false, false)) } }
+        return out.values.toList()
+    }
+
+    /**
+     * The pause written before each part that makes sound (null for parts that make none), from the punctuation at the
+     * join. One pause per join, never two: playback writes exactly these.
+     */
+    fun pauses(parts: List<LiveSlots.Part>): List<Int?> {
+        val text = StringBuilder()
+        var wrote = false
+        return parts.map { p ->
+            when (p) {
+                is LiveSlots.Part.Text -> {
+                    val sounds = words(p.text).isNotEmpty()
+                    val ms = if (!sounds) null else if (wrote) pauseMs(text.toString(), p.text) else 0
+                    text.append(p.text)
+                    if (sounds) wrote = true
+                    ms
+                }
+                is LiveSlots.Part.Live -> {
+                    val ms = if (wrote) pauseMs(text.toString(), "") else 0
+                    text.append('0') // a reading is letters or digits: the join's punctuation is the same whatever it says
+                    wrote = true
+                    ms
+                }
+            }
+        }
+    }
+
     /** [pcm] without the near-silence her voice adds at each end, keeping a few ms so a word's start and tail aren't clipped. */
     fun trim(pcm: ShortArray, threshold: Int = 450, keepMs: Int = 25): ShortArray {
         val first = pcm.indexOfFirst { kotlin.math.abs(it.toInt()) > threshold }
