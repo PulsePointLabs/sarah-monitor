@@ -234,6 +234,7 @@ object MonitorHub {
                 put("now_above_rest_mmhg", mm(p.aboveRestKpa))
                 p.toneKpa?.let { put("tone_now_mmhg", mm(it)) }
                 put("contractions_last_minute", p.livePulses)
+                if (p.restingFloorKpa > 0) put("resting_level_crept_up_mmhg", mm(p.restingFloorKpa))
                 if (p.expelling) put("expulsion_pattern_now", true)
             }
             p.restKpa?.let { put("rest_mmhg", Math.round(it * 7.50062)) }
@@ -628,7 +629,8 @@ object MonitorHub {
                 pelvicProcessor.drainEvents().forEach { recorder.onSensorEvent(it.timestampMs, "civet", it.kind, it.detail) }
                 audio.onPelvic(sample.timestampMs, raw)
                 // Only pressure that may be analyzed reaches the arousal read (not preview, calibration or a fault).
-                arousal.onPelvic(sample.timestampMs, raw.usableAboveRestKpa, raw.holding, raw.pulseCount, raw.lastPulse)
+                // A rise past the longest contraction is sustained elevation, not "holding a contraction" (0.64).
+                arousal.onPelvic(sample.timestampMs, raw.usableAboveRestKpa, raw.holding && !raw.sustained, raw.pulseCount, raw.lastPulse)
                 // Tone and pulses (pulses ride on held tone); the expulsion pattern sends the gauge straight up.
                 livePelvic.add(sample.timestampMs, raw.usableAboveRestKpa, raw.thresholdKpa / 5)
                 synchronized(pelvicPeaks) {

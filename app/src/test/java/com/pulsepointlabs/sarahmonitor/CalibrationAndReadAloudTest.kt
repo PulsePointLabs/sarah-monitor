@@ -106,4 +106,56 @@ class CalibrationAndReadAloudTest {
         assertEquals("3 s", InBarWords.short(listening, 2.4))
         assertEquals("Saving…", InBarWords.of(ListenState.State(phase = ListenState.Phase.Working), null))
     }
+
+    /** A creep of the resting level no longer reads as one endless squeeze: the squeezes on top still count. */
+    @Test fun aCreepingRestDoesntSwallowContractions() {
+        val p = PelvicProcessor().apply { autoSeat = true }
+        var t = feed(p, 0, 7.0) { 22.0 + 0.03 * sin(it / 300.0) }
+        t = feed(p, t, 30.0) { 22.0 }
+        // Over 40 s the resting level creeps up 0.6 kPa (4.5 mmHg) and stays; a 2 s squeeze every 15 s for 3 minutes.
+        val c = t
+        val before = p.ingest(t, 22.0).pulseCount
+        val level = { x: Long -> 22.0 + minOf(0.6, (x - c) / 40_000.0 * 0.6) + if ((x - c) % 15_000L in 5_000L until 7_000L) 2.5 else 0.0 }
+        t = feed(p, t, 120.0, level)
+        val mid = p.ingest(t, 22.6).pulseCount
+        // While it creeps some squeezes are lost (a minute decides creep from a hold) ...
+        assertTrue("counted ${mid - before} of 8", mid - before >= 2)
+        // ... once it has, every one counts again (before 0.64: none did until rest was recaptured).
+        t = feed(p, t, 90.0, level)
+        val s = p.ingest(t, 22.6)
+        assertEquals(6, s.pulseCount - mid)
+        assertEquals(0.6, s.restingFloorKpa, 0.15)
+        assertTrue(!s.sustained)
+        // The number on the card is still against the set rest.
+        assertEquals(0.6, s.aboveRestKpa!!, 0.05)
+    }
+
+    /** A real surge of tone (fast, well above rest, held past a contraction) is still reported as sustained. */
+    @Test fun aRealSurgeIsStillSustained() {
+        val p = PelvicProcessor().apply { autoSeat = true }
+        var t = feed(p, 0, 7.0) { 22.0 + 0.03 * sin(it / 300.0) }
+        t = feed(p, t, 30.0) { 22.0 }
+        t = feed(p, t, 40.0) { 25.0 + 0.3 * sin(it / 400.0) }
+        val s = p.ingest(t, 25.0)
+        assertTrue(s.holding && s.sustained)
+    }
+
+    /** The review re-checks recorded holds: a creep recorded as one long hold splits into its squeezes. */
+    @Test fun theReviewSplitsARecordedCreep() {
+        val samples = mutableListOf<com.pulsepointlabs.sarahmonitor.session.PelvicSampleEntity>()
+        var t = 0L
+        while (t < 240_000L) {
+            val creep = if (t < 30_000L) 0.0 else minOf(0.6, (t - 30_000L) / 40_000.0 * 0.6)
+            val sq = if (t >= 30_000L && (t - 30_000L) % 15_000L in 5_000L until 7_000L) 2.5 else 0.0
+            val a = creep + sq
+            // What 0.63 recorded: "holding" from the moment the creep passed the threshold, never released.
+            samples += com.pulsepointlabs.sarahmonitor.session.PelvicSampleEntity(sessionId = "s", timestampMs = t, pressureKpa = 22 + a, aboveRestKpa = a,
+                holding = a >= 0.3 || (t > 60_000L), quality = "Valid")
+            t += 100
+        }
+        val q = Array(samples.size) { com.pulsepointlabs.sarahmonitor.core.PressureQuality.Valid }
+        val summary = com.pulsepointlabs.sarahmonitor.session.SessionAnalysis.pelvic(samples, emptyList(), q)
+        assertTrue("pulses ${summary.pulses.size}, sustained ${summary.sustained.size}", summary.pulses.size >= 9)
+        assertTrue(summary.sustained.all { it.durationS < 90 })
+    }
 }

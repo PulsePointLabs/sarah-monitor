@@ -120,6 +120,12 @@ object ResponseEpisodes {
         val engine = ArousalEngine(profile)
         val pulses = data.pelvicSummary.pulses
         val quality = data.pelvicQuality
+        // The same holds the summary counts (re-checked against the resting floor), minus sustained elevations,
+        // which aren't "holding a contraction" (as live, 0.64).
+        val sustained = data.pelvicSummary.sustained
+        val held = com.pulsepointlabs.sarahmonitor.session.SessionAnalysis.holding(data.pelvic, quality).also { h ->
+            data.pelvic.forEachIndexed { i, p -> if (h[i] && sustained.any { p.timestampMs >= it.startMs && p.timestampMs <= it.endMs }) h[i] = false }
+        }
         var pulseIdx = 0
         var pIdx = 0
         var mIdx = 0
@@ -132,7 +138,7 @@ object ResponseEpisodes {
                 val last = pulses.getOrNull(pulseIdx - 1)?.let { PelvicPulse(it.startMs, it.endMs, it.peakKpa) }
                 // Pressure that may not be analyzed (displaced sensor, preview, calibration) doesn't feed the read.
                 val usable = quality[pIdx].usable
-                engine.onPelvic(p.timestampMs, p.aboveRestKpa.takeIf { usable }, p.holding && usable, pulseIdx, last)
+                engine.onPelvic(p.timestampMs, p.aboveRestKpa.takeIf { usable }, held[pIdx], pulseIdx, last)
                 pIdx++
             }
             while (mIdx < markers.size && markers[mIdx].timestampMs <= t) {

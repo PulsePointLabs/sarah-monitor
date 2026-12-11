@@ -75,7 +75,12 @@ data class PelvicSnapshot(
      * peak of his stronger contractions. Null until there are [PelvicProcessor.AUTO_REF_MIN] of them. The Kegel
      * trainer uses it when no reference was captured by hand.
      */
-    val autoReferenceKpa: Double? = null
+    val autoReferenceKpa: Double? = null,
+    /**
+     * 0.64: how far the resting level has crept up above the set rest (0 when it hasn't). Contractions are measured
+     * from here, so a slow creep isn't read as one endless squeeze; the number on the card stays above the set rest.
+     */
+    val restingFloorKpa: Double = 0.0
 ) {
     /** The reference to score against: one captured by hand wins, else the one learned from his squeezes. */
     val bestReferenceKpa: Double? get() = referenceKpa ?: autoReferenceKpa
@@ -148,6 +153,10 @@ class PelvicProcessor {
     private val history = ArrayDeque<PelvicPulse>()
     /** 0.64: when the current rest was set; the auto reference only learns from squeezes after it. */
     private var restSetAtMs = Long.MIN_VALUE
+    /** 0.64: the resting level contractions are measured from (follows a creep upward; see [RestingFloor]). */
+    private val floor = RestingFloor()
+    private var floorEventAt = Long.MIN_VALUE
+    private var floorWasUp = false
 
     @Synchronized
     fun reset() {
@@ -158,6 +167,7 @@ class PelvicProcessor {
         seat = Seat.Unknown; ambientSince = null; settle.clear(); highSteadySince = null
         bins.clear(); binValues.clear(); binUsable = 0; binCount = 0; binStart = null; history.clear()
         restSetAtMs = Long.MIN_VALUE
+        floor.reset(); floorEventAt = Long.MIN_VALUE; floorWasUp = false
     }
 
     /** The last [HISTORY_MS] in five-second bins plus the contractions in it (what Sarah reads). */
@@ -289,6 +299,7 @@ class PelvicProcessor {
             if (f != null && capturedRest != null) {
                 capturedRest = capturedRest!! + f
                 rebased = true
+                floor.reset()
                 integrity.reset()
                 event(timestampMs, "rest_rebased", "rest moved ${com.pulsepointlabs.sarahmonitor.core.Pressure.record(f)} to ${com.pulsepointlabs.sarahmonitor.core.Pressure.record(capturedRest!!)}")
             }
@@ -313,7 +324,13 @@ class PelvicProcessor {
 
         val threshold = threshold()
         if (above != null && quality.usable) {
-            detect(timestampMs, above, threshold)
+            // 0.64: measured from the resting floor, not the set rest. Before, a creep of a few mmHg above the rest
+            // held "holding" on for minutes (8 in a row on Dec 10): no contraction counted for the response read,
+            // alerts, Sarah or the review until he recaptured rest. Only an upward creep moves it, and only once it
+            // has held for most of a minute, so a squeeze or a hold never pulls it along.
+            val f = floor.add(timestampMs, above, threshold)
+            floorEvent(timestampMs, f)
+            detect(timestampMs, above - f, threshold)
             sessionMax = max(sessionMax ?: above, above)
         } else abortHold()
         while (pulses.isNotEmpty() && timestampMs - pulses.first().endMs > 60_000L) pulses.removeFirst()
@@ -387,6 +404,7 @@ class PelvicProcessor {
                     rebased = false
                     reference = null
                     restSetAtMs = timestampMs
+                    floor.reset()
                     integrity.reset()
                     val cleared = fault
                     // Recapturing rest is the user recalibrating: a fault ends here, under their control.
@@ -504,7 +522,8 @@ class PelvicProcessor {
             logging = logging,
             sustained = holdS != null && holdS > MAX_CONTRACTION_S,
             seat = seat,
-            autoReferenceKpa = autoReference(nowMs, threshold)
+            autoReferenceKpa = autoReference(nowMs, threshold),
+            restingFloorKpa = floor.kpa
         )
     }
 
@@ -568,8 +587,17 @@ class PelvicProcessor {
         }
     }
 
+    /** Notes in the recording when the resting level starts and stops creeping (at most once a minute). */
+    private fun floorEvent(t: Long, f: Double) {
+        val up = f > 0.0
+        if (up == floorWasUp || t - floorEventAt < 60_000L) return
+        floorWasUp = up; floorEventAt = t
+        event(t, if (up) "rest_creep" else "rest_creep_end", if (up) "resting level ${Pressure.record(f)} above rest; contractions measured from it" else "resting level back at rest")
+    }
+
     private fun seated(t: Long, mean: Double, sd: Double, why: String) {
         seat = Seat.Seated
+        floor.reset()
         capturedRest = mean
         restNoise = sd
         restSetAtMs = t
@@ -651,5 +679,38 @@ class PelvicProcessor {
             val hi = kotlin.math.min(lo + 1, sorted.size - 1)
             return sorted[lo] + (sorted[hi] - sorted[lo]) * (index - lo)
         }
+    }
+}
+
+/**
+ * 0.64: the resting level contractions are measured from: the 10th percentile of the last [WINDOW_MS] of usable
+ * pressure above rest, recomputed twice a second, once there is a full minute of it (so a hold early on can never become the floor). It only ever sits above the
+ * rest (a slide down re-bases the rest itself, [PressureIntegrity]) and stays 0 inside half the hold threshold, so
+ * a steady session measures exactly as before. Shared by the live detector and the review. Checked on the Dec 7 and
+ * Dec 10 recordings: the creep that held "holding" on for minutes is gone; real surges of tone still read as
+ * sustained elevation.
+ */
+class RestingFloor {
+    private val win = ArrayDeque<Pair<Long, Double>>()
+    private var at = Long.MIN_VALUE
+    var kpa = 0.0
+        private set
+
+    fun reset() { win.clear(); at = Long.MIN_VALUE; kpa = 0.0 }
+
+    fun add(t: Long, aboveKpa: Double, thresholdKpa: Double): Double {
+        win.addLast(t to aboveKpa)
+        while (win.isNotEmpty() && t - win.first().first > WINDOW_MS) win.removeFirst()
+        if ((at == Long.MIN_VALUE || t - at >= 500L) && win.last().first - win.first().first >= MIN_SPAN_MS) {
+            at = t
+            val f = PelvicProcessor.percentile(win.map { it.second }, 0.1)
+            kpa = if (f < thresholdKpa * 0.5) 0.0 else f
+        }
+        return kpa
+    }
+
+    companion object {
+        const val WINDOW_MS = 60_000L
+        const val MIN_SPAN_MS = 59_000L
     }
 }

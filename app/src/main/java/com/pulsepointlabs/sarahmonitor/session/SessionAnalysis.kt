@@ -146,13 +146,14 @@ object SessionAnalysis {
     ): PelvicSummary {
         val pulses = mutableListOf<RecordedPulse>()
         val sustained = mutableListOf<RecordedPulse>()
+        val held = holding(samples, quality)
         var start: Long? = null
         var peak = 0.0
         var previous: PelvicSampleEntity? = null
         samples.forEachIndexed { i, s ->
             val gap = previous != null && s.timestampMs - previous!!.timestampMs > 1_000L
             if (gap || !quality[i].usable) start = null
-            if (s.holding && quality[i].usable) {
+            if (held[i]) {
                 if (start == null) { start = s.timestampMs; peak = 0.0 }
                 peak = max(peak, s.aboveRestKpa ?: 0.0)
             } else if (start != null) {
@@ -185,6 +186,29 @@ object SessionAnalysis {
             loggedCount = quality.count { it.usable || it.fault || it == com.pulsepointlabs.sarahmonitor.core.PressureQuality.Stabilizing },
             faults = PressureReview.faultSpans(samples, quality)
         )
+    }
+
+    /**
+     * 0.64: the recorded "holding" flags, re-checked against the resting floor ([com.pulsepointlabs.sarahmonitor.core.RestingFloor]),
+     * so recordings from before the fix (a creep held "holding" on for minutes) split into their real contractions.
+     * Only ever narrows what was recorded; never adds a hold. Used by the summary and the response replay alike.
+     */
+    fun holding(samples: List<PelvicSampleEntity>, quality: Array<com.pulsepointlabs.sarahmonitor.core.PressureQuality>): BooleanArray {
+        val thr = com.pulsepointlabs.sarahmonitor.core.PelvicProcessor.MIN_THRESHOLD_KPA
+        val floor = com.pulsepointlabs.sarahmonitor.core.RestingFloor()
+        var on = false
+        var below: Long? = null
+        return BooleanArray(samples.size) { i ->
+            val s = samples[i]
+            val a = s.aboveRestKpa
+            if (!quality[i].usable || a == null) { on = false; below = null; return@BooleanArray false }
+            val x = a - floor.add(s.timestampMs, a, thr)
+            if (!on) { if (x >= thr) { on = true; below = null } }
+            else if (x < thr * 0.5) { val b = below ?: s.timestampMs.also { below = it }; if (s.timestampMs - b >= com.pulsepointlabs.sarahmonitor.core.PelvicProcessor.RELEASE_MS) { on = false; below = null } }
+            else below = null
+            // The floor is 0 until it has crept: then this is exactly the recorded flag.
+            s.holding && (on || floor.kpa == 0.0)
+        }
     }
 
     fun sparkline(hr: List<HrSampleEntity>, points: Int = 48): String {
