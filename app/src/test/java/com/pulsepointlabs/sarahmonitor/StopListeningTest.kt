@@ -11,17 +11,14 @@ import org.junit.Test
 class StopListeningTest {
 
     @Test fun saidStopEndsTheNote() {
-        listOf(
-            "sarah stop listening", "okay stop listening", "sarah stop", "stop sarah", "never mind", "sarah nevermind",
-            "cancel that", "Stop listening.", "okay sarah forget it", "the officer said something, stop listening"
-        ).forEach { assertTrue(it, LocalEars.stopAsked(it)) }
+        listOf("sarah stop listening", "okay stop listening", "Stop listening.", "the officer said something, stop listening", "quit listening")
+            .forEach { assertTrue(it, LocalEars.stopAsked(it)) }
     }
 
-    @Test fun ordinaryNotesDoNot() {
+    @Test fun ordinaryNotesAndCommandsDoNot() {
         listOf(
-            "the stop sign was missing", "i need to stop at the store later", "cancel my appointment friday",
-            "never mind the dogs they're fine and walking", "sarah i'm starting the second joint",
-            "sarah the lab prep is going slowly and the protein shake helped, never mind"
+            "sarah stop", "sarah stop the beep", "never mind", "cancel that", "the stop sign was missing",
+            "i need to stop at the store later", "cancel my appointment friday", "sarah i'm starting the second joint"
         ).forEach { assertFalse(it, LocalEars.stopAsked(it)) }
     }
 
@@ -31,9 +28,8 @@ class StopListeningTest {
         assertFalse("nothing to stop once it's filed", ListenState.Phase.Done in STOPPABLE)
     }
 
-    @Test fun otherAppsAudioLimitIsShort() {
-        assertTrue(LocalEars.OTHER_MEDIA_MS in 5_000..10_000)
-        assertTrue("pause is pressed before anything is dropped", LocalEars.PAUSE_PRESS_MS < LocalEars.OTHER_MEDIA_MS)
+    @Test fun stopNeedsAPauseAfterIt() {
+        assertTrue(LocalEars.STOP_PAUSE_MS >= 500)
     }
 }
 

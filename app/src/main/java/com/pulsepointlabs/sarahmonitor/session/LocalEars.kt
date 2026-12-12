@@ -298,17 +298,13 @@ class LocalEars(
 
         /** True when the phrase was only the wake word. */
         /** 0.70.1: he ended the note by asking her to stop ("stop listening", "Sarah stop", "never mind"). Pure; unit-tested. */
+        // 0.70.5: mid-note, only "stop listening" (a plain "Sarah, stop" could be the start of "Sarah, stop the beep").
+        // "Stop", "never mind", "cancel" still work once the note ends, as they always did (HandsFree.NEVER_MIND).
         fun stopAsked(heard: String): Boolean {
             val h = heard.lowercase().replace(Regex("[.,!?]"), " ").replace(Regex("\\s+"), " ").trim()
-            if (STOP_HARD.containsMatchIn(h)) return true
-            // "Never mind" / "forget it" ends a short false start, never a long note he means to keep.
-            return STOP_SOFT.containsMatchIn(h) && wordCount(h) <= 6
+            return STOP_HARD.containsMatchIn(h)
         }
-        private val STOP_HARD = Regex("(?:^|\\s)(?:stop listening|quit listening|sarah stop|stop sarah)$")
-        private val STOP_SOFT = Regex("(?:^|\\s)(?:never ?mind|forget it|cancel (?:that|it|this))$")
-        /** Another app's audio this long during a note means she's hearing it, not him. */
-        const val OTHER_MEDIA_MS = 8_000
-        const val PAUSE_PRESS_MS = 2_000
+        private val STOP_HARD = Regex("(?:^|\\s)(?:stop|quit) listening$")
         const val STOP_PAUSE_MS = 700
 
         fun wakeOnly(text: String) = WAKE.find(text.trim())?.let { text.trim().substring(it.range.last + 1).isBlank() } ?: false
@@ -393,8 +389,6 @@ class LocalEars(
         var loudest = -100.0                  // loudest chunk of the speech now being heard (for the close-mic check)
         var noteLoud = -100.0                 // loudest he's been in the note being taken
         var ended: Ended? = null              // the note that just ended (he may carry on with it)
-        var otherMediaMs = 0                  // 0.70.1: how long another app's audio has played during this note
-        var chunks = 0L
         var stopHeldMs = 0                    // 0.70.2: how long what he's said has ended on "stop listening" / "never mind"
         val external = route.external
         com.pulsepointlabs.sarahmonitor.session.BodySounds.setSource(external, route.label)
@@ -523,21 +517,16 @@ class LocalEars(
                     recognizer.reset(); resetAt = ring.written
                     val quiet = silent
                     capturing = null; ended = null; utteranceStart = null; partialNow = ""; lastPartial = ""
-                    silent = false; answering = false; otherMediaMs = 0
+                    silent = false; answering = false
                     if (!quiet) ListenState.off()
                     onCancel(reason, quiet)
                 }
                 val why = cancelAsk
                 if (why != null) { cancelAsk = null; if (capturing != null || ended != null) { drop(why); continue } }
-                if (capturing == null) { otherMediaMs = 0; continue }
+                if (capturing == null) continue
                 val start = capturing!!
-                // 0.70.2: a video that ignored the pause (some browsers do) gets a pause press first; only one that keeps
-                // playing after that is taken as what she's hearing. Never for a note made without her name.
-                if (++chunks % 10 == 0L && !silent) {
-                    otherMediaMs = if (com.pulsepointlabs.sarahmonitor.audio.MediaHold.othersPlaying()) otherMediaMs + 1_000 else 0
-                    if (otherMediaMs == PAUSE_PRESS_MS) com.pulsepointlabs.sarahmonitor.audio.MediaHold.pressPause()
-                    if (otherMediaMs >= OTHER_MEDIA_MS) { drop("another app's audio kept playing into the mic"); continue }
-                }
+                // 0.70.5: the "another app's audio" guard (0.70.1/0.70.2) is gone: music that didn't pause made it throw
+                // away his real notes mid-sentence. The pill's ✕ and "stop listening" are the way out instead.
                 val lengthMs = (ring.written - start) * 1000 / RATE
                 val heardSoFar = "$captureText $partialNow"
                 // Only once he's paused after it (mid-sentence "...never mind that, ..." carries on).

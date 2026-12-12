@@ -225,7 +225,11 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
                         if (pauseMedia) { MediaHold.acquire(LINE_HOLD); delay(250L) }
                         before?.invoke()
                         spokeFrom = System.currentTimeMillis()
-                        _voiceProblem.value = voice.speak(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, said, pauseMedia)
+                        // 0.70.5: her answers to him go the plain way (the whole line as one clip). On his phone the live-
+                        // numbers way ended in 0 ms for every reply on Dec 12 (voice log: "ENDED EARLY ... live numbers"),
+                        // and only the retry was heard. Alerts and stress check-ins keep live numbers (those played).
+                        _voiceProblem.value = if (urgent) voice.speakPlain(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, pauseMedia).also { said?.invoke(LiveSlots.now(text)) }
+                            else voice.speak(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, said, pauseMedia)
                     }
                     talking = job
                     try { job.join() } finally { if (pauseMedia) MediaHold.release(LINE_HOLD) }

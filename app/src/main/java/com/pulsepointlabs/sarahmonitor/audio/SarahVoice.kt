@@ -442,12 +442,23 @@ class SarahVoice(context: Context) {
         pauseNow = pause
         val text = SpokenText.plain(LiveSlots.now(line)).ifBlank { return "nothing to say" }
         val key = VoiceSettings.apiKey(app)
+        val started = System.currentTimeMillis()
+        var problem: String? = null
         if (engine == VoiceEngine.Sarah && key.isNotBlank()) {
+            lastPath = "whole line"
             val clip = runCatching { wholeClip(text, key) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-            clip.getOrNull()?.let { playFile(it, volume); return null }
-        }
+            clip.getOrNull()?.let {
+                playFile(it, volume)
+                runCatching { VoiceLog.add(app, "line", "said: \"" + text.take(50) + "\"", null, System.currentTimeMillis() - started, "done in") }
+                return null
+            }
+            problem = clip.exceptionOrNull()?.message ?: "Sarah's voice: no connection"
+            noteFallback(problem)
+            runCatching { VoiceLog.add(app, "line", "PHONE VOICE", problem, System.currentTimeMillis() - started) }
+        } else if (engine == VoiceEngine.Sarah) problem = "No OpenAI key saved — using the Android voice"
+        lastPath = "phone voice"
         speakAndroid(text, volume)
-        return null
+        return problem
     }
 
     private fun requestFocus() {
