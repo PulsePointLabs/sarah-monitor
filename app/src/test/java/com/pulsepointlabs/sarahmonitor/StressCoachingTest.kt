@@ -106,7 +106,7 @@ class StressCoachingTest {
     @Test fun herStressPromptLeadsWithWhatHesDoing() {
         val p = StressVoice.SYSTEM_PROMPT
         assertTrue(p.contains("breathing_fast_confirmed"))
-        assertTrue(p.contains("Start from what he is doing"))
+        assertTrue(p.contains("What he's doing is context, not the cause")) // 0.69.2: was "Start from what he is doing"
         assertTrue(p.contains("No stock relaxation tips"))
         assertTrue(p.contains("as Ben has tuned it"))
         assertFalse(p.contains("one slow breath"))

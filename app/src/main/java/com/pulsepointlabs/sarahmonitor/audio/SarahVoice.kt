@@ -193,10 +193,10 @@ class SarahVoice(context: Context) {
                             }
                         }.getOrNull() else null
                         player.setOnCompletionListener { runCatching { boost?.release() }; done() }
-                        player.setOnErrorListener { _, _, _ -> done(); true }
+                        player.setOnErrorListener { _, what, extra -> runCatching { VoiceLog.add(app, "line", "NOT HEARD: the player failed", "error $what/$extra", null) }; done(); true }
                         player.prepare()
                         player.start()
-                    }.onFailure { done() }
+                    }.onFailure { e -> runCatching { VoiceLog.add(app, "line", "NOT HEARD: the player couldn't start", e.message, null) }; done() }
                     cont.invokeOnCancellation { runCatching { player.release() } }
                 }
             }

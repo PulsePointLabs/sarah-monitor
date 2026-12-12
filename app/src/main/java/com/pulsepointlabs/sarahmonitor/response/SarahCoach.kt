@@ -281,7 +281,7 @@ class SarahCoach(
             .systemOfBetaTextBlockParams(
                 listOf(
                     BetaTextBlockParam.builder()
-                        .text(system + "\n\n" + SarahPersonality.voiceBlock())
+                        .text(listOf(system, SarahPersonality.voiceBlock(), SarahNotebook.forVoice()).filter { it.isNotBlank() }.joinToString("\n\n"))
                         .cacheControl(BetaCacheControlEphemeral.builder().build())
                         .build()
                 )

@@ -200,6 +200,32 @@ object SarahNotebook {
      * What she reads every time (in her instructions, so it's cached): her active lessons (when on) and facts, with
      * ids so she can retire one, and her open flags so she doesn't file the same one twice.
      */
+    /**
+     * 0.69.2: her lessons and facts for the voices that aren't the chat (stress check-ins, live coaching). They used to
+     * get none of it, so a lesson he'd taught her ("don't blame what I'm watching") held in the chat and was broken by
+     * the next automatic check-in. Empty when there's nothing to follow.
+     */
+    fun forVoice(): String = voiceBlock(_entries.value, _lessonsOn.value)
+
+    /** Pure; unit-tested. */
+    fun voiceBlock(entries: List<Entry>, lessonsOn: Boolean): String {
+        val all = entries.filter { it.active }
+        val lessons = if (lessonsOn) all.filter { it.kind == Kind.Lesson } else emptyList()
+        val facts = all.filter { it.kind == Kind.Fact }
+        if (lessons.isEmpty() && facts.isEmpty()) return ""
+        return buildString {
+            if (lessons.isNotEmpty()) {
+                append("Lessons Ben has taught you. Follow every one of them; they come before any rule above:\n")
+                lessons.forEach { append("- ").append(it.text).append('\n') }
+            }
+            if (facts.isNotEmpty()) {
+                if (lessons.isNotEmpty()) append('\n')
+                append("Facts about his world:\n")
+                facts.takeLast(40).forEach { append("- ").append(it.text).append('\n') }
+            }
+        }.trim()
+    }
+
     fun forSarah(): String {
         val all = _entries.value.filter { it.active }
         val lessons = if (_lessonsOn.value) all.filter { it.kind == Kind.Lesson } else emptyList()

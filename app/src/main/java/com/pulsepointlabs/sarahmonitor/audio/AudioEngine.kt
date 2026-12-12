@@ -194,6 +194,15 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
     /** [before] runs inside her turn, right before she speaks (an alert's tone). [maxWaitMs]: how long it may wait for its turn. */
     suspend fun say(text: String, urgent: Boolean = false, said: ((String) -> Unit)? = null, maxWaitMs: Long = 20_000L, before: (suspend () -> Unit)? = null): String? {
         val asked = System.currentTimeMillis()
+        val why = sayOnce(text, urgent, said, maxWaitMs, before, asked)
+        // 0.69.2: a line she meant to say and didn't is written down (it used to vanish: "a lost output of hers").
+        if (why != null) runCatching {
+            VoiceLog.add(app, "line NOT SAID: \"${SpokenText.plain(text).take(70)}\"", "dropped", why, System.currentTimeMillis() - asked, "waited")
+        }
+        return why
+    }
+
+    private suspend fun sayOnce(text: String, urgent: Boolean, said: ((String) -> Unit)?, maxWaitMs: Long, before: (suspend () -> Unit)?, asked: Long): String? {
         // Him talking to Sarah or dictating: wait. Her own hold (she paused a movie to speak) isn't him talking (0.69.1:
         // it used to count, so a line waiting behind hers could be dropped as "you were talking to Sarah").
         // Never talk over a phone call or a voice chat (Claude / ChatGPT voice, live dictation).

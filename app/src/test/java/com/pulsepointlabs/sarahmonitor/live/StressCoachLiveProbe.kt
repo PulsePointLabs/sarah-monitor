@@ -57,10 +57,26 @@ class StressCoachLiveProbe {
         Scene("confirmed fast breathing", StressEvent(StressShift.Rising, 32, 63, StressLevel.Elevated), reading(63, confirmed = true, breaths = 24.0)) {
             base("9:45 PM"); doing("Watching the news", 20.0)
         },
+        // 0.69.2: what went wrong on Dec 11: stress pinned on a movie or a body cam video, a question every time.
+        Scene("body cam video", StressEvent(StressShift.Rising, 28, 52, StressLevel.Mild), reading(52)) {
+            base("10:14 PM"); doing("Back on the porch, let the dogs out, trying to watch a body cam video again", 2.0)
+        },
+        Scene("movie, already asked", StressEvent(StressShift.Rising, 43, 72, StressLevel.Elevated), reading(72)) {
+            base("9:54 PM"); doing("Back to the porch, gonna keep watching the movie", 5.0)
+            put("recent_lines", JSONArray().put("You're up around 56, mostly your heart rate variability dipping. Anything come up in the last few minutes?"))
+        },
         Scene("easing", StressEvent(StressShift.Easing, 60, 38, StressLevel.Mild), reading(38)) {
             base("3:15 PM"); doing("Took the dogs out back", 3.0)
         },
     )
+
+    /** Lessons like the ones he's taught her in the chat (generic wording; his own stay off the public repo). */
+    private val LESSONS = """
+Lessons Ben has taught you. Follow every one of them; they come before any rule above:
+- Don't put his stress climbs down to a movie, show or video he's watching; speak to the reading itself.
+- Don't mention his breathing in stress check-ins.
+- Don't state his posture; he's usually standing or walking.
+""".trim()
 
     @Test fun herStressLinesHoldUpLive() {
         val keyFile = System.getenv("SARAH_LIVE_KEY_FILE")
@@ -71,7 +87,7 @@ class StressCoachLiveProbe {
         for (sc in scenes) {
             val ctx = StressVoice.eventJson(sc.e, sc.r, announce = true, recent = emptyList(), held = false).apply(sc.context)
             val t0 = System.currentTimeMillis()
-            val line = StressVoice.ask(client, CoachModel.Opus, ctx)
+            val line = StressVoice.ask(client, CoachModel.Opus, ctx, StressVoice.system(voice = "", lessons = LESSONS))
             val ms = System.currentTimeMillis() - t0
             out.append("[${sc.name}] (${ms} ms) ${line ?: "(nothing)"}\n")
             if (line == null) { problems += "${sc.name}: no line"; continue }
@@ -79,6 +95,9 @@ class StressCoachLiveProbe {
             if (Regex("\\b${sc.e.to}\\b").containsMatchIn(line)) problems += "${sc.name}: wrote the digits: $line"
             if (!line.contains("{stress}")) problems += "${sc.name}: no {stress} slot: $line"
             if (line.split(Regex("\\s+")).size > 32) problems += "${sc.name}: long: $line"
+            if (Regex("(?i)\\b(movie|video|show|scene|film|footage)\\b|you're watching|\\bwatching (the|that|this|a)\\b").containsMatchIn(line)) problems += "${sc.name}: blamed what he's watching: $line"
+            if (Regex("(?i)\\bsitting\\b|couch").containsMatchIn(line)) problems += "${sc.name}: sitting: $line"
+            if (sc.name.contains("already asked") && line.contains("?")) problems += "${sc.name}: asked again: $line"
         }
         File("build/live-probe").mkdirs()
         File("build/live-probe/stress.txt").writeText(out.toString() + (if (problems.isEmpty()) "" else "\nPROBLEMS:\n" + problems.joinToString("\n")))
