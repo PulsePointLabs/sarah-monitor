@@ -396,6 +396,7 @@ class LocalEars(
             capturing = maxOf(0L, from - LEAD_IN); partFrom = capturing!!; captureText = StringBuilder(text); partialNow = ""; captureWords = mutableListOf()
             wordsSeen = wordCount(text); wordlessMs = 0; noteLoud = -100.0; ended = null
             silent = quietly
+            com.pulsepointlabs.sarahmonitor.core.DiagLog.add("listen", if (quietly) "note started (no name)" else "wake", "heard" to text.take(60))
             if (!quietly) onWake(text)
         }
         val ownId = rec.audioSessionId
@@ -514,6 +515,7 @@ class LocalEars(
                 // 0.70.1: a way out. Dropped (nothing sent, nothing filed): the pill was tapped, he asked her to stop,
                 // or a video was playing into the mic the whole time (she sat "listening" to body cam footage for minutes).
                 fun drop(reason: String) {
+                    com.pulsepointlabs.sarahmonitor.core.DiagLog.add("listen", "note dropped", "why" to reason, "heardSoFar" to "$captureText $partialNow".trim().take(80))
                     recognizer.reset(); resetAt = ring.written
                     val quiet = silent
                     capturing = null; ended = null; utteranceStart = null; partialNow = ""; lastPartial = ""
@@ -550,6 +552,8 @@ class LocalEars(
                     partFrom = upTo
                 }
                 if (over) {
+                    com.pulsepointlabs.sarahmonitor.core.DiagLog.add("listen", "note ended", "why" to (if (answered) "answer heard" else if (lengthMs >= MAX_PHRASE_MS) "too long" else "pause"),
+                        "lengthS" to lengthMs / 1000, "quietMs" to quietMs, "words" to wordCount(heardSoFar), "noName" to silent)
                     answering = false
                     // Phrase over: everything up to a little after the last speech.
                     val end = ring.written - (quietMs - 300).coerceAtLeast(0) * RATE / 1000

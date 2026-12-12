@@ -471,6 +471,7 @@ class HandsFree(
     }
 
     private fun dropped(reason: String, quiet: Boolean) {
+        com.pulsepointlabs.sarahmonitor.core.DiagLog.add("listen", "stopped", "why" to reason, "noName" to quiet)
         if (quiet) return
         cue(false)
         letGo()
@@ -525,6 +526,7 @@ class HandsFree(
      */
     private fun carryOn(): Boolean = synchronized(commitLock) {
         if (!handling || committed) return false
+        com.pulsepointlabs.sarahmonitor.core.DiagLog.add("listen", "he carried on", "after" to "note had ended")
         if (runCatching { com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.speaking.value }.getOrDefault(false)) return false
         noteGen++
         noteJob?.cancel(); noteJob = null
@@ -670,6 +672,7 @@ class HandsFree(
     }
 
     private suspend fun transcribeAndHandle(pcm: ShortArray, at: Long, offline: String, ambient: Boolean = false) {
+        com.pulsepointlabs.sarahmonitor.core.DiagLog.add("sarah", "note handed over", "seconds" to pcm.size / 16_000, "offlineWords" to offline.take(80), "noName" to ambient)
         run {
             // 0.60: a long note's earlier pieces were transcribed while he talked; this is the last piece. If any piece
             // came back empty the whole note uses the phone's offline words, so nothing in the middle goes missing.
@@ -690,6 +693,7 @@ class HandsFree(
             if (answering != null && !command.isNullOrBlank() && answer(answering.first, command, at, text, if (heard != null) "cloud" else "offline")) return
             pending = null
             // Blank, or not said to her (a false wake): nothing is filed and she says nothing.
+            com.pulsepointlabs.sarahmonitor.core.DiagLog.add("sarah", "heard", "by" to (if (heard != null) "cloud" else "offline"), "text" to text.take(100), "command" to command?.take(60))
             if (command.isNullOrBlank()) { endCue(); ListenState.off(); _status.value = _status.value.copy(message = idleMessage()); return }
             handle(command, at, text, if (heard != null) "cloud" else "offline")
         }
@@ -853,15 +857,16 @@ class HandsFree(
 
     /** 0.53: everything she says about a note: the listening pill is done the moment she starts talking. */
     private suspend fun say(text: String) {
+        com.pulsepointlabs.sarahmonitor.core.DiagLog.add("sarah", "about to speak", "text" to text.take(70))
         ListenState.done()
         // 0.70.3: a line she couldn't say shows on the pill in plain words (it used to just not happen).
         speak(text)?.let { why -> ListenState.step("Couldn't say it: " + why.removePrefix("cut off: "), problem = true) }
     }
 
     /** 0.70.3: the pill's "what's happening" line while she works out her answer. */
-    private fun thinking() = ListenState.step(if (com.pulsepointlabs.sarahmonitor.home.HomeBase.paired) "Sarah's thinking (home base)…" else "Sarah's thinking…")
+    private fun thinking() = com.pulsepointlabs.sarahmonitor.core.DiagLog.add("sarah", "thinking", "homeBase" to com.pulsepointlabs.sarahmonitor.home.HomeBase.paired).let { ListenState.step(if (com.pulsepointlabs.sarahmonitor.home.HomeBase.paired) "Sarah's thinking (home base)…" else "Sarah's thinking…") }
     private fun voiceComing() = ListenState.step("Getting her voice ready…")
-    private fun noAnswer() = ListenState.step("No answer: " + (com.pulsepointlabs.sarahmonitor.response.SarahChat.noReplyReason(com.pulsepointlabs.sarahmonitor.response.SarahChat.problem) ?: "she chose to stay quiet"), problem = true)
+    private fun noAnswer() = com.pulsepointlabs.sarahmonitor.core.DiagLog.add("sarah", "no answer", "why" to com.pulsepointlabs.sarahmonitor.response.SarahChat.problem).let { ListenState.step("No answer: " + (com.pulsepointlabs.sarahmonitor.response.SarahChat.noReplyReason(com.pulsepointlabs.sarahmonitor.response.SarahChat.problem) ?: "she chose to stay quiet"), problem = true) }
 
     private companion object {
         const val HOLD = "hands-free"

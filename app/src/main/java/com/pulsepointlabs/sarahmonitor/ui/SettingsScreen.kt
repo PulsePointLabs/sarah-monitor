@@ -98,7 +98,7 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
                 SettingsTab("API keys") { ApiKeysSection(onMessage); Column { extra() } },
                 SettingsTab("Sample session") { SampleSessionSection(onMessage) }
             )
-            SettingsPage.Home -> listOf(SettingsTab("Home base") { HomeBaseSection(onMessage) })
+            SettingsPage.Home -> listOf(SettingsTab("Home base") { HomeBaseSection(onMessage) }, SettingsTab("Problem report") { ProblemReportSection(onMessage) })
         }
     }
     CompositionLocalProvider(LocalCollapsibleSections provides false) {
@@ -592,5 +592,44 @@ private fun SampleSessionSection(onMessage: (String) -> Unit) {
                 onMessage("Sample day added to Sessions")
             }
         }) { Text("Add a sample day", fontSize = 15.sp) }
+    }
+}
+
+/**
+ * 0.70.6: when something goes wrong, one tap copies a report to paste to Claude: the settings that decide whether
+ * she's heard, then the last hour of what the app did and why. It also goes to the home base by itself.
+ */
+@Composable
+fun ProblemReportSection(onMessage: (String) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var minutes by remember { mutableStateOf(60) }
+    SettingsSection("Problem report", MonitorColors.warn, icon = androidx.compose.material.icons.Icons.Default.BugReport) {
+        Text("Something went wrong? Copy this and paste it to Claude. It's what the app did and why, minute by minute: her listening, her answers, every line she said or didn't, media pauses, the mic, alerts. The home base gets a copy by itself too.",
+            color = MonitorColors.label, fontSize = 14.sp)
+        ChoiceRow {
+            listOf(15, 60, 240).forEach { m -> ChoiceChip(if (m < 60) "Last $m min" else "Last ${m / 60} h", minutes == m) { minutes = m } }
+        }
+        androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+            androidx.compose.material3.Button(onClick = {
+                val r = com.pulsepointlabs.sarahmonitor.core.DiagLog.report(context, minutes)
+                ProblemReport.copy(context, r)
+                com.pulsepointlabs.sarahmonitor.home.HomeBase.pushDiagLog()
+                onMessage("Problem report copied: paste it to Claude")
+            }) { Text("Copy problem report", fontSize = 15.sp) }
+            androidx.compose.material3.OutlinedButton(onClick = { ProblemReport.share(context, com.pulsepointlabs.sarahmonitor.core.DiagLog.report(context, minutes)) }) { Text("Share…", fontSize = 15.sp) }
+        }
+    }
+}
+
+/** Copy / share the problem report. */
+object ProblemReport {
+    fun copy(c: android.content.Context, text: String) {
+        val cm = c.getSystemService(android.content.ClipboardManager::class.java)
+        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Sarah Monitor problem report", text))
+    }
+    fun share(c: android.content.Context, text: String) {
+        val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(android.content.Intent.EXTRA_SUBJECT, "Sarah Monitor problem report").putExtra(android.content.Intent.EXTRA_TEXT, text)
+        c.startActivity(android.content.Intent.createChooser(i, "Send the problem report").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }

@@ -45,10 +45,18 @@ object StressVoiceSettings {
         threshold.value = p.getInt("threshold", 10)
         gapMin.value = p.getInt("gap", 3)
         onlyRecording.value = p.getBoolean("only_rec", false)
+        // 0.70.6, once: the Stress card's speaker was a one-tap mute until 0.70.3 and switched his stress voice off
+        // unnoticed (he asked why he wasn't hearing it). Turned back on one time; his own switch decides after that.
+        if (!p.getBoolean("announce_restored_0706", false)) {
+            p.edit().putBoolean("announce_restored_0706", true).putBoolean("announce", true).apply()
+            announce.value = true
+            DiagLog.add("settings", "stress announcements", "on" to true, "why" to "turned back on once after the 0.70.3 stray-tap fix")
+        }
     }
 
     private fun edit(block: SharedPreferences.Editor.() -> Unit) { prefs?.edit()?.apply(block)?.apply() }
     fun setAnnounce(v: Boolean) {
+        if (announce.value != v) DiagLog.add("settings", "stress announcements", "on" to v)
         if (announce.value != v) runCatching { com.pulsepointlabs.sarahmonitor.audio.VoiceLog.add(MonitorHub.appContext, "stress announcements", if (v) "turned ON" else "turned OFF", null, null) }
         announce.value = v; edit { putBoolean("announce", v) }
     }
@@ -163,6 +171,7 @@ class StressVoice(
                 // A chat reply landed while this was being written: drop it.
                 if (line != null && justTalked(com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(6), System.currentTimeMillis())) {
                     // 0.70: never a silent drop: the voice log says it was held and why.
+                    DiagLog.add("stress", "check-in held", "from" to e.from, "to" to e.to, "why" to "just talked")
                     runCatching { com.pulsepointlabs.sarahmonitor.audio.VoiceLog.add(MonitorHub.appContext, "stress check-in held (${e.from}→${e.to})", "not said", "you two were just talking; her chat reply covered it", null) }
                     _status.value = "Didn't say the last one: you two were just talking"
                     return@launch

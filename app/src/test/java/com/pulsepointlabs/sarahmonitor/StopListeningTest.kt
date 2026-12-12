@@ -66,3 +66,11 @@ class PillStepsTest {
         L.off()
     }
 }
+
+/** 0.70.6: the problem report's lines read cleanly (one event per line, no pipes or newlines inside a value). */
+class DiagLogLineTest {
+    @Test fun oneCleanLine() {
+        val l = com.pulsepointlabs.sarahmonitor.core.DiagLog.line(0L, "speech", "not said", listOf("why" to "a call | or\nchat", "ms" to 12, "skip" to null), java.time.ZoneOffset.UTC)
+        org.junit.Assert.assertEquals("1970-01-01 00:00:00.000 | speech | not said | why=\"a call / or chat\" ms=12", l)
+    }
+}

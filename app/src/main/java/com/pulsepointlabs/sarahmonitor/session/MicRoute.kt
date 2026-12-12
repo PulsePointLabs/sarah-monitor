@@ -43,6 +43,7 @@ object MicRoute {
         choice.value = runCatching { Choice.valueOf(prefs(c).getString("mic", Choice.Auto.name)!!) }.getOrDefault(Choice.Auto)
     }
     fun setChoice(c: Context, v: Choice) {
+        com.pulsepointlabs.sarahmonitor.core.DiagLog.add("mic", "choice", "to" to v.label)
         choice.value = v; prefs(c).edit().putString("mic", v.name).apply()
         // 0.70.4: leaving the headset hangs up its call link right away (music stayed call-quality until a force stop).
         if (v != Choice.Headset) endCallLink(c)
@@ -106,7 +107,10 @@ object MicRoute {
 
     /** [holdMedia]: pause other apps' media while this mic is open (dictation yes; always-on wake listening no). */
     fun open(context: Context, useHeadset: Boolean = VoiceSettings.preferHeadsetMic(context), holdMedia: Boolean = true): Route =
-        pick(context, useHeadset).also { if (holdMedia) hold(context, it) }
+        pick(context, useHeadset).also {
+            if (holdMedia) hold(context, it)
+            com.pulsepointlabs.sarahmonitor.core.DiagLog.add("mic", "opened", "route" to it.label, "headsetCallLink" to it.headset, "pausesMedia" to holdMedia)
+        }
 
     private fun pick(context: Context, asked: Boolean): Route {
         load(context)

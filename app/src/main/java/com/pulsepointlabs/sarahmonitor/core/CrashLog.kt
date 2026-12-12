@@ -23,6 +23,7 @@ object CrashLog {
             runCatching {
                 val trace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
                 val version = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull()
+                runCatching { DiagLog.add("app", "CRASH", "error" to error.toString(), "where" to error.stackTrace.firstOrNull { it.className.contains("sarahmonitor") }?.toString(), "thread" to thread.name) }
                 File(app.filesDir, FILE).writeText(
                     "Sarah Monitor $version crashed ${java.time.LocalDateTime.now().withNano(0)} on thread ${thread.name}\n$trace".take(20_000)
                 )

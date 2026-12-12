@@ -291,6 +291,15 @@ object HomeBase {
         }
     }
 
+    /** 0.70.6: the AI-readable event log copied to the PC (logs/<phone>/sarah-diag.txt). */
+    fun pushDiagLog() {
+        if (!paired || !::scope.isInitialized) return
+        scope.launch(Dispatchers.IO) {
+            val text = com.pulsepointlabs.sarahmonitor.core.DiagLog.text().ifBlank { return@launch }
+            runCatching { call(Request.Builder().url(base() + "/v1/logs/sarah-diag.txt").put(text.toRequestBody(BYTES))) }
+        }
+    }
+
     /** 0.67: her voice log (each time the phone's voice stood in, and why) copied to the PC's logs. */
     fun pushVoiceLog() {
         if (!paired || !::scope.isInitialized || !::app.isInitialized) return

@@ -56,7 +56,8 @@ object MediaHold {
     fun acquire(who: String) {
         val am = manager ?: return
         val first = holders.isEmpty()
-        if (!holders.add(who) || !first) return
+        if (!holders.add(who) || !first) { com.pulsepointlabs.sarahmonitor.core.DiagLog.add("media", "hold added", "who" to who, "holders" to holders.joinToString(",")); return }
+        com.pulsepointlabs.sarahmonitor.core.DiagLog.add("media", "pause asked", "who" to who, "callOrVoiceChat" to OtherAudio.busy.value)
         // Pausing music is fine; taking focus from a call or a voice chat is not.
         if (OtherAudio.busy.value != null) return
         // A hold right after another one ended (her reply just after listening): media may still be on its way
@@ -78,7 +79,8 @@ object MediaHold {
     @Synchronized
     fun release(who: String) {
         val am = manager ?: return
-        if (!holders.remove(who) || holders.isNotEmpty()) return
+        if (!holders.remove(who) || holders.isNotEmpty()) { if (holders.isNotEmpty()) com.pulsepointlabs.sarahmonitor.core.DiagLog.add("media", "hold released", "who" to who, "stillHeldBy" to holders.joinToString(",")); return }
+        com.pulsepointlabs.sarahmonitor.core.DiagLog.add("media", "resume", "who" to who, "wasPlaying" to wasPlaying)
         if (Build.VERSION.SDK_INT >= 26) request?.let(am::abandonAudioFocusRequest)
         else @Suppress("DEPRECATION") am.abandonAudioFocus(listener)
         request = null

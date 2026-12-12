@@ -156,7 +156,8 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         if (!test && alert.kind in LIVE_ONLY && !isRecording()) return
         // Stale by the time its turn came (a backlog): only high-severity ones still get said.
         // 0.70: an alert that isn't played says so in the voice log (no silent drops).
-        fun dropped(why: String) = runCatching { VoiceLog.add(app, "alert · ${alert.kind.label}", "NOT PLAYED", why, null) }
+        fun dropped(why: String) = runCatching { VoiceLog.add(app, "alert · ${alert.kind.label}", "NOT PLAYED", why, null); com.pulsepointlabs.sarahmonitor.core.DiagLog.add("alert", "not played", "kind" to alert.kind.label, "why" to why) }
+        com.pulsepointlabs.sarahmonitor.core.DiagLog.add("alert", "fired", "kind" to alert.kind.label, "severity" to alert.severity, "mode" to AudioSettings.mode(alert.kind), "text" to alert.spoken.take(70))
         if (System.currentTimeMillis() - alert.atMs > 30_000L && alert.severity != FlagSeverity.High) { dropped("over 30 s old by its turn"); return }
         // A call or voice chat going on: a buzz only (if set), never a sound over it.
         if (OtherAudio.busy.value != null) { if (alert.kind in AudioSettings.vibrate.value) vibrate(alert.severity); dropped("a call or voice chat: ${OtherAudio.busy.value}"); return }
@@ -196,7 +197,9 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
     /** [before] runs inside her turn, right before she speaks (an alert's tone). [maxWaitMs]: how long it may wait for its turn. */
     suspend fun say(text: String, urgent: Boolean = false, said: ((String) -> Unit)? = null, maxWaitMs: Long = 20_000L, before: (suspend () -> Unit)? = null, pauseMedia: Boolean = urgent): String? {
         val asked = System.currentTimeMillis()
+        com.pulsepointlabs.sarahmonitor.core.DiagLog.add("speech", "asked", "text" to SpokenText.plain(text).take(70), "urgent" to urgent, "pauseMedia" to pauseMedia, "speakingNow" to _speaking.value)
         val why = sayOnce(text, urgent, said, maxWaitMs, before, asked, pauseMedia)
+        com.pulsepointlabs.sarahmonitor.core.DiagLog.add("speech", if (why == null) "finished" else "not said", "why" to why, "path" to voice.lastPath, "ms" to (System.currentTimeMillis() - asked), "output" to runCatching { VoiceLog.output(app) }.getOrNull())
         // 0.69.2: a line she meant to say and didn't is written down (it used to vanish: "a lost output of hers").
         if (why != null) runCatching {
             val cut = why.startsWith("cut off")
@@ -228,8 +231,10 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
                         // 0.70.5: her answers to him go the plain way (the whole line as one clip). On his phone the live-
                         // numbers way ended in 0 ms for every reply on Dec 12 (voice log: "ENDED EARLY ... live numbers"),
                         // and only the retry was heard. Alerts and stress check-ins keep live numbers (those played).
-                        _voiceProblem.value = if (urgent) voice.speakPlain(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, pauseMedia).also { said?.invoke(LiveSlots.now(text)) }
-                            else voice.speak(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, said, pauseMedia)
+                        // 0.70.6: alerts and stress check-ins too: the live way ended in 2 ms for them on his phone as well
+                        // (voice log, Dec 12 3:04 / 3:05 AM). Every line now goes the way that's heard; numbers are read
+                        // the moment her clip is made, a couple of seconds before she says them.
+                        _voiceProblem.value = voice.speakPlain(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, pauseMedia).also { said?.invoke(LiveSlots.now(text)) }
                     }
                     talking = job
                     try { job.join() } finally { if (pauseMedia) MediaHold.release(LINE_HOLD) }
@@ -266,6 +271,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
     /** Stop talking now (you said "Sarah"): cuts the current line and drops what was waiting. */
     fun hush(why: String = "you said Sarah") {
         hushWhy = why
+        if (talking != null) com.pulsepointlabs.sarahmonitor.core.DiagLog.add("speech", "cut off", "why" to why)
         hushedAt = System.currentTimeMillis()
         talking?.cancel()
         while (queue.tryReceive().isSuccess) Unit

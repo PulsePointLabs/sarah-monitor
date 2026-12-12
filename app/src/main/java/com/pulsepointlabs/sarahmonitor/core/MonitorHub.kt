@@ -279,6 +279,7 @@ object MonitorHub {
     @Synchronized
     fun init(context: Context) {
         CrashLog.install(context)
+        DiagLog.init(context)
         if (initialized) return
         initialized = true
         val startedInit = android.os.SystemClock.elapsedRealtime()

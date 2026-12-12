@@ -801,6 +801,15 @@ internal fun TopBar(
                         DropdownMenuItem(text = { Text("Sarah's pop-ups: ${if (popups) "on" else "off"}") }, onClick = { menu = false; com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setPopups(!popups) })
                         androidx.compose.material3.HorizontalDivider(color = MonitorColors.panelBorder)
                     }
+                    run {
+                        val rctx = androidx.compose.ui.platform.LocalContext.current
+                        DropdownMenuItem(text = { Text("Copy problem report") }, onClick = {
+                            menu = false
+                            com.pulsepointlabs.sarahmonitor.ui.ProblemReport.copy(rctx, com.pulsepointlabs.sarahmonitor.core.DiagLog.report(rctx))
+                            com.pulsepointlabs.sarahmonitor.home.HomeBase.pushDiagLog()
+                            android.widget.Toast.makeText(rctx, "Problem report copied: paste it to Claude", android.widget.Toast.LENGTH_LONG).show()
+                        })
+                    }
                     DropdownMenuItem(text = { Text("Focus mode (F)") }, onClick = { menu = false; onFocus() })
                     DropdownMenuItem(text = { Text("Picture-in-picture (P)") }, onClick = { menu = false; onPip() })
                     DropdownMenuItem(text = { Text("Picture-in-picture cards…") }, onClick = { menu = false; onPipSettings() })
