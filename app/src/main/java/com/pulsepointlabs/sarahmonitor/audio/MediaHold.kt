@@ -41,6 +41,9 @@ object MediaHold {
         }.getOrDefault(am.isMusicActive)
     }
 
+    /** 0.70.1: another app's music or video is playing right now (not Sarah Monitor's own sounds). */
+    fun othersPlaying(): Boolean = manager?.let { mediaPlaying(it) } ?: false
+
     fun init(c: Context) {
         if (manager == null) manager = c.applicationContext.getSystemService(AudioManager::class.java)
     }

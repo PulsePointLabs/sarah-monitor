@@ -277,7 +277,41 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         }
     }
 
+    // 0.70.1: Bluetooth headphones (his Shokz) sleep between short clicks and clip or drop them: the beep came and went.
+    // While the beep runs on a Bluetooth output, a silent loop underneath keeps the link awake. It's sonification, so
+    // it never counts as "media playing" anywhere.
+    private var keepAlive: android.media.AudioTrack? = null
+
+    private fun bluetoothOut(): Boolean = runCatching {
+        val bt = setOf(
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            android.media.AudioDeviceInfo.TYPE_BLE_HEADSET, android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER
+        )
+        if (android.os.Build.VERSION.SDK_INT >= 33) audioManager.getAudioDevicesForAttributes(beepAttributes).any { it.type in bt }
+        else @Suppress("DEPRECATION") audioManager.isBluetoothA2dpOn
+    }.getOrDefault(false)
+
+    private fun syncKeepAlive(want: Boolean) {
+        if (want == (keepAlive != null)) return
+        if (!want) { keepAlive?.let { t -> runCatching { t.stop() }; t.release() }; keepAlive = null; return }
+        keepAlive = runCatching {
+            val rate = 8_000; val frames = rate / 2
+            android.media.AudioTrack.Builder()
+                .setAudioAttributes(beepAttributes)
+                .setAudioFormat(android.media.AudioFormat.Builder().setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate).setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
+                .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(frames * 2)
+                .build().apply {
+                    write(ShortArray(frames), 0, frames)
+                    setLoopPoints(0, frames, -1)
+                    play()
+                }
+        }.getOrNull()
+    }
+
     private fun updateBeepLoop() {
+        syncKeepAlive(shouldBeep() && bluetoothOut())
         val should = shouldBeep()
         if (should && !running) {
             running = true

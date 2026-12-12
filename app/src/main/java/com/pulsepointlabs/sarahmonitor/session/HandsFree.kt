@@ -454,8 +454,30 @@ class HandsFree(
         // Notes without her name only while recording; between sessions only "Sarah, …" wakes her.
         ambient = { HandsFreeSettings.alwaysListen.value && recordingNow },
         onResume = { carryOn() },
-        onPart = { pcm, at -> part(pcm, at) }
+        onPart = { pcm, at -> part(pcm, at) },
+        onCancel = { reason, quiet -> scope.launch { dropped(reason, quiet) } }
     )
+
+    /**
+     * 0.70.1: stop listening right now (the pill or the Sarah button tapped while she listens): whatever she was
+     * taking down is dropped, and if she hadn't answered or filed it yet, that's dropped too. Media carries on.
+     */
+    fun stopListening(reason: String = "you tapped stop") {
+        ears.cancelNote(reason)
+        val dropRun = synchronized(commitLock) {
+            if (handling && !committed) { noteGen++; noteJob?.cancel(); noteJob = null; handling = false; true } else false
+        }
+        if (dropRun || ListenState.state.value.phase == ListenState.Phase.Listening) scope.launch { dropped(reason, false) }
+    }
+
+    private fun dropped(reason: String, quiet: Boolean) {
+        if (quiet) return
+        cue(false)
+        letGo()
+        ListenState.off()
+        _status.value = _status.value.copy(message = "Stopped listening (${reason}). " + idleMessage())
+        runCatching { com.pulsepointlabs.sarahmonitor.audio.VoiceLog.add(context, "listening stopped", "dropped", reason, null) }
+    }
 
     // ---- 0.60: long notes in pieces ----
     /** Transcripts of a long note's earlier pieces, keyed by the note's start time, started while he keeps talking. */
@@ -634,7 +656,8 @@ class HandsFree(
         _status.value = _status.value.copy(message = "Writing it down…")
         // 0.53: the pill says "got it", then shows she's working on it.
         if (!ambient) scope.launch { delay(ListenState.HEARD_MS); ListenState.working() }
-        letGo()
+        // 0.70.1: media stays paused until she's answered or filed it (the run's finally lets go). Letting a video play
+        // the moment he paused put its voices in the mic, which read as him carrying on: a pause/play train wreck.
         val gen = synchronized(commitLock) { committed = false; ++noteGen }
         handling = true
         quietCue = ambient

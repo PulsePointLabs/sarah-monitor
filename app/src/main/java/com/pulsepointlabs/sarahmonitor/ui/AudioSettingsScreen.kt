@@ -103,6 +103,19 @@ private fun BeatSoundPicker(current: BeatSound, onPick: (BeatSound) -> Unit) {
     }
 }
 
+
+/** 0.70.1: where Sarah's sound is going right now (speaker, Bluetooth headphones, the DeX screen) and how loud. */
+@Composable
+fun PlayingThroughLine() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val out by androidx.compose.runtime.produceState(com.pulsepointlabs.sarahmonitor.audio.VoiceLog.output(context)) {
+        while (true) { value = com.pulsepointlabs.sarahmonitor.audio.VoiceLog.output(context); kotlinx.coroutines.delay(2_000L) }
+    }
+    val muted = out.contains("MUTED")
+    Text("Playing through: $out", color = if (muted) MonitorColors.alarm else MonitorColors.label, fontSize = 14.sp,
+        fontWeight = if (muted) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.padding(bottom = 6.dp))
+}
+
 @Composable
 fun HeartbeatSoundSection() {
     val enabled by AudioSettings.beepEnabled.collectAsState()
@@ -116,6 +129,7 @@ fun HeartbeatSoundSection() {
     val muteContact by AudioSettings.muteOnContactLoss.collectAsState()
     val over by AudioSettings.beepOverOtherAudio.collectAsState()
     SettingsSection("Heartbeat sound", MonitorColors.hr, icon = androidx.compose.material.icons.Icons.Default.MonitorHeart) {
+        PlayingThroughLine()
         SettingGroup {
             SettingRow("Beep with each heartbeat") { SettingSwitch(enabled) { AudioSettings.setBeepEnabled(it) } }
             BeatSoundPicker(sound) { AudioSettings.setBeepSound(it); MonitorHub.audio.previewBeat(it) }
@@ -156,6 +170,7 @@ fun AlertsSection() {
     val lowHr by AudioSettings.lowHrLimit.collectAsState()
     val hold by AudioSettings.longHoldSeconds.collectAsState()
     SettingsSection("Alerts", MonitorColors.warn, icon = androidx.compose.material.icons.Icons.Default.NotificationsActive) {
+        PlayingThroughLine()
         SettingRow("Alerts on") { SettingSwitch(enabled) { AudioSettings.setAlertsEnabled(it) } }
         SettingRow("Only while recording") { SettingSwitch(onlyRec) { AudioSettings.setAlertsOnlyRecording(it) } }
         SettingGroup {

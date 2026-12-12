@@ -102,7 +102,7 @@ class CalibrationAndReadAloudTest {
     @Test fun inBarPillWords() {
         val listening = ListenState.State(phase = ListenState.Phase.Listening)
         assertEquals("Listening", InBarWords.of(listening, null))
-        assertEquals("Listening · 3 s · tap for more", InBarWords.of(listening, 2.4))
+        assertEquals("Listening · 3 s", InBarWords.of(listening, 2.4))
         assertEquals("3 s", InBarWords.short(listening, 2.4))
         assertEquals("Saving…", InBarWords.of(ListenState.State(phase = ListenState.Phase.Working), null))
         assertEquals("Got it", InBarWords.short(ListenState.State(phase = ListenState.Phase.Heard), null))

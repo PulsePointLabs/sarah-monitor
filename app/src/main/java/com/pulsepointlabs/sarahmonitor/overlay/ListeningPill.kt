@@ -30,6 +30,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -218,8 +219,9 @@ fun ListeningPill(s: ListenState.State, working: String, big: Boolean, animate: 
             .clip(RoundedCornerShape(h / 2))
             .background(MonitorColors.panel.copy(alpha = 0.94f))
             .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(h / 2))
-            .clickable(tap, indication = null, enabled = s.phase == Phase.Listening) {
-                ListenState.keepListening(); tappedAt = System.currentTimeMillis()
+            // 0.70.1: tap = stop listening (it used to only add time, so a pill stuck listening to a video had no way out).
+            .clickable(tap, indication = null, enabled = s.phase in STOPPABLE) {
+                com.pulsepointlabs.sarahmonitor.core.MonitorHub.handsFree.stopListening()
             }
             .heightIn(min = h)
             .widthIn(min = 120.dp, max = if (big) 380.dp else 300.dp)
@@ -236,13 +238,14 @@ fun ListeningPill(s: ListenState.State, working: String, big: Boolean, animate: 
             // One small line under the title, only when it says something: the last seconds of a pause, or the note that was saved.
             val sub = when {
                 plus -> "More time to talk"
-                s.phase == Phase.Listening && left != null && left <= 4.0 -> "${"%.0f".format(kotlin.math.ceil(left))} s · tap for more"
+                s.phase == Phase.Listening && left != null && left <= 4.0 -> "${"%.0f".format(kotlin.math.ceil(left))} s"
                 s.phase == Phase.Done -> ListenState.savedParts(s.doneText)?.second?.let { "“$it”" }
                 else -> null
             }
             if (sub != null) Text(sub, color = if (plus) MonitorColors.good else MonitorColors.label, fontSize = small, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
+        if (s.phase in STOPPABLE) StopMark(accent, if (big) 22.dp else 20.dp)
     }
 }
 
@@ -329,7 +332,7 @@ fun ListeningInBar(labeled: Boolean, height: androidx.compose.ui.unit.Dp, modifi
     Row(
         modifier.height(height).clip(RoundedCornerShape(8.dp))
             .background(accent.copy(alpha = 0.16f)).border(1.dp, accent.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
-            .clickable(tap, indication = null, enabled = s.phase == Phase.Listening) { ListenState.keepListening() }
+            .clickable(tap, indication = null, enabled = s.phase in STOPPABLE) { com.pulsepointlabs.sarahmonitor.core.MonitorHub.handsFree.stopListening() }
             .padding(start = 6.dp, end = if (labeled) 10.dp else 6.dp)
             .widthIn(max = if (labeled) 260.dp else 140.dp)
             .semantics { contentDescription = "Sarah: " + words + " " + hf.message },
@@ -338,15 +341,27 @@ fun ListeningInBar(labeled: Boolean, height: androidx.compose.ui.unit.Dp, modifi
         PillRing(s, fraction, accent, 20.dp, animate)
         Text(if (labeled) words else InBarWords.short(s, left), color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        if (s.phase in STOPPABLE) StopMark(accent, 18.dp)
     }
     return true
+}
+
+/** 0.70.1: while she's listening or hasn't acted on it yet, a tap on the pill stops her. */
+val STOPPABLE = setOf(Phase.Listening, Phase.Heard, Phase.Working)
+
+/** The ✕ at the end of the pill: tap to stop listening. */
+@Composable
+private fun StopMark(color: Color, size: androidx.compose.ui.unit.Dp) {
+    Box(Modifier.size(size).clip(androidx.compose.foundation.shape.CircleShape).background(color.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
+        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Close, contentDescription = "Stop listening", tint = color, modifier = Modifier.size(size * 0.7f))
+    }
 }
 
 /** The in-bar pill's words. Pure; tested. */
 object InBarWords {
     fun of(s: ListenState.State, left: Double?): String = when (s.phase) {
         Phase.Listening -> (if (s.answering) "Your answer" else "Listening") +
-            if (left != null && left <= 4.0) " · ${"%.0f".format(kotlin.math.ceil(left))} s · tap for more" else ""
+            if (left != null && left <= 4.0) " · ${"%.0f".format(kotlin.math.ceil(left))} s" else ""
         Phase.Heard -> "Got it"
         Phase.Working -> "Saving…"
         Phase.Done -> ListenState.savedParts(s.doneText)?.first?.let { "Saved · $it" } ?: "Got it"
