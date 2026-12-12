@@ -69,6 +69,8 @@ class SarahVoice(context: Context) {
             val clip = runCatching { wholeClip(text, key) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             clip.getOrNull()?.let { f ->
                 playFile(f, volume)
+                // 0.70.2: proof she said it, and where it played (replies left no trace, so "she never spoke" couldn't be checked).
+                runCatching { VoiceLog.add(app, "line", "said: \"" + text.take(50) + "\"", null, System.currentTimeMillis() - started, "done in") }
                 return null
             }
             problem = clip.exceptionOrNull()?.message ?: "Sarah's voice: no connection"

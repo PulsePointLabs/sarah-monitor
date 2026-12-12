@@ -400,7 +400,7 @@ class HandsFree(
     private val allowedTypes: () -> List<MarkerTypes.Type>,
     private val gear: () -> List<GearItem>,
     /** She heard "Sarah": stop talking (media is paused here). */
-    private val hush: () -> Unit = {},
+    private val hush: (why: String) -> Unit = {},
     /** Undo the last mark; what was undone, or null. */
     private val undo: () -> String? = { null },
     /** Sarah may ask one follow-up now (not Minimal mode, not during a build or climax). */
@@ -431,9 +431,9 @@ class HandsFree(
     private val ears = LocalEars(
         context, scope,
         onPhrase = { pcm, at, offline, ambient, words -> noteWords = words; phrase(pcm, at, offline, ambient) },
-        onWake = {
+        onWake = { heard ->
             // One clear signal the moment she hears her name: she goes quiet, music/video pauses, listening tone.
-            hush()
+            hush("she heard her name: \"" + heard.trim().take(40) + "\"")
             com.pulsepointlabs.sarahmonitor.audio.MediaHold.acquire(HOLD)
             holdWatchdog?.cancel()
             holdWatchdog = scope.launch { delay(150_000L); com.pulsepointlabs.sarahmonitor.audio.MediaHold.release(HOLD) }

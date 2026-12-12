@@ -131,7 +131,7 @@ class LiveDictation(private val context: Context, private val scope: CoroutineSc
         val recording = com.pulsepointlabs.sarahmonitor.core.MonitorHub.session.value != null
         if (on) {
             com.pulsepointlabs.sarahmonitor.core.MonitorHub.handsFree.pause(true, recording)
-            com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.hush()
+            com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.hush("live dictation started")
             com.pulsepointlabs.sarahmonitor.audio.MediaHold.acquire("chat-dictation")
         } else {
             com.pulsepointlabs.sarahmonitor.audio.MediaHold.release("chat-dictation")

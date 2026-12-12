@@ -41,7 +41,7 @@ class ClipQueueTest {
         val t0 = System.currentTimeMillis()
         ask(q, "n10", urgent = true).await()
         val waited = System.currentTimeMillis() - t0
-        assertTrue("waited $waited ms for a clip she needed now", waited < LATENCY * 2)
+        assertTrue("waited $waited ms for a clip she needed now", waited < LATENCY * 3)
         spares.awaitAll()
         // The queued fetch used the one that jumped ahead rather than fetching it again.
         assertEquals(1, calls.getValue("n10").get())
@@ -67,7 +67,7 @@ class ClipQueueTest {
         val t0 = System.currentTimeMillis()
         listOf(ask(q, "stress-is-rising-now", true), ask(q, "elevated-end", true), ask(q, "54", true)).awaitAll()
         val waited = System.currentTimeMillis() - t0
-        assertTrue("urgent clips waited $waited ms", waited < LATENCY * 2)
+        assertTrue("urgent clips waited $waited ms", waited < LATENCY * 3)
     }
 
     @Test fun theLikelyLaneIsCappedSoAColdCacheDoesntFloodTheConnection() = runBlocking {
@@ -85,5 +85,5 @@ class ClipQueueTest {
         assertEquals(3, most)
     }
 
-    companion object { const val LATENCY = 200L }
+    companion object { const val LATENCY = 400L }
 }

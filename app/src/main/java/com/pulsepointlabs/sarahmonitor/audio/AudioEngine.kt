@@ -199,7 +199,8 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         val why = sayOnce(text, urgent, said, maxWaitMs, before, asked)
         // 0.69.2: a line she meant to say and didn't is written down (it used to vanish: "a lost output of hers").
         if (why != null) runCatching {
-            VoiceLog.add(app, "line NOT SAID: \"${SpokenText.plain(text).take(70)}\"", "dropped", why, System.currentTimeMillis() - asked, "waited")
+            val cut = why.startsWith("cut off")
+            VoiceLog.add(app, (if (cut) "line CUT OFF: \"" else "line NOT SAID: \"") + SpokenText.plain(text).take(70) + "\"", if (cut) "stopped mid-line" else "dropped", why, System.currentTimeMillis() - asked, "after")
         }
         return why
     }
@@ -215,6 +216,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
             // Waiting behind her last line: he may have started talking to her again in the meantime.
             if (!urgent) AlertTurn.waitFree(false, maxWaitMs, others, { OtherAudio.now(app) })?.let { return it }
             _speaking.value = true
+            var cut = false
             try {
                 kotlinx.coroutines.coroutineScope {
                     val job = launch {
@@ -223,17 +225,23 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
                     }
                     talking = job
                     job.join()
+                    cut = job.isCancelled
                 }
             } finally {
                 talking = null
                 _speaking.value = false
             }
+            if (cut) return "cut off: $hushWhy"
         }
         return null
     }
 
+    /** 0.70.2: why she was last cut off, for the voice log (a reply cut short used to vanish without a trace). */
+    @Volatile private var hushWhy = "stopped"
+
     /** Stop talking now (you said "Sarah"): cuts the current line and drops what was waiting. */
-    fun hush() {
+    fun hush(why: String = "you said Sarah") {
+        hushWhy = why
         hushedAt = System.currentTimeMillis()
         talking?.cancel()
         while (queue.tryReceive().isSuccess) Unit

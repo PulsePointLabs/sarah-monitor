@@ -360,7 +360,7 @@ object MonitorHub {
             speak = { text -> audio.say(text, urgent = true) },
             allowedTypes = { com.pulsepointlabs.sarahmonitor.session.MarkerTypes.offered(liveCategory().groups) },
             gear = { _sessionDetails.value.gear },
-            hush = { audio.hush() },
+            hush = { why -> audio.hush(why) },
             answer = { q -> com.pulsepointlabs.sarahmonitor.response.SarahChat.reply(q, "question", null, null) ?: coach.answer(q) },
             chat = { said, filed, numbers -> com.pulsepointlabs.sarahmonitor.response.SarahChat.reply(said, "note", filed, numbers) },
             tally = { com.pulsepointlabs.sarahmonitor.session.ProcedureLog.state(sessionEvents(), System.currentTimeMillis()).toString() },

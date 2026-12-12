@@ -119,7 +119,7 @@ class LocalEars(
      *  picked up without her name (always-listening mode). */
     /** [words]: each word the phone heard with its clock time (0.59: play-by-play notes get times per sentence). */
     private val onPhrase: (pcm: ShortArray, startedAtMs: Long, offlineText: String, ambient: Boolean, words: List<PlayByPlay.Word>) -> Unit,
-    private val onWake: () -> Unit,
+    private val onWake: (heard: String) -> Unit,
     private val onNothing: () -> Unit,
     private val onProblem: (String) -> Unit,
     /**
@@ -298,10 +298,18 @@ class LocalEars(
 
         /** True when the phrase was only the wake word. */
         /** 0.70.1: he ended the note by asking her to stop ("stop listening", "Sarah stop", "never mind"). Pure; unit-tested. */
-        fun stopAsked(heard: String): Boolean = STOP_ASK.containsMatchIn(heard.lowercase().trim().trimEnd('.', '!', ','))
-        private val STOP_ASK = Regex("(?:^|\\s)(?:stop listening|quit listening|stop recording this|(?:sarah,? )?stop,? sarah|sarah,? stop|cancel (?:that|it|this|the note)|never ?mind|forget it)$")
+        fun stopAsked(heard: String): Boolean {
+            val h = heard.lowercase().replace(Regex("[.,!?]"), " ").replace(Regex("\\s+"), " ").trim()
+            if (STOP_HARD.containsMatchIn(h)) return true
+            // "Never mind" / "forget it" ends a short false start, never a long note he means to keep.
+            return STOP_SOFT.containsMatchIn(h) && wordCount(h) <= 6
+        }
+        private val STOP_HARD = Regex("(?:^|\\s)(?:stop listening|quit listening|sarah stop|stop sarah)$")
+        private val STOP_SOFT = Regex("(?:^|\\s)(?:never ?mind|forget it|cancel (?:that|it|this))$")
         /** Another app's audio this long during a note means she's hearing it, not him. */
-        const val OTHER_MEDIA_MS = 5_000
+        const val OTHER_MEDIA_MS = 8_000
+        const val PAUSE_PRESS_MS = 2_000
+        const val STOP_PAUSE_MS = 700
 
         fun wakeOnly(text: String) = WAKE.find(text.trim())?.let { text.trim().substring(it.range.last + 1).isBlank() } ?: false
     }
@@ -387,13 +395,14 @@ class LocalEars(
         var ended: Ended? = null              // the note that just ended (he may carry on with it)
         var otherMediaMs = 0                  // 0.70.1: how long another app's audio has played during this note
         var chunks = 0L
+        var stopHeldMs = 0                    // 0.70.2: how long what he's said has ended on "stop listening" / "never mind"
         val external = route.external
         com.pulsepointlabs.sarahmonitor.session.BodySounds.setSource(external, route.label)
         fun begin(from: Long, text: String, quietly: Boolean = false) {
             capturing = maxOf(0L, from - LEAD_IN); partFrom = capturing!!; captureText = StringBuilder(text); partialNow = ""; captureWords = mutableListOf()
             wordsSeen = wordCount(text); wordlessMs = 0; noteLoud = -100.0; ended = null
             silent = quietly
-            if (!quietly) onWake()
+            if (!quietly) onWake(text)
         }
         val ownId = rec.audioSessionId
         com.pulsepointlabs.sarahmonitor.audio.OtherAudio.ownRecording(ownId, true)
@@ -522,13 +531,18 @@ class LocalEars(
                 if (why != null) { cancelAsk = null; if (capturing != null || ended != null) { drop(why); continue } }
                 if (capturing == null) { otherMediaMs = 0; continue }
                 val start = capturing!!
-                if (++chunks % 10 == 0L) {
+                // 0.70.2: a video that ignored the pause (some browsers do) gets a pause press first; only one that keeps
+                // playing after that is taken as what she's hearing. Never for a note made without her name.
+                if (++chunks % 10 == 0L && !silent) {
                     otherMediaMs = if (com.pulsepointlabs.sarahmonitor.audio.MediaHold.othersPlaying()) otherMediaMs + 1_000 else 0
-                    if (otherMediaMs >= OTHER_MEDIA_MS) { drop("another app's audio was playing into the mic"); continue }
+                    if (otherMediaMs == PAUSE_PRESS_MS) com.pulsepointlabs.sarahmonitor.audio.MediaHold.pressPause()
+                    if (otherMediaMs >= OTHER_MEDIA_MS) { drop("another app's audio kept playing into the mic"); continue }
                 }
                 val lengthMs = (ring.written - start) * 1000 / RATE
                 val heardSoFar = "$captureText $partialNow"
-                if (!silent && stopAsked(heardSoFar)) { drop("you asked me to stop"); continue }
+                // Only once he's paused after it (mid-sentence "...never mind that, ..." carries on).
+                stopHeldMs = if (!silent && stopAsked(heardSoFar)) stopHeldMs + 100 else 0
+                if (stopHeldMs >= STOP_PAUSE_MS) { stopHeldMs = 0; drop("you asked me to stop"); continue }
                 // A new word is proof you're still talking, even if the mic level dipped.
                 val words = wordCount(heardSoFar)
                 if (words > wordsSeen || heardChange) { wordsSeen = maxOf(words, wordsSeen); wordlessMs = 0; quietMs = 0 }

@@ -44,6 +44,18 @@ object MediaHold {
     /** 0.70.1: another app's music or video is playing right now (not Sarah Monitor's own sounds). */
     fun othersPlaying(): Boolean = manager?.let { mediaPlaying(it) } ?: false
 
+    /** 0.70.2: presses pause for a player that didn't pause when she took focus. [release] presses play again. */
+    @Synchronized
+    fun pressPause() {
+        val am = manager ?: return
+        if (holders.isEmpty()) return
+        wasPlaying = true
+        runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+        }
+    }
+
     fun init(c: Context) {
         if (manager == null) manager = c.applicationContext.getSystemService(AudioManager::class.java)
     }
