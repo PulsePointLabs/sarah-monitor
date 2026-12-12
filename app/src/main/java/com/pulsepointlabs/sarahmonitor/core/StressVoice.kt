@@ -158,7 +158,12 @@ class StressVoice(
                 val line = (if (s.relax.value) fromClaude(e, r, s.announce.value) else null)
                     ?: localLine(e, r, s.announce.value, s.relax.value, recent.toList())
                 // A chat reply landed while this was being written: drop it.
-                if (line != null && justTalked(com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(6), System.currentTimeMillis())) return@launch
+                if (line != null && justTalked(com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(6), System.currentTimeMillis())) {
+                    // 0.70: never a silent drop: the voice log says it was held and why.
+                    runCatching { com.pulsepointlabs.sarahmonitor.audio.VoiceLog.add(MonitorHub.appContext, "stress check-in held (${e.from}→${e.to})", "not said", "you two were just talking; her chat reply covered it", null) }
+                    _status.value = "Didn't say the last one: you two were just talking"
+                    return@launch
+                }
                 if (line != null) {
                     _last.value = com.pulsepointlabs.sarahmonitor.audio.LiveSlots.now(line)
                     var said = _last.value ?: line

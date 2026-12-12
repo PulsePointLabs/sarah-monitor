@@ -23,9 +23,36 @@ object VoiceLog {
         val app = c.applicationContext
         val f = File(app.filesDir, FILE)
         val version = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull()
-        val l = line(System.currentTimeMillis(), version, what, outcome, reason, tookMs, network(app), tookLabel = tookLabel)
+        // 0.70: where the sound went and how loud, so "I heard nothing" can be told from "she didn't speak".
+        val l = line(System.currentTimeMillis(), version, what, outcome, reason, tookMs, network(app) + " · " + output(app), tookLabel = tookLabel)
         runCatching { f.writeText(((if (f.exists()) f.readLines() else emptyList()) + l).takeLast(KEEP).joinToString("\n") + "\n") }
         com.pulsepointlabs.sarahmonitor.home.HomeBase.pushVoiceLog()
+    }
+
+    /** Where her voice is playing right now and the volume it plays at, in words. */
+    fun output(c: Context): String = runCatching {
+        val am = c.getSystemService(android.media.AudioManager::class.java)
+        val attrs = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).build()
+        val dev = if (android.os.Build.VERSION.SDK_INT >= 33) am.getAudioDevicesForAttributes(attrs).firstOrNull() else null
+        val stream = android.media.AudioManager.STREAM_MUSIC
+        outputWords(dev?.type, dev?.productName?.toString(), am.getStreamVolume(stream), am.getStreamMaxVolume(stream), am.isStreamMute(stream))
+    }.getOrDefault("output unknown")
+
+    /** Pure; unit-tested. */
+    fun outputWords(type: Int?, product: String?, volume: Int, max: Int, muted: Boolean): String {
+        val D = android.media.AudioDeviceInfo::class.java
+        fun t(name: String) = runCatching { D.getField(name).getInt(null) }.getOrNull()
+        val where = when (type) {
+            null -> "output unknown"
+            t("TYPE_BUILTIN_SPEAKER") -> "phone speaker"
+            t("TYPE_BUILTIN_EARPIECE") -> "earpiece"
+            t("TYPE_BLUETOOTH_A2DP"), t("TYPE_BLE_HEADSET"), t("TYPE_BLE_SPEAKER"), t("TYPE_BLUETOOTH_SCO") -> "Bluetooth" + (product?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
+            t("TYPE_HDMI"), t("TYPE_HDMI_ARC"), t("TYPE_HDMI_EARC") -> "HDMI screen (DeX)"
+            t("TYPE_WIRED_HEADPHONES"), t("TYPE_WIRED_HEADSET"), t("TYPE_USB_HEADSET") -> "headphones"
+            t("TYPE_USB_DEVICE"), t("TYPE_USB_ACCESSORY"), t("TYPE_DOCK") -> "USB / dock" + (product?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
+            else -> "output type $type"
+        }
+        return where + if (muted || volume == 0) " · VOLUME MUTED" else " · volume $volume/$max"
     }
 
     /** The connection right now, in words. */

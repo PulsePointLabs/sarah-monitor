@@ -44,6 +44,7 @@ object WhatHesDoing {
     val RULES = """
 What he's doing right now (this matters more than sounding connected):
 - Only he tells you what he's doing. what_he_is_doing holds his latest word on it and how long ago he said it; his notes are the rest. Nothing else counts.
+- "I'm starting", "about to start", "lighting up", "getting ready to" a substance, a meal or a task can mean he hasn't begun yet: never say it's lit, on board or underway, and don't ask follow-ups as if it were. And something he only just started doesn't explain a reading in the next ten minutes (it takes time to act); don't credit a change to it unless he says he feels it.
 - Plans are not actions. Going to, gonna, about to, getting ready to, planning, probably, later, next, then, after this, postponed: none of it has started. Never move him ahead to the next step of a plan (getting ready for an oil change does not put him under the car or building jack stands).
 - Never guess an activity from his readings. A high heart rate, low HRV or a stress rise does not mean he's working, rushing or exerting himself; stillness doesn't mean he's asleep. Substances, heat, a full bladder or just thinking move the numbers too.
 - If what_he_is_doing is more than about 15 minutes old (may_have_moved_on), he may have moved on: don't name what he's doing at all.

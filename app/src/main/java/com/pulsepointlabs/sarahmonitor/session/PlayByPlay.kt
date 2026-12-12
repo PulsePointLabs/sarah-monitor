@@ -56,6 +56,20 @@ object PlayByPlay {
         return out
     }
 
+    private val STAMP_LINE = Regex("^\\d{1,2}:\\d{2}:\\d{2} [AP]M  .*$")
+
+    /** 0.70: his note as the chat shows it: the timed lines are for Sarah and the review, not the bubble. Pure; unit-tested. */
+    fun shown(note: String): String {
+        val lines = note.lines()
+        if (lines.none { STAMP_LINE.matches(it) }) return note
+        val head = lines.filterNot { STAMP_LINE.matches(it) }.joinToString("\n").trim()
+        // The timed lines are every sentence he said; the tidied note above them can come up short (one dropped
+        // "Sarah, we just discussed this…"). Show whichever kept more of his words, without the times.
+        val said = lines.filter { STAMP_LINE.matches(it) }.joinToString(" ") { it.substringAfter("M  ").trim() }
+        fun words(t: String) = t.split(Regex("\\s+")).count { it.isNotBlank() }
+        return if (words(said) > words(head)) said else head
+    }
+
     /** "9:41:07 PM  Stream started." one per line, to add under the note; null when it isn't a play-by-play. */
     fun stamps(text: String, words: List<Word>, zone: ZoneId = ZoneId.systemDefault()): String? {
         val l = lines(text, words).ifEmpty { return null }

@@ -335,7 +335,8 @@ object MonitorHub {
                 // 0.58: the small pill at the bottom says what was saved and how it was tagged, then goes. The big banner
                 // covered the screen mid-session; it's kept only when there's a question for him (climax? wrap-up?) or
                 // the pill is already gone.
-                val inPill = !askClimax && !wrapUpOffer && com.pulsepointlabs.sarahmonitor.session.ListenState.filed("$filed|${e.note}")
+                val noteShown = com.pulsepointlabs.sarahmonitor.session.PlayByPlay.shown(e.note)
+                val inPill = !askClimax && !wrapUpOffer && com.pulsepointlabs.sarahmonitor.session.ListenState.filed("$filed|$noteShown")
                 if (inPill) Unit
                 else if (com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings.appInFront.value) {
                     val sid = recorder.active.value?.id
@@ -344,7 +345,7 @@ object MonitorHub {
                         how.trim().removeSurrounding("(", ")").ifBlank { null }?.replaceFirstChar { it.uppercase() }
                     ).joinToString(" ").ifBlank { null }
                     _notice.value = com.pulsepointlabs.sarahmonitor.ui.Notice(
-                        "Sarah logged", "", e.note, foot,
+                        "Sarah logged", "", noteShown, foot,
                         actionLabel = if (wrapUpOffer && sid != null) "Wrap-up" else "Undo",
                         action = if (wrapUpOffer && sid != null) ({ wrapUp.value = sid }) else ({ undoLastMark() }),
                         chips = com.pulsepointlabs.sarahmonitor.ui.noticeChips(typeLabel, bucketChip, numbers),
@@ -352,7 +353,7 @@ object MonitorHub {
                     )
                 } else android.os.Handler(android.os.Looper.getMainLooper()).post {
                     // The pill was gone and the app isn't in front: a toast says what was filed.
-                    android.widget.Toast.makeText(appContext, "✓ Sarah logged: $filed\n“${e.note}”$how", android.widget.Toast.LENGTH_LONG).show()
+                    android.widget.Toast.makeText(appContext, "✓ Sarah logged: $filed\n“$noteShown”$how", android.widget.Toast.LENGTH_LONG).show()
                 }
             },
             cue = { listening -> audio.listenCue(listening) },
@@ -933,7 +934,7 @@ object MonitorHub {
         }
     }
 
-    private lateinit var appContext: Context
+    lateinit var appContext: Context; private set
 
     /**
      * Stress voice stays in its lane: never in masturbation / sexual activity / body exploration sessions, and in a

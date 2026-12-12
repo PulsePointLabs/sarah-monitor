@@ -155,9 +155,11 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         // Queued while recording, but the session's been stopped since: dropped. (The ▶ sample in Settings always plays.)
         if (!test && alert.kind in LIVE_ONLY && !isRecording()) return
         // Stale by the time its turn came (a backlog): only high-severity ones still get said.
-        if (System.currentTimeMillis() - alert.atMs > 30_000L && alert.severity != FlagSeverity.High) return
+        // 0.70: an alert that isn't played says so in the voice log (no silent drops).
+        fun dropped(why: String) = runCatching { VoiceLog.add(app, "alert · ${alert.kind.label}", "NOT PLAYED", why, null) }
+        if (System.currentTimeMillis() - alert.atMs > 30_000L && alert.severity != FlagSeverity.High) { dropped("over 30 s old by its turn"); return }
         // A call or voice chat going on: a buzz only (if set), never a sound over it.
-        if (OtherAudio.busy.value != null) { if (alert.kind in AudioSettings.vibrate.value) vibrate(alert.severity); return }
+        if (OtherAudio.busy.value != null) { if (alert.kind in AudioSettings.vibrate.value) vibrate(alert.severity); dropped("a call or voice chat: ${OtherAudio.busy.value}"); return }
         val mode = AudioSettings.mode(alert.kind)
         _lastAlert.value = alert
         if (alert.kind in AudioSettings.vibrate.value) vibrate(alert.severity)

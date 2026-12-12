@@ -22,7 +22,8 @@ object SarahMemory {
      * ("voice" hands-free, "chat" typed in the chat), null for notes and older lines. [replyTo]: the time of the
      * earlier line he picked to reply to in the chat.
      */
-    data class Line(val t: Long, val who: String, val text: String, val tag: String? = null, val photos: List<String> = emptyList(), val via: String? = null, val replyTo: Long? = null) {
+    /** [vitals] (0.70): his readings when it was said, for the strip under the bubble. */
+    data class Line(val t: Long, val who: String, val text: String, val tag: String? = null, val photos: List<String> = emptyList(), val via: String? = null, val replyTo: Long? = null, val vitals: MomentVitals? = null) {
         /** What Sarah (and the home base) read: a photo message says it carried photos. */
         fun forSarah(): String = if (photos.isEmpty()) text else {
             val what = if (photos.size == 1) "a photo" else "${photos.size} photos"
@@ -57,7 +58,7 @@ object SarahMemory {
                 val o = a.getJSONObject(i)
                 val ph = o.optJSONArray("photos")?.let { p -> (0 until p.length()).map { p.getString(it) } } ?: emptyList()
                 lines.addLast(Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null }, ph, o.optString("via").ifBlank { null },
-                    o.optLong("re", 0L).takeIf { it > 0 }))
+                    o.optLong("re", 0L).takeIf { it > 0 }, MomentVitals.fromJson(o.optJSONObject("v"))))
             }
         }
         if (!f.exists() && lines.isNotEmpty()) save()
@@ -68,7 +69,11 @@ object SarahMemory {
     @Synchronized
     fun add(who: String, text: String, tag: String? = null, t: Long = System.currentTimeMillis(), photos: List<String> = emptyList(), via: String? = null, replyTo: Long? = null): Line? {
         if (text.isBlank() && photos.isEmpty()) return null
-        val line = Line(t, who, text.take(4_000), tag, photos, via, replyTo)
+        // 0.70: her readings are written as live slots ({hr}): the line kept (and shown) has the numbers on screen now.
+        val kept = if (who == "sarah") com.pulsepointlabs.sarahmonitor.audio.LiveSlots.now(text) else text
+        // Where his readings were when it was said (only for something said just now, not a line filed late).
+        val vitals = if (kotlin.math.abs(System.currentTimeMillis() - t) < 120_000L) MomentVitals.now() else null
+        val line = Line(t, who, kept.take(4_000), tag, photos, via, replyTo, vitals)
         // Kept in time order (a note can be filed a moment after a later line was added).
         if (lines.isEmpty() || lines.last().t <= t) lines.addLast(line)
         else lines.add(lines.indexOfLast { it.t <= t } + 1, line)
@@ -123,6 +128,7 @@ object SarahMemory {
                         if (l.photos.isNotEmpty()) put("photos", JSONArray(l.photos))
                         l.via?.let { put("via", it) }
                         l.replyTo?.let { put("re", it) }
+                        l.vitals?.let { put("v", it.toJson()) }
                     })
                 }
             }.toString())
@@ -181,7 +187,7 @@ object SarahChat {
         problem = null
         // Notes get a short acknowledgment; questions room for a real answer, and a look back over a stretch of time
         // room for a proper rundown. A long one is cut at a sentence end.
-        return fitWords(SarahPersonality.cleanAddress(text), replyWords(kind, lookedBack, ctx.has("since_you_last_talked")))
+        return liveNumbers(fitWords(SarahPersonality.cleanAddress(text), replyWords(kind, lookedBack, ctx.has("since_you_last_talked"))))
     }
 
     /**
@@ -228,7 +234,19 @@ object SarahChat {
         val text = said.trim().trim('"').replace(Regex("\\s+"), " ")
         if (text.isBlank()) { problem = "no reply"; return null }
         problem = null
-        return fitWords(SarahPersonality.cleanAddress(text), replyWords(if (earlierAt == null) "photo" else "chat", lookedBack, false))
+        return liveNumbers(fitWords(SarahPersonality.cleanAddress(text), replyWords(if (earlierAt == null) "photo" else "chat", lookedBack, false)))
+    }
+
+    /**
+     * 0.70: her {hr}-style slots get the numbers on screen now to fall back on (strap gone by the time she speaks); she
+     * says the live ones as she reaches them and the chat keeps what was on screen. Braces that aren't slots read as words.
+     */
+    private fun liveNumbers(text: String): String {
+        val L = com.pulsepointlabs.sarahmonitor.audio.LiveSlots
+        if (text.indexOf('{') < 0) return text
+        var out = text
+        for (k in listOf("hr", "stress", "rmssd", "breath", "load")) L.live(k)?.let { out = L.fromModel(out, k, L.format(k, it), literal = false) }
+        return L.plainBraces(out)
     }
 
     /** Her notebook changes and body findings off the end of a reply, saved; the rest is what's shown and said. */
@@ -504,7 +522,11 @@ Box only what you can actually see; one box per structure, snug to its visible o
                     d.pre["notes"]?.let { put("plan", it.take(300)) }
                 })
             .put("body_now", JSONObject().apply {
-                heart.heartRate?.let { put("hr_bpm", it) }
+                heart.heartRate?.let { put("hr_bpm_on_screen_now", it) }
+                // 0.70: the last minute's spread, so one passing beat isn't read as where he is (she said 103 at 123).
+                hub.recent.value.series[com.pulsepointlabs.sarahmonitor.core.Metric.Hr]?.filter { now - it.timestampMs <= 60_000L }?.map { it.value }?.takeIf { it.size >= 3 }?.let { v ->
+                    put("hr_last_minute", JSONObject().put("low", v.min().roundToInt()).put("avg", v.average().roundToInt()).put("high", v.max().roundToInt()))
+                }
                 heart.averageHr?.let { put("session_avg_hr", it.roundToInt()) }
                 heart.rmssdMs?.let { put("rmssd_ms", (it * 10).roundToInt() / 10.0) }
                 stress.score?.let { put("stress_0_100", it) }
@@ -593,6 +615,7 @@ Ground rules:
 - his_health and recent_sessions are background you know, like someone who's been around for weeks: use them when they genuinely help (a trend he'd care about, a comparison with an earlier session, context for how he feels, a low glucose before a long session). Never recite them, never use them to contradict him, and don't bring them up in every reply.
 - Position: strap_posture_guess is only the chest strap's guess and is often wrong. Never tell him he's reclined, lying down, sitting or standing from it. Say how he's positioned only when he's told you (recently, or as what he usually does there), and his word beats the strap. Don't put him on a couch, in a chair or in bed because of what he's doing (watching a movie doesn't mean sitting: he's usually standing or walking), and never say a number is "sitting at" or "sitting around": he hears it as posture.
 - What he's watching, reading or listening to is never the reason his stress, heart rate or HRV moved, and not something to ask about, unless he says it's getting to him.
+- Readings right now: write them as slots, never the digits: {hr} (heart rate), {stress}, {rmssd} (HRV), {breath} or {load}, as in "your heart's at {hr}". The app puts in the number on his screen at the moment you say it (a reading moves on in the seconds you take to answer). Peaks, averages, ranges and anything earlier stay plain numbers; hr_last_minute is the spread, never a "now".
 - Why a reading moved: a change over a few minutes comes from what changed in those minutes (what he was thinking about, writing, talking about or doing, moving about, the dogs, the show). Look there first, in his own words and the timing. Something on board for hours (a joint, a drink, caffeine) doesn't explain a sudden jump while his readings had been calm; it can explain a slow drift, or a change soon after he took it.
 - Continuity: something he did earlier isn't necessarily still happening now; don't claim a device is still in place or a substance is still on board unless he says so or it's clearly recent.
 - Substances (cannabis, alcohol, caffeine, nicotine, medication): no judgment, lectures or warnings. If the readings make it interesting (a caffeine note and a high heart rate), you may mention it briefly as an observation, not advice.

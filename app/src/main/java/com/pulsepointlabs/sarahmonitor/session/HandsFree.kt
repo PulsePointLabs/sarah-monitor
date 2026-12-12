@@ -687,7 +687,7 @@ class HandsFree(
         mark(at, event, raw, heardBy)
         endCue()
         say(event.confirm)
-        _status.value = _status.value.copy(message = idleMessage(), lastLogged = event.note)
+        _status.value = _status.value.copy(message = idleMessage(), lastLogged = PlayByPlay.shown(event.note))
         return true
     }
 

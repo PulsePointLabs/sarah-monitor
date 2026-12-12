@@ -432,6 +432,9 @@ private fun Bubble(
     val context = LocalContext.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     var menu by remember { mutableStateOf(false) }
+    var moment by remember { mutableStateOf(false) }
+    // 0.70: his voice note as he said it; the play-by-play times stay with the note for Sarah and the review.
+    val shownText = remember(l.text) { com.pulsepointlabs.sarahmonitor.session.PlayByPlay.shown(l.text) }
     fun reply() { SarahThread.replyingTo.value = l }
     // Swipe a message to the right to reply to it, like the messaging apps.
     val drag = remember { androidx.compose.animation.core.Animatable(0f) }
@@ -474,7 +477,7 @@ private fun Bubble(
                         ) {
                             quoted?.let { q -> Quote(q, onDark = !mine, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp).clickable { onQuote(q) }) }
                             if (l.text.isNotBlank()) Text(
-                                l.text, color = if (mine) MonitorColors.background else MonitorColors.text, fontSize = 16.sp, lineHeight = 22.sp,
+                                shownText, color = if (mine) MonitorColors.background else MonitorColors.text, fontSize = 16.sp, lineHeight = 22.sp,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                             )
                             else Spacer(Modifier.height(6.dp))
@@ -482,12 +485,16 @@ private fun Bubble(
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MonitorColors.panel) {
                         DropdownMenuItem(text = { Text("Reply") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null, tint = ClimaxPink) }, onClick = { menu = false; reply() })
-                        if (l.text.isNotBlank()) DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; clipboard.setText(AnnotatedString(l.text)) })
+                        if (l.text.isNotBlank()) DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; clipboard.setText(AnnotatedString(shownText)) })
+                        DropdownMenuItem(text = { Text("Readings at this moment") }, onClick = { menu = false; moment = true })
                         if (!mine) DropdownMenuItem(text = { Text("Read it aloud") }, onClick = { menu = false; scope.launch { MonitorHub.audio.say(l.text, urgent = true) } })
                         if (l.photos.isNotEmpty()) DropdownMenuItem(text = { Text("View photos") }, onClick = { menu = false; onPhoto(0) })
                     }
                 }
             }
+            // 0.70: where his readings were when this was said; tap for the full picture at that moment.
+            VitalsStrip(l, mine) { moment = true }
+            if (moment) MomentDialog(l) { moment = false }
             if (last || failed != null) {
                 val how = if (mine) howSaid(l) else null
                 Text(
