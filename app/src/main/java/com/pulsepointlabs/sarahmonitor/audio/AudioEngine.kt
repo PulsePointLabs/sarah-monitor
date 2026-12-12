@@ -54,7 +54,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
             .build()
     } else null
 
-    val voice = SarahVoice(app)
+    val voice = SarahVoice(app).apply { onSound = { com.pulsepointlabs.sarahmonitor.session.ListenState.voiceStarted() } }
     val alerts = LiveAlertEngine {
         AlertLimits(AudioSettings.highHrLimit.value, AudioSettings.lowHrLimit.value, AudioSettings.longHoldSeconds.value)
     }
@@ -171,7 +171,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         // 0.69.1: the tone goes inside her turn, right before her voice (it used to play first, then the voice could be
         // dropped while she was busy: a tone and nothing). Her clips are made before the tone, so no gap after it.
         val notSaid = AlertTurn.run(mode, tone) { before ->
-            say(alert.spoken, maxWaitMs = AlertTurn.waitMs(alert.severity == FlagSeverity.High), before = {
+            say(alert.spoken, maxWaitMs = AlertTurn.waitMs(alert.severity == FlagSeverity.High), pauseMedia = true, before = {
                 voice.prepare(alert.spoken, AudioSettings.voiceEngine.value)
                 before()
             })
@@ -194,9 +194,9 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
     /** Returns null when it was said, else why not (shown where it matters, e.g. the Stress voice page). */
     /** [said] gets the line as she said it (live numbers filled in as she reached them). */
     /** [before] runs inside her turn, right before she speaks (an alert's tone). [maxWaitMs]: how long it may wait for its turn. */
-    suspend fun say(text: String, urgent: Boolean = false, said: ((String) -> Unit)? = null, maxWaitMs: Long = 20_000L, before: (suspend () -> Unit)? = null): String? {
+    suspend fun say(text: String, urgent: Boolean = false, said: ((String) -> Unit)? = null, maxWaitMs: Long = 20_000L, before: (suspend () -> Unit)? = null, pauseMedia: Boolean = urgent): String? {
         val asked = System.currentTimeMillis()
-        val why = sayOnce(text, urgent, said, maxWaitMs, before, asked)
+        val why = sayOnce(text, urgent, said, maxWaitMs, before, asked, pauseMedia)
         // 0.69.2: a line she meant to say and didn't is written down (it used to vanish: "a lost output of hers").
         if (why != null) runCatching {
             val cut = why.startsWith("cut off")
@@ -205,7 +205,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         return why
     }
 
-    private suspend fun sayOnce(text: String, urgent: Boolean, said: ((String) -> Unit)?, maxWaitMs: Long, before: (suspend () -> Unit)?, asked: Long): String? {
+    private suspend fun sayOnce(text: String, urgent: Boolean, said: ((String) -> Unit)?, maxWaitMs: Long, before: (suspend () -> Unit)?, asked: Long, pauseMedia: Boolean = urgent): String? {
         // Him talking to Sarah or dictating: wait. Her own hold (she paused a movie to speak) isn't him talking (0.69.1:
         // it used to count, so a line waiting behind hers could be dropped as "you were talking to Sarah").
         // Never talk over a phone call or a voice chat (Claude / ChatGPT voice, live dictation).
@@ -219,13 +219,33 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
             var cut = false
             try {
                 kotlinx.coroutines.coroutineScope {
+                    var spokeFrom = 0L
                     val job = launch {
+                        // 0.70.3: an alert's tone waits for the video to pause too (it used to play under it).
+                        if (pauseMedia) { MediaHold.acquire(LINE_HOLD); delay(250L) }
                         before?.invoke()
-                        _voiceProblem.value = voice.speak(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, said)
+                        spokeFrom = System.currentTimeMillis()
+                        _voiceProblem.value = voice.speak(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, said, pauseMedia)
                     }
                     talking = job
-                    job.join()
+                    try { job.join() } finally { if (pauseMedia) MediaHold.release(LINE_HOLD) }
                     cut = job.isCancelled
+                    // 0.70.3: a line can't be said in less time than its words take. One that "finished" that fast
+                    // (Dec 12: her replies to him, filed and shown, never heard, and no trace why) is said again the
+                    // plain way, and the voice log says which way it went first.
+                    val words = SpokenText.plain(text).split(Regex("\\s+")).count { it.isNotBlank() }
+                    val took = System.currentTimeMillis() - spokeFrom
+                    if (!cut && spokeFrom > 0 && words >= 4 && took < LineTiming.minMs(words)) {
+                        runCatching { VoiceLog.add(app, "line ENDED EARLY: \"" + SpokenText.plain(text).take(50) + "\"", "saying it again", "went by ${voice.lastPath}, $words words in $took ms", took, "took") }
+                        val again = launch {
+                            if (pauseMedia) MediaHold.acquire(LINE_HOLD)
+                            try { voice.speakPlain(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, pauseMedia) }
+                            finally { if (pauseMedia) MediaHold.release(LINE_HOLD) }
+                        }
+                        talking = again
+                        again.join()
+                        cut = again.isCancelled
+                    }
                 }
             } finally {
                 talking = null
@@ -395,4 +415,11 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         )
     }
 
+}
+
+/** 0.70.3: the least time a line of [words] words can take to say (she speaks about 2.5 words a second). Pure; tested. */
+private const val LINE_HOLD = "sarah-line"
+
+object LineTiming {
+    fun minMs(words: Int): Long = words * 120L
 }

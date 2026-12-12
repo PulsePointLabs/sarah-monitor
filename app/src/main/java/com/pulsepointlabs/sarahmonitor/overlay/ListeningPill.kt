@@ -98,11 +98,16 @@ class ListeningOverlay(private val base: Context, private val scope: CoroutineSc
         // Its own timers: the check fades, and nothing stays stuck on screen.
         scope.launch {
             ListenState.state.collectLatest { s ->
-                when (s.phase) {
+                when {
+                    // 0.70.3: a problem stays to be read; while she's about to talk it stays until her voice starts.
+                    s.problem && s.phase != Phase.Listening && s.phase != Phase.Off -> { delay(ListenState.PROBLEM_MS); ListenState.offIfStill(s.seq) }
+                    s.waitVoice && (s.phase == Phase.Done || s.phase == Phase.Working) -> { delay(ListenState.VOICE_WAIT_MS); ListenState.offIfStill(s.seq) }
+                    else -> when (s.phase) {
                     Phase.Done -> { delay(if (s.doneText != null) ListenState.SAVED_MS else ListenState.DONE_MS); ListenState.offIfStill(s.seq) }
                     Phase.Working -> { delay(ListenState.WORKING_MAX_MS); ListenState.offIfStill(s.seq) }
                     Phase.Heard -> { delay(15_000L); ListenState.offIfStill(s.seq) }
                     else -> Unit
+                    }
                 }
             }
         }
@@ -239,10 +244,12 @@ fun ListeningPill(s: ListenState.State, working: String, big: Boolean, animate: 
             val sub = when {
                 plus -> "More time to talk"
                 s.phase == Phase.Listening && left != null && left <= 4.0 -> "${"%.0f".format(kotlin.math.ceil(left))} s"
+                // 0.70.3: what she's doing behind the scenes, in plain words, until she starts talking.
+                s.step != null -> s.step
                 s.phase == Phase.Done -> ListenState.savedParts(s.doneText)?.second?.let { "“$it”" }
                 else -> null
             }
-            if (sub != null) Text(sub, color = if (plus) MonitorColors.good else MonitorColors.label, fontSize = small, maxLines = 1,
+            if (sub != null) Text(sub, color = if (plus) MonitorColors.good else if (s.problem && s.step == sub) MonitorColors.warn else MonitorColors.label, fontSize = small, maxLines = 2,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         if (s.phase in STOPPABLE) StopMark(accent, if (big) 22.dp else 20.dp)
@@ -363,8 +370,9 @@ object InBarWords {
         Phase.Listening -> (if (s.answering) "Your answer" else "Listening") +
             if (left != null && left <= 4.0) " · ${"%.0f".format(kotlin.math.ceil(left))} s" else ""
         Phase.Heard -> "Got it"
-        Phase.Working -> "Saving…"
-        Phase.Done -> ListenState.savedParts(s.doneText)?.first?.let { "Saved · $it" } ?: "Got it"
+        Phase.Working -> s.step ?: "Saving…"
+        Phase.Done -> s.step?.let { st -> (ListenState.savedParts(s.doneText)?.first?.let { "Saved · " } ?: "") + st }
+            ?: ListenState.savedParts(s.doneText)?.first?.let { "Saved · $it" } ?: "Got it"
         Phase.Off -> ""
     }
     /** Phone width: one word. */

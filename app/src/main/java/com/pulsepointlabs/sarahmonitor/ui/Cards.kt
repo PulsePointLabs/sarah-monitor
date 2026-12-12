@@ -754,10 +754,9 @@ fun StressCard() {
                     if (on) androidx.compose.material.icons.Icons.AutoMirrored.Filled.VolumeUp else androidx.compose.material.icons.Icons.AutoMirrored.Filled.VolumeOff,
                     contentDescription = if (on) "Stress voice on" else "Stress voice off",
                     tint = if (on) StressColor else MonitorColors.dim,
-                    modifier = Modifier.padding(end = 6.dp).size(s.dp(20f)).clickable {
-                        if (on) { com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setAnnounce(false); com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setRelax(false) }
-                        else com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setAnnounce(true)
-                    }
+                    // 0.70.3: no longer a one-tap switch (a stray tap muted her stress voice for a whole night, unnoticed).
+                    // It only shows whether it's on; Settings → Sound & alerts or Quick controls change it.
+                    modifier = Modifier.padding(end = 6.dp).size(s.dp(20f))
                 )
             }
             Text(

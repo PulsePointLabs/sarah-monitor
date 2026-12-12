@@ -36,3 +36,37 @@ class StopListeningTest {
         assertTrue("pause is pressed before anything is dropped", LocalEars.PAUSE_PRESS_MS < LocalEars.OTHER_MEDIA_MS)
     }
 }
+
+/** 0.70.3: a reply that "finished" faster than its words could be said is caught and said again. */
+class LineTimingTest {
+    @Test fun aRealReplyTakesLongerThanTheFloor() {
+        // 40 words at 2.5 words a second is 16 s; the floor is well under that, and well over "under a second".
+        val floor = com.pulsepointlabs.sarahmonitor.audio.LineTiming.minMs(40)
+        assertTrue(floor in 2_000L..8_000L)
+        assertTrue(com.pulsepointlabs.sarahmonitor.audio.LineTiming.minMs(4) < 1_000L)
+    }
+}
+
+/** 0.70.3: the pill says what she's doing after "Saving" and stays until she talks. */
+class PillStepsTest {
+    @Test fun stepsShowAndHerVoiceClearsThem() {
+        val L = ListenState
+        L.off(); L.listening(1L, 0, 2_000, 0.5f, false); L.heard(); Thread.sleep(5); L.working()
+        L.step("Sarah's thinking…")
+        assertTrue(L.state.value.waitVoice)
+        assertTrue(com.pulsepointlabs.sarahmonitor.overlay.InBarWords.of(L.state.value, null) == "Sarah's thinking…")
+        L.done(); L.step("Getting her voice ready…")
+        L.voiceStarted()
+        assertTrue("her voice started: pill gone", L.state.value.phase == ListenState.Phase.Off)
+    }
+
+    @Test fun aProblemStaysToBeRead() {
+        val L = ListenState
+        L.off(); L.listening(2L, 0, 2_000, 0.5f, false); L.heard(); L.working()
+        L.step("No answer: the Anthropic account is out of credit", problem = true)
+        L.voiceStarted()
+        assertTrue(L.state.value.phase != ListenState.Phase.Off)
+        assertFalse(L.state.value.waitVoice)
+        L.off()
+    }
+}

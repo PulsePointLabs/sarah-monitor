@@ -175,6 +175,9 @@ class BoardShotTest {
             com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Listening, t, 0, 4_000, 0.4f, answering = true),
             com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Heard, t),
             com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Working, t),
+            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Working, t, step = "Sarah's thinking (home base)…", waitVoice = true),
+            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Done, t, doneText = "Activity + How I feel|Back to watching", step = "Getting her voice ready…", waitVoice = true),
+            com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Done, t, doneText = "Activity|Back to watching", step = "No answer: the Anthropic account is out of credit", problem = true),
             com.pulsepointlabs.sarahmonitor.session.ListenState.State(com.pulsepointlabs.sarahmonitor.session.ListenState.Phase.Done, t, doneText = "Stimulation + Erection|Erection building, stroking lightly along the shaft with my fingers")
         )
         // 0.64: the in-app version in the top bar (labeled, DeX) and the icon-sized one (phone), each state.
@@ -193,7 +196,7 @@ class BoardShotTest {
             }
         }
         L.off()
-        listOf(false to ("pill-phone" to (411 to 560)), true to ("pill-dex" to (900 to 640))).forEach { (big, n) ->
+        listOf(false to ("pill-phone" to (411 to 800)), true to ("pill-dex" to (900 to 860))).forEach { (big, n) ->
             shot(n.first, n.second.first, n.second.second) {
                 androidx.compose.foundation.layout.Column(Modifier.fillMaxSize(), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
                     states.forEach { com.pulsepointlabs.sarahmonitor.overlay.ListeningPill(it, "Thinking…", big, animate = false) }

@@ -396,7 +396,7 @@ class HandsFree(
     /** true = "listening" tone, false = "logged" tone. */
     private val cue: (Boolean) -> Unit,
     /** Says it right away (it's her answer to you, so it doesn't wait behind anything). */
-    private val speak: suspend (String) -> Unit,
+    private val speak: suspend (String) -> String?,
     private val allowedTypes: () -> List<MarkerTypes.Type>,
     private val gear: () -> List<GearItem>,
     /** She heard "Sarah": stop talking (media is paused here). */
@@ -772,7 +772,9 @@ class HandsFree(
             _status.value = _status.value.copy(message = "Thinking…")
             val said = VoiceCommand.tidy(command)
             com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", said, "Said", at, via = "voice")
+            thinking()
             val reply = if (ProcedureLog.isQuestion(command)) answer(command) else chat(command, "", null)
+            if (reply != null) voiceComing() else noAnswer()
             say(reply ?: noReply(false) ?: "Sorry, I couldn't work that out just now.")
             reply?.let { com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", it) } ?: failed(at)
             logReply(at, "said (no recording)", reply != null)
@@ -795,7 +797,9 @@ class HandsFree(
         if (ProcedureLog.isQuestion(command)) {
             endCue()
             _status.value = _status.value.copy(message = "Thinking about your question…")
+            thinking()
             val reply = answer(command)
+            if (reply != null) voiceComing() else noAnswer()
             commit()
             say(reply ?: noReply(true) ?: "Sorry, I couldn't work that out just now.")
             val sorted = sorting.await()
@@ -808,10 +812,11 @@ class HandsFree(
         if (HandsFreeSettings.talk.value) {
             // Talk mode: she answers like herself, repeating any numbers (read on the phone, so she needn't wait).
             _status.value = _status.value.copy(message = "Writing it down…")
+            thinking()
             val reply = chat(if (times == null) command else "$command\n[When he said each part:\n$times]", "", ProcedureLog.parseLocal(command).spoken().ifBlank { null })
             commit()
             endCue()
-            if (reply != null) say(reply)
+            if (reply != null) { voiceComing(); say(reply) } else noAnswer()
             val sorted = sorting.await()
             if (reply == null) say(noReply(true) ?: sorted.confirm)
             mark(at, timed(sorted.copy(answer = reply)), raw, heardBy)
@@ -847,7 +852,16 @@ class HandsFree(
     private fun failed(at: Long) = com.pulsepointlabs.sarahmonitor.response.SarahThread.markFailed(at, com.pulsepointlabs.sarahmonitor.response.SarahChat.problem)
 
     /** 0.53: everything she says about a note: the listening pill is done the moment she starts talking. */
-    private suspend fun say(text: String) { ListenState.done(); speak(text) }
+    private suspend fun say(text: String) {
+        ListenState.done()
+        // 0.70.3: a line she couldn't say shows on the pill in plain words (it used to just not happen).
+        speak(text)?.let { why -> ListenState.step("Couldn't say it: " + why.removePrefix("cut off: "), problem = true) }
+    }
+
+    /** 0.70.3: the pill's "what's happening" line while she works out her answer. */
+    private fun thinking() = ListenState.step(if (com.pulsepointlabs.sarahmonitor.home.HomeBase.paired) "Sarah's thinking (home base)…" else "Sarah's thinking…")
+    private fun voiceComing() = ListenState.step("Getting her voice ready…")
+    private fun noAnswer() = ListenState.step("No answer: " + (com.pulsepointlabs.sarahmonitor.response.SarahChat.noReplyReason(com.pulsepointlabs.sarahmonitor.response.SarahChat.problem) ?: "she chose to stay quiet"), problem = true)
 
     private companion object {
         const val HOLD = "hands-free"

@@ -51,13 +51,24 @@ class SarahVoice(context: Context) {
     private var ttsReady = false
 
     /** Speaks [line] and returns when it has finished (or failed). Never throws. */
-    suspend fun speak(line: String, volume: Float, engine: VoiceEngine, said: ((String) -> Unit)? = null): String? {
+    /** 0.70.3: she's making sound: the listening pill's "what's happening" line can go. */
+    var onSound: (() -> Unit)? = null
+    private fun heard() { runCatching { onSound?.invoke() } }
+
+    /** 0.70.3: which way the last line went (for the voice log when a line ends impossibly fast). */
+    @Volatile var lastPath = ""
+    /** 0.70.3: this line pauses other audio (alerts and replies to him), whatever the "lower or pause" setting says. */
+    @Volatile private var pauseNow = false
+
+    suspend fun speak(line: String, volume: Float, engine: VoiceEngine, said: ((String) -> Unit)? = null, pause: Boolean = false): String? {
+        pauseNow = pause
         // Emoji are for reading; she never says them.
         val text = SpokenText.plain(line)
-        if (text.isBlank()) return null
+        if (text.isBlank()) { lastPath = "blank text"; return null }
         // 0.65: a line with live numbers fills each one in as she reaches it.
         val parts = LiveSlots.parse(text)
-        if (parts.any { it is LiveSlots.Part.Live }) return speakLive(text, parts, volume, engine, said)
+        if (parts.any { it is LiveSlots.Part.Live }) { lastPath = "live numbers"; return speakLive(text, parts, volume, engine, said) }
+        lastPath = if (engine == VoiceEngine.Sarah && VoiceSettings.apiKey(app).isNotBlank()) "whole line" else "phone voice (engine $engine)"
         said?.invoke(text)
         val key = VoiceSettings.apiKey(app)
         var problem: String? = null
@@ -198,6 +209,7 @@ class SarahVoice(context: Context) {
                         player.setOnErrorListener { _, what, extra -> runCatching { VoiceLog.add(app, "line", "NOT HEARD: the player failed", "error $what/$extra", null) }; done(); true }
                         player.prepare()
                         player.start()
+                        heard()
                     }.onFailure { e -> runCatching { VoiceLog.add(app, "line", "NOT HEARD: the player couldn't start", e.message, null) }; done() }
                     cont.invokeOnCancellation { runCatching { player.release() } }
                 }
@@ -222,8 +234,10 @@ class SarahVoice(context: Context) {
                     if (cont.isActive) cont.resume(created)
                 }
             }
-        }?.also { tts = it } ?: return
-        if (!ttsReady) return
+        }?.also { tts = it }
+        // 0.70.3: the phone's voice not ready used to return in silence, with no trace.
+        if (engine == null || !ttsReady) { runCatching { VoiceLog.add(app, "line", "NOT HEARD: the phone's voice isn't ready", "Android text-to-speech didn't start", null) }; return }
+        heard()
         run {
             withTimeoutOrNull(30_000L) {
                 suspendCancellableCoroutine { cont ->
@@ -364,6 +378,7 @@ class SarahVoice(context: Context) {
         try {
             track.setVolume(volume.coerceAtMost(1f))
             track.play()
+            heard()
             suspend fun write(a: ShortArray) = withContext(Dispatchers.IO) {
                 var off = 0
                 while (off < a.size) {
@@ -422,8 +437,21 @@ class SarahVoice(context: Context) {
     /** This line paused media (through [MediaHold]) rather than ducking it. */
     private var pausedMedia = false
 
+    /** 0.70.3: the whole line as one clip in her voice (no live pieces), or the phone's voice. The retry path. */
+    suspend fun speakPlain(line: String, volume: Float, engine: VoiceEngine, pause: Boolean): String? {
+        pauseNow = pause
+        val text = SpokenText.plain(LiveSlots.now(line)).ifBlank { return "nothing to say" }
+        val key = VoiceSettings.apiKey(app)
+        if (engine == VoiceEngine.Sarah && key.isNotBlank()) {
+            val clip = runCatching { wholeClip(text, key) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            clip.getOrNull()?.let { playFile(it, volume); return null }
+        }
+        speakAndroid(text, volume)
+        return null
+    }
+
     private fun requestFocus() {
-        val pause = AudioSettings.voiceOverOthers.value == VoiceOverOthers.Pause
+        val pause = pauseNow || AudioSettings.voiceOverOthers.value == VoiceOverOthers.Pause
         // Pausing goes through MediaHold, the same path hands-free uses: it hands playback back when she's done and
         // presses play if a player didn't resume by itself (a stress alert used to leave the movie paused).
         if (pause) { pausedMedia = true; MediaHold.acquire(HOLD); return }
@@ -444,6 +472,7 @@ class SarahVoice(context: Context) {
     private fun noteFallback(why: String) {
         val time = java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date())
         lastFallback.value = "Used the phone's voice at $time: ${why.removePrefix("Sarah's voice: ")}"
+        com.pulsepointlabs.sarahmonitor.session.ListenState.step("Her voice didn't load, using the phone's voice", problem = true)
     }
 
     fun release() {

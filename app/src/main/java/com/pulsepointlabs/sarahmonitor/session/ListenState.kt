@@ -26,7 +26,12 @@ object ListenState {
         /** Done: what happened ("Logged · Activity"), or null for just a check. */
         val doneText: String? = null,
         /** Bumped on every change of phase, so the pill can time its own fade. */
-        val seq: Int = 0
+        val seq: Int = 0,
+        /** 0.70.3: what she's doing after "Saving" ("Sarah's thinking…"), or what went wrong, in plain words. */
+        val step: String? = null,
+        val problem: Boolean = false,
+        /** 0.70.3: she's going to answer out loud: the pill stays until she starts talking (or a problem shows). */
+        val waitVoice: Boolean = false
     )
 
     private val _state = MutableStateFlow(State())
@@ -49,7 +54,8 @@ object ListenState {
         if (fresh && s.startedAt != startedAt) extraMs = 0
         _state.value = s.copy(
             phase = Phase.Listening, startedAt = startedAt, quietMs = quietMs, needMs = needMs, level = level,
-            answering = answering, doneText = null, seq = if (fresh) s.seq + 1 else s.seq
+            answering = answering, doneText = null, seq = if (fresh) s.seq + 1 else s.seq,
+            step = if (fresh) null else s.step, problem = if (fresh) false else s.problem, waitVoice = if (fresh) false else s.waitVoice
         )
     }
 
@@ -86,9 +92,29 @@ object ListenState {
         return true
     }
 
+    /**
+     * 0.70.3: what she's doing now, shown under the pill's title until she starts talking. [waitVoice]: she will answer
+     * out loud, so the pill waits for her voice; a [problem] stays a few seconds so it can be read, then goes.
+     */
+    @Synchronized
+    fun step(text: String, problem: Boolean = false, waitVoice: Boolean = !problem) {
+        val s = _state.value
+        if (s.phase == Phase.Off || s.phase == Phase.Listening) return
+        _state.value = s.copy(step = text, problem = problem, waitVoice = waitVoice, seq = s.seq + 1)
+    }
+
+    /** 0.70.3: her voice has started: the pill has done its job. */
+    @Synchronized
+    fun voiceStarted() { val s = _state.value; if (s.phase != Phase.Listening && s.phase != Phase.Off && s.waitVoice && !s.problem) off() }
+
+    /** How long the pill waits for her voice before going anyway. */
+    const val VOICE_WAIT_MS = 45_000L
+    /** A problem stays this long. */
+    const val PROBLEM_MS = 7_000L
+
     /** Nothing to show (a bare "Sarah" and silence, a false wake, the mic stopped). */
     @Synchronized
-    fun off() { val s = _state.value; if (s.phase != Phase.Off) _state.value = s.copy(phase = Phase.Off, level = 0f, seq = s.seq + 1) }
+    fun off() { val s = _state.value; if (s.phase != Phase.Off) _state.value = s.copy(phase = Phase.Off, level = 0f, seq = s.seq + 1, step = null, problem = false, waitVoice = false) }
 
     /** Off, if the pill is still showing the change numbered [seq] (used for the pill's own timers). */
     @Synchronized

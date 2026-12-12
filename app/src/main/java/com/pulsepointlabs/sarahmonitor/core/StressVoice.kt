@@ -48,7 +48,10 @@ object StressVoiceSettings {
     }
 
     private fun edit(block: SharedPreferences.Editor.() -> Unit) { prefs?.edit()?.apply(block)?.apply() }
-    fun setAnnounce(v: Boolean) { announce.value = v; edit { putBoolean("announce", v) } }
+    fun setAnnounce(v: Boolean) {
+        if (announce.value != v) runCatching { com.pulsepointlabs.sarahmonitor.audio.VoiceLog.add(MonitorHub.appContext, "stress announcements", if (v) "turned ON" else "turned OFF", null, null) }
+        announce.value = v; edit { putBoolean("announce", v) }
+    }
     fun setRelax(v: Boolean) { relax.value = v; edit { putBoolean("relax", v) } }
     fun setThreshold(v: Int) { threshold.value = v.coerceIn(5, 25); edit { putInt("threshold", threshold.value) } }
     fun setGapMin(v: Int) { gapMin.value = v.coerceIn(1, 15); edit { putInt("gap", gapMin.value) } }

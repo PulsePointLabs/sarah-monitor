@@ -473,7 +473,13 @@ private fun Bubble(
                         if (l.photos.isNotEmpty()) Box(Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true })) { PhotoBlock(l, maxWidth, onPhoto) }
                         if (l.text.isNotBlank() || quoted != null) Column(
                             Modifier.widthIn(max = maxWidth).clip(shape).background(if (mine) HisBubble else HerBubble)
-                                .combinedClickable(onClick = {}, onLongClick = { menu = true }),
+                                // 0.70.3: tap one of her replies to hear it (tap again while she's reading it to stop).
+                                .combinedClickable(onClick = {
+                                    if (!mine) {
+                                        if (MonitorHub.audio.speaking.value) MonitorHub.audio.hush("you tapped her reply")
+                                        else scope.launch { MonitorHub.audio.say(shownText, urgent = true) }
+                                    }
+                                }, onLongClick = { menu = true }),
                         ) {
                             quoted?.let { q -> Quote(q, onDark = !mine, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp).clickable { onQuote(q) }) }
                             if (l.text.isNotBlank()) Text(
