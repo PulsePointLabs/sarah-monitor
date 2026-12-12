@@ -151,9 +151,9 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
             .forEach { queue.trySend(it) }
     }
 
-    private suspend fun deliver(alert: LiveAlert) {
-        // Queued while recording, but the session's been stopped since: dropped.
-        if (alert.kind in LIVE_ONLY && !isRecording()) return
+    private suspend fun deliver(alert: LiveAlert, test: Boolean = false) {
+        // Queued while recording, but the session's been stopped since: dropped. (The ▶ sample in Settings always plays.)
+        if (!test && alert.kind in LIVE_ONLY && !isRecording()) return
         // Stale by the time its turn came (a backlog): only high-severity ones still get said.
         if (System.currentTimeMillis() - alert.atMs > 30_000L && alert.severity != FlagSeverity.High) return
         // A call or voice chat going on: a buzz only (if set), never a sound over it.
@@ -161,11 +161,22 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         val mode = AudioSettings.mode(alert.kind)
         _lastAlert.value = alert
         if (alert.kind in AudioSettings.vibrate.value) vibrate(alert.severity)
-        if (mode.tone) {
+        val began = System.currentTimeMillis()
+        val tone: suspend () -> Unit = {
             playTone(AudioSettings.alertTone.value, AudioSettings.alertVolume.value)
             delay(if (AudioSettings.alertTone.value == AlertTone.Chime) 750L else 450L)
         }
-        if (mode.voice) say(alert.spoken)
+        // 0.69.1: the tone goes inside her turn, right before her voice (it used to play first, then the voice could be
+        // dropped while she was busy: a tone and nothing). Her clips are made before the tone, so no gap after it.
+        val notSaid = AlertTurn.run(mode, tone) { before ->
+            say(alert.spoken, maxWaitMs = AlertTurn.waitMs(alert.severity == FlagSeverity.High), before = {
+                voice.prepare(alert.spoken, AudioSettings.voiceEngine.value)
+                before()
+            })
+        }
+        if (mode.voice) runCatching {
+            VoiceLog.add(app, "alert · ${alert.kind.label}", AlertTurn.outcome(mode, notSaid), null, System.currentTimeMillis() - began, "took")
+        }
     }
 
     /** The line being spoken right now, so it can be cut off when you say "Sarah". */
@@ -180,22 +191,25 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
      */
     /** Returns null when it was said, else why not (shown where it matters, e.g. the Stress voice page). */
     /** [said] gets the line as she said it (live numbers filled in as she reached them). */
-    suspend fun say(text: String, urgent: Boolean = false, said: ((String) -> Unit)? = null): String? {
+    /** [before] runs inside her turn, right before she speaks (an alert's tone). [maxWaitMs]: how long it may wait for its turn. */
+    suspend fun say(text: String, urgent: Boolean = false, said: ((String) -> Unit)? = null, maxWaitMs: Long = 20_000L, before: (suspend () -> Unit)? = null): String? {
         val asked = System.currentTimeMillis()
-        if (!urgent) {
-            while (MediaHold.held && System.currentTimeMillis() - asked < 20_000L) delay(150)
-            if (MediaHold.held) return "you were talking to Sarah or dictating"
-        }
-        // Never talk over a phone call or a voice chat (Claude / ChatGPT voice, live dictation): she'd take audio
-        // focus and cut it off. A line that can't be said within 20 s is dropped.
-        while (OtherAudio.now(app) != null && System.currentTimeMillis() - asked < 20_000L) delay(500)
-        OtherAudio.busy.value?.let { return it }
+        // Him talking to Sarah or dictating: wait. Her own hold (she paused a movie to speak) isn't him talking (0.69.1:
+        // it used to count, so a line waiting behind hers could be dropped as "you were talking to Sarah").
+        // Never talk over a phone call or a voice chat (Claude / ChatGPT voice, live dictation).
+        val others = { MediaHold.heldBy(except = SarahVoice.HOLD) }
+        AlertTurn.waitFree(urgent, maxWaitMs, others, { OtherAudio.now(app) })?.let { return it }
         speechLock.withLock {
             if (!urgent && hushedAt >= asked) return "you started talking to her"
+            // Waiting behind her last line: he may have started talking to her again in the meantime.
+            if (!urgent) AlertTurn.waitFree(false, maxWaitMs, others, { OtherAudio.now(app) })?.let { return it }
             _speaking.value = true
             try {
                 kotlinx.coroutines.coroutineScope {
-                    val job = launch { _voiceProblem.value = voice.speak(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, said) }
+                    val job = launch {
+                        before?.invoke()
+                        _voiceProblem.value = voice.speak(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, said)
+                    }
                     talking = job
                     job.join()
                 }
@@ -228,7 +242,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
             AlertKind.ContractionBurst -> "Contraction burst: 5 in a row, about 0.9 seconds apart."
             else -> kind.label + "."
         }
-        scope.launch { deliver(LiveAlert(kind, FlagSeverity.Notable, sample, kind.label, System.currentTimeMillis())) }
+        scope.launch { deliver(LiveAlert(kind, FlagSeverity.Notable, sample, kind.label, System.currentTimeMillis()), test = true) }
     }
 
     // ---- heartbeat beep ----

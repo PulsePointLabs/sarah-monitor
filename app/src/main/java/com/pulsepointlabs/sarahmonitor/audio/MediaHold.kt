@@ -47,6 +47,10 @@ object MediaHold {
 
     val held: Boolean @Synchronized get() = holders.isNotEmpty()
 
+    /** Someone other than [except] holds it (0.69.1: Sarah's own hold while she speaks isn't him talking to her). */
+    @Synchronized
+    fun heldBy(except: String): Boolean = holders.any { it != except }
+
     /** Pauses media for [who] (no-op if [who] already holds it). */
     @Synchronized
     fun acquire(who: String) {

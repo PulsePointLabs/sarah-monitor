@@ -99,6 +99,30 @@ class SarahVoice(context: Context) {
         throw last ?: IllegalStateException("Sarah's voice: no connection")
     }
 
+    /**
+     * 0.69.1: makes [line]'s clips before an alert's tone, so her voice follows the tone straight away instead of
+     * 4–9 s later (the voice log showed live lines starting that late while the words were fetched). Waits at most
+     * [PREPARE_MS]; whatever isn't ready by then is fetched as she speaks, as before. Never throws.
+     */
+    suspend fun prepare(line: String, engine: VoiceEngine) {
+        if (engine != VoiceEngine.Sarah) return
+        val key = VoiceSettings.apiKey(app).takeIf { it.isNotBlank() } ?: return
+        val text = SpokenText.plain(line).takeIf { it.isNotBlank() } ?: return
+        val parts = LiveSlots.parse(text)
+        try {
+            withTimeoutOrNull(PREPARE_MS) {
+                if (parts.none { it is LiveSlots.Part.Live }) { runCatching { wholeClip(text, key) }; return@withTimeoutOrNull }
+                val all = LivePlan.prefetch(parts) { LiveSlots.live(it) }
+                all.forEach { f -> pcm(f.text, key, if (f.line) cacheDir else numberDir, LivePlan.lane(f)) }
+                // The words, and each number as it reads now: what she needs first.
+                val first = parts.mapIndexedNotNull { i, p ->
+                    (p as? LiveSlots.Part.Live)?.let { s -> LivePlan.candidates(s, LiveSlots.live(LiveSlots.source(s.key))).firstOrNull()?.let { LivePlan.numberClip(it, LivePlan.after(parts, i)) } }
+                }.toSet()
+                all.filter { it.line || it.text in first }.forEach { f -> runCatching { pcm(f.text, key, if (f.line) cacheDir else numberDir, LivePlan.lane(f)).await() } }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
+    }
+
     /** OpenAI turned the key down: trying again won't help. */
     private class Rejected(message: String) : IllegalStateException(message)
 
@@ -441,6 +465,8 @@ class SarahVoice(context: Context) {
         /** The last time (and reason) the phone's voice stood in for hers. */
         val lastFallback = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
         /** Her MediaHold name while she's speaking with media paused. */
-        private const val HOLD = "sarah-voice"
+        const val HOLD = "sarah-voice"
+        /** How long an alert waits for its clips before the tone (0.69.1). */
+        const val PREPARE_MS = 8_000L
     }
 }
