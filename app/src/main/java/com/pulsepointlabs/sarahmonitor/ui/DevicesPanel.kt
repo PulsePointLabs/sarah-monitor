@@ -309,9 +309,16 @@ fun HandsFreeSection() {
             val talk by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.talk.collectAsState()
             SettingRow("Sarah talks with you", if (talk) "She answers in her own words and remembers what you tell her" else "Plain confirmations only") { SettingSwitch(talk) { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setTalk(it) } }
             if (!talk) SettingRow("Say back what she logged") { SettingSwitch(sayBack) { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setSayBack(it) } }
-            val hfHeadset by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.headsetMic.collectAsState()
+            // 0.70.4: one switch for the headset mic: the Microphone page's choice (this used to be a second, hidden one).
+            val micChoice by com.pulsepointlabs.sarahmonitor.session.MicRoute.choice.collectAsState()
+            val hfHeadset = micChoice == com.pulsepointlabs.sarahmonitor.session.MicRoute.Choice.Headset
+            val ctx = androidx.compose.ui.platform.LocalContext.current
             SettingRow("Listen through the headset mic", if (hfHeadset) "Headset audio is call quality while listening" else "Phone mic: music and Sarah stay crisp") {
-                SettingSwitch(hfHeadset) { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setHeadsetMic(it); com.pulsepointlabs.sarahmonitor.core.MonitorHub.handsFree.restart() }
+                SettingSwitch(hfHeadset) { on ->
+                    com.pulsepointlabs.sarahmonitor.session.MicRoute.setChoice(ctx, if (on) com.pulsepointlabs.sarahmonitor.session.MicRoute.Choice.Headset else com.pulsepointlabs.sarahmonitor.session.MicRoute.Choice.Auto)
+                    com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setHeadsetMic(false)
+                    com.pulsepointlabs.sarahmonitor.core.MonitorHub.handsFree.restart()
+                }
             }
             Text((if (hfStatus.listening) "● " else "○ ") + hfStatus.message, color = if (hfStatus.listening) MonitorColors.good else MonitorColors.label, fontSize = 13.sp)
             hfStatus.lastLogged?.let { Text("Last: $it", color = MonitorColors.text, fontSize = 13.sp) }

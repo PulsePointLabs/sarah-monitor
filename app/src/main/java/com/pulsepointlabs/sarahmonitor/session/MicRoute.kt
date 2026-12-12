@@ -42,7 +42,21 @@ object MicRoute {
         loaded = true
         choice.value = runCatching { Choice.valueOf(prefs(c).getString("mic", Choice.Auto.name)!!) }.getOrDefault(Choice.Auto)
     }
-    fun setChoice(c: Context, v: Choice) { choice.value = v; prefs(c).edit().putString("mic", v.name).apply() }
+    fun setChoice(c: Context, v: Choice) {
+        choice.value = v; prefs(c).edit().putString("mic", v.name).apply()
+        // 0.70.4: leaving the headset hangs up its call link right away (music stayed call-quality until a force stop).
+        if (v != Choice.Headset) endCallLink(c)
+    }
+
+    /** Headset routes open right now; the call link ends when the last one closes. */
+    private var headsetOpen = 0
+
+    /** Hangs up the headset's call (SCO) link this app asked for, so music and her voice are full quality again. */
+    @Synchronized
+    fun endCallLink(c: Context) {
+        headsetOpen = 0
+        if (Build.VERSION.SDK_INT >= 31) runCatching { c.getSystemService(AudioManager::class.java)?.clearCommunicationDevice() }
+    }
 
     /** The plugged-in mic right now, if any. */
     fun externalMic(c: Context): AudioDeviceInfo? = runCatching {
@@ -62,7 +76,7 @@ object MicRoute {
         return when (choice.value) {
             Choice.Auto, Choice.External -> ext?.let { "Using ${name(it)}" } ?: if (choice.value == Choice.External) "No USB or wired mic plugged in: using the phone mic" else "Using the phone mic (nothing plugged in)"
             Choice.Phone -> "Using the phone mic"
-            Choice.Headset -> "Using the Bluetooth headset mic when it's connected"
+            Choice.Headset -> "Using the Bluetooth headset mic when it's connected (music is call quality while she listens)"
         }
     }
 
@@ -99,15 +113,19 @@ object MicRoute {
         val am = context.getSystemService(AudioManager::class.java) ?: return Route(null, "Phone mic", false)
         val c = choice.value
         if (c == Choice.Auto || c == Choice.External) externalMic(context)?.let { return Route(it, name(it), false, external = true) }
-        // The headset only when chosen here, or (Automatic) where that listener's own switch asks for it.
-        val useHeadset = c == Choice.Headset || (c == Choice.Auto && asked)
+        // 0.70.4: the headset only when "Bluetooth headset" is picked here. Automatic used to take it too when the
+        // hands-free headset switch was on, so music went call-quality while the page said "using the phone mic".
+        val useHeadset = c == Choice.Headset
         if (useHeadset && Build.VERSION.SDK_INT >= 31) {
             val comm = runCatching { am.availableCommunicationDevices.firstOrNull { it.type in headsetTypes } }.getOrNull()
             if (comm != null && runCatching { am.setCommunicationDevice(comm) }.getOrDefault(false)) {
+                synchronized(this) { headsetOpen++ }
                 val input = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == comm.type }
                 return Route(input, "Headset mic · ${comm.productName}", true)
             }
         }
+        // Not the headset: make sure no call link of ours is left on from before.
+        if (synchronized(this) { headsetOpen == 0 } && Build.VERSION.SDK_INT >= 31) runCatching { am.clearCommunicationDevice() }
         val builtIn = runCatching { am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC } }.getOrNull()
         return Route(builtIn, "Phone mic", false)
     }
@@ -115,6 +133,8 @@ object MicRoute {
     fun close(context: Context, route: Route?) {
         letGo(context, route)
         if (route?.headset != true || Build.VERSION.SDK_INT < 31) return
-        runCatching { context.getSystemService(AudioManager::class.java)?.clearCommunicationDevice() }
+        // Only when no other headset route is still open (a restart opened the new one before the old one closed).
+        val last = synchronized(this) { headsetOpen = (headsetOpen - 1).coerceAtLeast(0); headsetOpen == 0 }
+        if (last) runCatching { context.getSystemService(AudioManager::class.java)?.clearCommunicationDevice() }
     }
 }
