@@ -192,6 +192,8 @@ object SarahChat {
     suspend fun replyWithPhotos(
         jpegs: List<ByteArray>, kind: String, note: String, earlierAt: Long? = null, replyingTo: SarahMemory.Line? = null,
         names: List<String> = emptyList(), onBody: (() -> Unit)? = null, sentAt: Long? = null,
+        /** 0.69: file findings for Head to toe (only photos sent from there); chat photos just get her answer. */
+        file: Boolean = true,
         // 0.63: the photos as gridded for placing circles (their sizes), and a context for the close look.
         prepared: List<PhotoPlacement.Prepared>? = null, context: android.content.Context? = null
     ): String? {
@@ -206,8 +208,9 @@ object SarahChat {
             .put("photo_count", n)
             .put("his_health", com.pulsepointlabs.sarahmonitor.core.HealthContext.withSessions())
         // 0.51: new photos come back with what she found on them, circled, and whether they show his body at all.
-        val mapping = earlierAt == null && names.size == jpegs.size
+        val mapping = earlierAt == null && names.size == jpegs.size && file
         val grid = prepared?.takeIf { mapping && it.size == jpegs.size }
+        if (earlierAt == null && kind == "anatomical" && !file) ctx.put("head_to_toe", "These came in the chat, so they aren't filed on his Head to toe record. Don't say you've filed or saved them there; if it fits, mention he can add them from Head to toe's Add photo.")
         if (mapping) {
             ctx.put("anatomy_on_file", AnatomyLog.forSarah(System.currentTimeMillis())).put("answer_format", PHOTO_JSON)
             grid?.let { g -> ctx.put("picture_sizes", JSONArray(g.mapIndexed { i, p -> PhotoPlacement.gridNote(i + 1, p) })) }

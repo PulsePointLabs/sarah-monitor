@@ -79,7 +79,7 @@ fun SarahPhotoButton(labeled: Boolean, height: Dp) {
  */
 @Composable
 fun SarahPhotoDialog(onDismiss: () -> Unit, kind: SarahPhotos.Kind = SarahPhotos.Kind.General, region: AnatomyLog.Region? = null, fromAtlas: Boolean = false, scope: AnatomyLog.Scope = AnatomyLog.Scope.Body) {
-    val draft = remember { PhotoDraft().apply { this.kind = kind } }
+    val draft = remember { PhotoDraft().apply { this.kind = kind; forAtlas = fromAtlas } }
     var sentAt by remember { mutableStateOf<Long?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     val (openCamera, openGallery) = rememberPhotoPickers(draft) { problem = it }

@@ -647,6 +647,8 @@ private fun TypingBubble() {
 class PhotoDraft {
     val files = mutableStateListOf<File>()
     var kind by mutableStateOf(SarahPhotos.Kind.General)
+    /** 0.69: these go to Head to toe (sent from its Add photo); photos sent in the chat stay out of it. */
+    var forAtlas = false
     val full get() = files.size >= SarahThread.MAX_DRAFT
     fun discard() { files.forEach { PhotoInfo.forget(it.name); it.delete() }; files.clear() }
 }
@@ -817,6 +819,7 @@ fun ChatComposer(
     fun send() {
         if (!canSend) return
         val photos = draft.files.toList(); val kind = draft.kind
+        if (draft.forAtlas) PhotoInfo.setAtlas(photos.map { it.name }, true)
         val replyTo = replying?.t
         draft.files.clear(); draft.kind = defaultKind
         SarahThread.replyingTo.value = null

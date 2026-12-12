@@ -121,9 +121,21 @@ class BoardShotTest {
             com.pulsepointlabs.sarahmonitor.response.PhotoInfo.put(name, taken, "photo", i.toLong() * 0x0101_0101_0101L + 0x00FF_00FF_00FFL, "sha$i")
             name
         }
+        com.pulsepointlabs.sarahmonitor.response.PhotoInfo.setAtlas(names, true)
+        // 0.69: Sarah's findings on most of them (synthetic words), a concern and a change among them, a few not reviewed.
+        val pel = com.pulsepointlabs.sarahmonitor.response.AnatomyLog.REGIONS.filter { it.scope == com.pulsepointlabs.sarahmonitor.response.AnatomyLog.Scope.Pelvic }
+        com.pulsepointlabs.sarahmonitor.response.AnatomyLog.load(ctx)
+        com.pulsepointlabs.sarahmonitor.response.AnatomyLog.add(names.take(10).mapIndexed { i, n ->
+            com.pulsepointlabs.sarahmonitor.response.AnatomyLog.Finding("f$i", base + i * 60_000L, pel[i % 3].key, listOf("Even skin tone, no lesions", "Small pale papule near the midline", "Hair pattern, recently trimmed")[i % 3],
+                "A sample detail sentence about what is visible in frame.", if (i == 4) com.pulsepointlabs.sarahmonitor.response.AnatomyLog.Status.Changed else if (i == 7) com.pulsepointlabs.sarahmonitor.response.AnatomyLog.Status.New else com.pulsepointlabs.sarahmonitor.response.AnatomyLog.Status.Baseline, concern = i == 7,
+                pin = com.pulsepointlabs.sarahmonitor.response.AnatomyLog.Pin(n, 0.45f, 0.5f, 0.12f), n = 1,
+                exam = "Located at the anterior surface, roughly a quarter inch across, round, uniform color, smooth surface and regular borders. No bleeding, ulceration or discharge.",
+                versus = if (i == 4) "Slightly larger than on the first photo." else "First documented.")
+        })
         com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", "For the pelvic & genital exam: foreskin.", "Anatomical photo", base + day, names)
         listOf("phone" to (411 to 780), "landscape" to (891 to 400), "dex" to (1360 to 700)).forEach { (n, wh) ->
             shot("gallery-$n", wh.first, wh.second) { com.pulsepointlabs.sarahmonitor.response.BodyAtlasPage(Modifier.fillMaxSize(), startInGallery = true) }
+            shot("noteworthy-$n", wh.first, wh.second) { com.pulsepointlabs.sarahmonitor.response.BodyAtlasPage(Modifier.fillMaxSize(), startMode = com.pulsepointlabs.sarahmonitor.response.AtlasMode.Details) }
         }
         val draft = com.pulsepointlabs.sarahmonitor.response.PhotoDraft().apply {
             kind = com.pulsepointlabs.sarahmonitor.response.SarahPhotos.Kind.Anatomical

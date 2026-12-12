@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -218,29 +219,32 @@ private fun ZoomPhoto(name: String, findings: List<AnatomyLog.Finding>, show: Bo
  * a region in the dropdown; its photos fill the screen with a navigator of findings beside them (under them on a
  * phone) and what's changed below.
  */
+/** 0.69: what Head to toe shows: one region's photos and findings, every photo by day, or the findings worth a look. */
+enum class AtlasMode { Regions, Photos, Details }
+
 @Composable
-fun BodyAtlasPage(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, startInGallery: Boolean = false) {
+fun BodyAtlasPage(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, startInGallery: Boolean = false, startMode: AtlasMode? = null) {
     val all by AnatomyLog.findings.collectAsState()
     val info by PhotoInfo.all.collectAsState()
     val version by SarahMemory.version.collectAsState()
-    val live = remember(all, info) { all.filter { it.removed == null } }
+    // 0.69: self-contained: findings on a photo he took out of Head to toe don't show.
+    val live = remember(all, info) { AtlasGallery.shown(all, info) }
     // Opens on the part of the exam he last worked on: the latest finding's, else (0.67) the latest photo note's.
     var scope by remember { mutableStateOf(
         live.maxByOrNull { it.t }?.let { AnatomyLog.region(it.region)?.scope }
-            ?: SarahMemory.all().lastOrNull { it.who == "ben" && it.photos.isNotEmpty() && it.tag?.contains("Anatomical") == true }?.let { AtlasGallery.scopeOfNote(it.text) }
+            ?: SarahMemory.all().lastOrNull { it.who == "ben" && it.photos.any { p -> info[p]?.atlas == true } }?.let { AtlasGallery.scopeOfNote(it.text) }
             ?: AnatomyLog.Scope.Body
     ) }
-    val sums = remember(all, info, scope) { AnatomyLog.summaries(all, scope) }
+    val sums = remember(live, scope) { AnatomyLog.summaries(live, scope) }
     var picked by remember { mutableStateOf<String?>(null) }
     val regionKey = picked?.takeIf { AnatomyLog.region(it)?.scope == scope }
         ?: sums.filter { it.latest != null }.maxByOrNull { it.latest!!.t }?.region?.key ?: sums.first().region.key
     var shooting by remember { mutableStateOf(false) }
-    // 0.67: every photo sent for this part of the exam, by day.
-    var gallery by remember { mutableStateOf(startInGallery) }
+    var mode by remember { mutableStateOf(startMode ?: if (startInGallery) AtlasMode.Photos else AtlasMode.Regions) }
     if (onBack != null) BackHandler(onBack = onBack)
     val captions = remember(version) { SarahMemory.all().filter { it.photos.isNotEmpty() }.flatMap { l -> l.photos.map { it to l } }.toMap() }
-    val days = remember(all, info, version, scope) { AtlasGallery.days(scope, live, SarahMemory.all(), info, { photoDate(it, live) }) }
-    val photoCount = days.sumOf { it.photos.size }
+    val photos = remember(live, info, version, scope) { AtlasGallery.photos(scope, live, SarahMemory.all(), info, { photoDate(it, live) }) }
+    val notable = remember(live, scope) { AtlasGallery.noteworthy(scope, live) }
     val onFile = live.size
     val context = LocalContext.current
     // Photos kept before 0.63 get their fingerprint, so a repeat of one is spotted too.
@@ -255,106 +259,314 @@ fun BodyAtlasPage(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, s
                 else if (maxWidth > maxHeight) (maxHeight * 0.9f).coerceIn(240.dp, 640.dp) else (maxHeight * 0.62f).coerceIn(300.dp, 640.dp)
             Column(Modifier.fillMaxSize()) {
                 val scopes: @Composable () -> Unit = { AnatomyLog.Scope.entries.forEach { s -> Pill(s.label, scope == s) { scope = s; picked = null } } }
-                val allPhotos: @Composable () -> Unit = { Pill("All photos · $photoCount", gallery) { gallery = !gallery } }
+                val views: @Composable () -> Unit = {
+                    Pill("All photos · ${photos.size}", mode == AtlasMode.Photos) { mode = if (mode == AtlasMode.Photos) AtlasMode.Regions else AtlasMode.Photos }
+                    Pill("Noteworthy · ${notable.first.size}", mode == AtlasMode.Details) { mode = if (mode == AtlasMode.Details) AtlasMode.Regions else AtlasMode.Details }
+                }
                 if (wide) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     scopes()
-                    if (!gallery) RegionPicker(sums, regionKey, Modifier.widthIn(min = 300.dp, max = 460.dp)) { picked = it }
-                    allPhotos()
+                    if (mode == AtlasMode.Regions) RegionPicker(sums, regionKey, Modifier.widthIn(min = 300.dp, max = 460.dp)) { picked = it }
+                    views()
                     Spacer(Modifier.weight(1f))
                     AddPhotoButton { shooting = true }
                 } else Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // A phone held upright can't fit both parts and Add photo on one line (it clipped to "Add").
                     if (roomy) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        scopes(); allPhotos(); Spacer(Modifier.weight(1f)); AddPhotoButton { shooting = true }
+                        scopes(); views(); Spacer(Modifier.weight(1f)); AddPhotoButton { shooting = true }
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { scopes() }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            allPhotos(); Spacer(Modifier.weight(1f)); AddPhotoButton { shooting = true }
+                            scopes(); Spacer(Modifier.weight(1f)); AddPhotoButton(compact = true) { shooting = true }
                         }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { views() }
                     }
-                    if (!gallery) RegionPicker(sums, regionKey, Modifier.fillMaxWidth()) { picked = it }
+                    if (mode == AtlasMode.Regions) RegionPicker(sums, regionKey, Modifier.fillMaxWidth()) { picked = it }
                 }
-                if (gallery) PhotoGallery(scope, days, live, Modifier.fillMaxSize())
-                // A fresh view (scrolled to the top) for each region.
-                else androidx.compose.runtime.key(regionKey) { RegionView(regionKey, live, captions, wide, tall) }
+                when (mode) {
+                    AtlasMode.Photos -> androidx.compose.runtime.key(scope) { PhotoGallery(scope, photos, live, wide, Modifier.fillMaxSize()) }
+                    AtlasMode.Details -> androidx.compose.runtime.key(scope) { NoteworthyView(scope, notable, live, wide, Modifier.fillMaxSize()) }
+                    // A fresh view (scrolled to the top) for each region.
+                    AtlasMode.Regions -> androidx.compose.runtime.key(regionKey) { RegionView(regionKey, live, captions, wide, tall) }
+                }
             }
         }
     }
     if (shooting) SarahPhotoDialog({ shooting = false }, SarahPhotos.Kind.Anatomical, AnatomyLog.region(regionKey), fromAtlas = true, scope = scope)
 }
 
+private val tileTime = java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US)
+private val dayHeader = java.time.format.DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", java.util.Locale.US)
+private fun timeOf(t: Long) = java.time.Instant.ofEpochMilli(t).atZone(java.time.ZoneId.systemDefault()).format(tileTime)
+
 /**
- * 0.67: every photo sent for this part of the exam, newest day first, each day's photos in the order they were taken.
- * A photo sent more than once shows once, marked with how many copies. Tap one to open it full screen (swipe through
- * the rest from there).
+ * 0.67: every photo on Head to toe for this part of the exam, newest day first. 0.69: filtered by reviewed area (a
+ * sidebar on DeX and wide screens, a row of chips on a phone), and each tile labeled with what Sarah found on it. A
+ * photo sent more than once shows once. Tap one to open it full screen; ⋮ takes one out of Head to toe.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PhotoGallery(scope: AnatomyLog.Scope, photos: List<AtlasGallery.Photo>, live: List<AnatomyLog.Finding>, wide: Boolean, modifier: Modifier) {
+    var area by remember { mutableStateOf<String?>(null) }
+    val areas = remember(photos) { AtlasGallery.areas(photos) }
+    if (area != null && areas.none { it.key == area }) area = null
+    val days = remember(photos, area) { AtlasGallery.byDay(AtlasGallery.filter(photos, area)) }
+    var open by remember { mutableStateOf<Int?>(null) }
+    var removing by remember { mutableStateOf<AtlasGallery.Photo?>(null) }
+    val order = remember(days) { days.flatMap { d -> d.photos.map { it.name } } }
+    if (photos.isEmpty()) {
+        Box(modifier.padding(24.dp), contentAlignment = Alignment.TopCenter) {
+            Text("No photos on file for ${scope.label.lowercase()} yet. Tap Add photo to send Sarah some for the exam.", color = MonitorColors.label, fontSize = 15.sp, lineHeight = 21.sp)
+        }
+        return
+    }
+    val grid: @Composable (Modifier) -> Unit = { m ->
+        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+            columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(if (wide) 176.dp else 150.dp),
+            modifier = m.padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)
+        ) {
+            days.forEach { d ->
+                item(key = "day-${d.date}", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                    val n = d.photos.size; val found = d.photos.sumOf { it.findings.size }
+                    FlowRow(Modifier.padding(top = 12.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(d.date.format(dayHeader), color = MonitorColors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        CountChip("$n photo${if (n == 1) "" else "s"}", ClimaxPink)
+                        if (found > 0) CountChip("$found finding${if (found == 1) "" else "s"}", MonitorColors.label)
+                    }
+                }
+                d.photos.forEach { p ->
+                    item(key = p.name) { GalleryTile(p, onRemove = { removing = p }) { open = order.indexOf(p.name) } }
+                }
+            }
+        }
+    }
+    if (wide) Row(modifier) {
+        AreaSidebar(areas, photos.size, area, Modifier.width(260.dp).fillMaxHeight().padding(start = 12.dp, bottom = 12.dp)) { area = it }
+        grid(Modifier.weight(1f).fillMaxHeight())
+    } else Column(modifier) {
+        LazyRow(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { Pill("All · ${photos.size}", area == null) { area = null } }
+            items(areas) { a -> Pill("${a.label} · ${a.photos}", area == a.key, if (a.concern) MonitorColors.warn else ClimaxPink) { area = if (area == a.key) null else a.key } }
+        }
+        grid(Modifier.fillMaxWidth().weight(1f))
+    }
+    open?.let { i -> FocusView(order, i, live) { open = null } }
+    removing?.let { p ->
+        ConfirmDialog(
+            "Take this photo out of Head to toe?",
+            "For photos that aren't anatomy (a pet, a selfie in a robe). It stays in your chat with Sarah; it just won't show here, and the " +
+                "${p.findings.size} finding${if (p.findings.size == 1) "" else "s"} Sarah filed on it come off your record.",
+            "Take it out", Danger, onNo = { removing = null }
+        ) {
+            PhotoInfo.setAtlas(p.copyNames, false)
+            live.filter { it.pin?.photo in p.copyNames }.forEach { AnatomyLog.remove(it.id) }
+            removing = null
+        }
+    }
+}
+
+@Composable
+private fun CountChip(text: String, tint: Color) = Text(
+    text, color = tint, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+    modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.12f)).padding(horizontal = 8.dp, vertical = 2.dp)
+)
+
+/** 0.69: the reviewed areas on file for this part, each with how many photos; tap one to see only those. */
+@Composable
+private fun AreaSidebar(areas: List<AtlasGallery.Area>, total: Int, selected: String?, modifier: Modifier, onPick: (String?) -> Unit) {
+    androidx.compose.foundation.lazy.LazyColumn(
+        modifier.clip(RoundedCornerShape(14.dp)).background(MonitorColors.panel).border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(14.dp)),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)
+    ) {
+        item { Text("Reviewed areas", color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) }
+        item { AreaRow("All photos", total, null, selected == null, ClimaxPink, filled = true) { onPick(null) } }
+        items(areas) { a ->
+            AreaRow(a.label, a.photos, a.key, selected == a.key, if (a.key == AtlasGallery.UNREVIEWED) MonitorColors.dim else if (a.concern) MonitorColors.warn else ClimaxPink, filled = a.key != AtlasGallery.UNREVIEWED) {
+                onPick(if (selected == a.key) null else a.key)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AreaRow(label: String, n: Int, key: String?, on: Boolean, dot: Color, filled: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (on) ClimaxPink.copy(alpha = 0.14f) else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(Modifier.size(10.dp).background(if (filled) dot else Color.Transparent, CircleShape).border(1.dp, dot, CircleShape))
+        Text(label, color = if (on) MonitorColors.text else MonitorColors.text.copy(alpha = 0.85f), fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text("$n", color = if (on) ClimaxPink else MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/**
+ * 0.69: one photo, labeled: the area and time over it, how many findings and how the top one stands on it, and the
+ * top finding in words under it ("Not reviewed yet" until Sarah files it).
  */
 @Composable
-private fun PhotoGallery(scope: AnatomyLog.Scope, days: List<AtlasGallery.Day>, live: List<AnatomyLog.Finding>, modifier: Modifier) {
-    var open by remember { mutableStateOf<Int?>(null) }
-    val order = remember(days) { days.flatMap { d -> d.photos.map { it.name } } }
-    if (days.isEmpty()) {
+private fun GalleryTile(p: AtlasGallery.Photo, onRemove: () -> Unit, onClick: () -> Unit) {
+    val img = rememberPhoto(p.name, 420)
+    val top = p.top
+    var menu by remember { mutableStateOf(false) }
+    val edge = if (p.concern) MonitorColors.warn.copy(alpha = 0.8f) else MonitorColors.panelBorder
+    Column(Modifier.clip(RoundedCornerShape(14.dp)).background(MonitorColors.panel).border(1.dp, edge, RoundedCornerShape(14.dp)).clickable(onClick = onClick)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).background(Color.Black), contentAlignment = Alignment.Center) {
+            if (img != null) androidx.compose.foundation.Image(img, contentDescription = "Photo from ${dayOf(p.taken)}", contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            else Text("Loading…", color = MonitorColors.dim, fontSize = 13.sp)
+            // Status of what matters most on it, top left; repeats, top right; findings count, bottom left.
+            if (top != null && (top.concern || top.status !in setOf(AnatomyLog.Status.Baseline, AnatomyLog.Status.Unchanged)))
+                Box(Modifier.align(Alignment.TopStart).padding(6.dp).background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(10.dp))) { StatusPill(top) }
+            if (p.copies > 1) OverlayTag("Sent ${p.copies}×", Modifier.align(Alignment.TopEnd))
+            if (p.findings.isNotEmpty()) OverlayTag("◯ ${p.findings.size}", Modifier.align(Alignment.BottomStart), ClimaxPink)
+        }
+        Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        p.regions.isEmpty() -> "Not reviewed yet"
+                        p.regions.size == 1 -> p.regions[0]
+                        else -> "${p.regions[0]} +${p.regions.size - 1}"
+                    },
+                    color = if (p.regions.isEmpty()) MonitorColors.label else MonitorColors.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp,
+                    maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                )
+                Box {
+                    Icon(Icons.Default.MoreVert, contentDescription = "Photo options", tint = MonitorColors.label,
+                        modifier = Modifier.size(32.dp).clip(CircleShape).clickable { menu = true }.padding(6.dp))
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MonitorColors.panel) {
+                        androidx.compose.material3.DropdownMenuItem(text = { Text("Open") }, onClick = { menu = false; onClick() })
+                        androidx.compose.material3.DropdownMenuItem(text = { Text("Not anatomy: take out of Head to toe", color = Danger) }, onClick = { menu = false; onRemove() })
+                    }
+                }
+            }
+            Text(timeOf(p.taken) + if (PhotoInfo.taken(p.name) == null) " · date sent" else "", color = MonitorColors.label, fontSize = 13.sp, maxLines = 1)
+            Text(
+                top?.label ?: "Sarah hasn't filed findings on it yet",
+                color = if (top == null) MonitorColors.dim else MonitorColors.text.copy(alpha = 0.85f), fontSize = 13.sp, lineHeight = 17.sp,
+                maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun OverlayTag(text: String, modifier: Modifier, tint: Color = Color.White) = Text(
+    text, color = tint, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+    modifier = modifier.padding(6.dp).background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(8.dp)).padding(horizontal = 7.dp, vertical = 2.dp)
+)
+
+/**
+ * 0.69: the details view: findings worth a look (may need care, new, changed, resolved), each with its photo zoomed to
+ * the circled spot and Sarah's write-up beside it, then each region's baseline at a glance. Tap a card for the full
+ * write-up.
+ */
+@Composable
+private fun NoteworthyView(scope: AnatomyLog.Scope, notable: Pair<List<AnatomyLog.Finding>, List<AnatomyLog.Finding>>, live: List<AnatomyLog.Finding>, wide: Boolean, modifier: Modifier) {
+    val (worth, baseline) = notable
+    var viewing by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<String?>(null) }
+    if (worth.isEmpty() && baseline.isEmpty()) {
         Box(modifier.padding(24.dp), contentAlignment = Alignment.TopCenter) {
-            Text("No photos sent for ${scope.label.lowercase()} yet. Tap Add photo to send some.", color = MonitorColors.label, fontSize = 15.sp, lineHeight = 21.sp)
+            Text("Nothing on file for ${scope.label.lowercase()} yet. Send Sarah photos with Add photo and what she finds shows up here.", color = MonitorColors.label, fontSize = 15.sp, lineHeight = 21.sp)
         }
         return
     }
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-        columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(116.dp),
+        columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(if (wide) 560.dp else 320.dp),
         modifier = modifier.padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)
     ) {
-        days.forEach { d ->
-            item(key = "day-${d.date}", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                val n = d.photos.size
-                Text(
-                    d.date.format(java.time.format.DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", java.util.Locale.US)) + " · $n photo${if (n == 1) "" else "s"}",
-                    color = ClimaxPink, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
-                )
+        val header: (String, String) -> Unit = { title, sub ->
+            item(key = "h-$title", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.padding(top = 10.dp)) {
+                    Text(title, color = MonitorColors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(sub, color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp)
+                }
             }
-            d.photos.forEach { p ->
-                item(key = p.name) { GalleryTile(p) { open = order.indexOf(p.name) } }
-            }
+        }
+        header("Worth a look · ${worth.size}", if (worth.isEmpty()) "Nothing new, changed or worth watching. Everything on file is baseline." else "Anything that may need care first, then what's new, changed or resolved, newest first.")
+        items(worth.size, key = { "w-" + worth[it].id }) { i -> FindingCard(worth[i], live, wide) { viewing = worth[i].id } }
+        if (baseline.isNotEmpty()) {
+            header("Baseline at a glance · ${baseline.size}", "The latest on file for each area, to compare against.")
+            items(baseline.size, key = { "b-" + baseline[it].id }) { i -> FindingCard(baseline[i], live, wide) { viewing = baseline[i].id } }
         }
     }
-    open?.let { i -> FocusView(order, i, live) { open = null } }
+    viewing?.let { id -> live.firstOrNull { it.id == id }?.let { f -> FindingView(f, live, onClose = { viewing = null }, onEdit = { viewing = null; editing = f.id }) } ?: run { viewing = null } }
+    editing?.let { id -> live.firstOrNull { it.id == id }?.let { f -> EditFinding(f) { editing = null } } ?: run { editing = null } }
 }
 
+/** One finding as a card: its photo zoomed to the circle, the label, how it stands, where and when, and the write-up. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun GalleryTile(p: AtlasGallery.Photo, onClick: () -> Unit) {
-    val img = rememberPhoto(p.name, 360)
-    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(MonitorColors.panel).clickable(onClick = onClick)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).background(MonitorColors.panel), contentAlignment = Alignment.Center) {
-            if (img != null) androidx.compose.foundation.Image(img, contentDescription = "Photo from ${dayOf(p.taken)}", contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            else Text("Loading…", color = MonitorColors.dim, fontSize = 13.sp)
-            if (p.copies > 1) Text(
-                "Sent ${p.copies}×", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp)
-            )
+private fun FindingCard(f: AnatomyLog.Finding, live: List<AnatomyLog.Finding>, wide: Boolean, onOpen: () -> Unit) {
+    val edge = if (f.concern) MonitorColors.warn.copy(alpha = 0.8f) else MonitorColors.panelBorder
+    val region = AnatomyLog.region(f.region)?.label ?: f.region
+    val photo: @Composable (Modifier) -> Unit = { m ->
+        val name = f.pin?.photo
+        if (name != null) FindingCrop(name, live.filter { it.pin?.photo == name }, f, m)
+        else Box(m.background(Color.Black), contentAlignment = Alignment.Center) { Text("From your chat with Sarah · no photo", color = MonitorColors.dim, fontSize = 13.sp, modifier = Modifier.padding(12.dp)) }
+    }
+    val words: @Composable (Modifier) -> Unit = { m ->
+        Column(m, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(f.label, color = MonitorColors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                StatusPill(f)
+                CountChip(region, ClimaxPink)
+                CountChip(dayOf(AnatomyLog.seen(f)) + (f.pin?.photo?.let { n -> PhotoInfo.taken(n)?.let { " · " + timeOf(it) } } ?: ""), MonitorColors.label)
+            }
+            if (f.detail.isNotBlank()) Text(f.detail, color = MonitorColors.text.copy(alpha = 0.9f), fontSize = 14.sp, lineHeight = 19.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (f.exam.isNotBlank()) Text(f.exam, color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp, maxLines = if (wide) 5 else 4, overflow = TextOverflow.Ellipsis)
+            if (f.versus.isNotBlank()) Text("Since baseline: " + f.versus, color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("View full write-up ›", color = ClimaxPink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-            Text(
-                java.time.Instant.ofEpochMilli(p.taken).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US)),
-                color = MonitorColors.text, fontSize = 13.sp, maxLines = 1
-            )
-            Text(
-                if (p.findings == 0) "Not filed yet" else "${p.regions.joinToString(", ").ifBlank { "Filed" }} · ${p.findings}",
-                color = if (p.findings == 0) MonitorColors.dim else MonitorColors.label, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
+    }
+    val shape = RoundedCornerShape(16.dp)
+    Box(Modifier.fillMaxWidth().clip(shape).background(MonitorColors.panel).border(1.dp, edge, shape).clickable(onClick = onOpen)) {
+        if (wide) Row(Modifier.padding(12.dp).height(230.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            photo(Modifier.width(230.dp).fillMaxHeight().clip(RoundedCornerShape(12.dp)))
+            words(Modifier.weight(1f))
+        } else Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            photo(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)))
+            words(Modifier.fillMaxWidth())
         }
+    }
+}
+
+/** A photo zoomed in on one finding's circle, the others faded; still (no gestures), so the list scrolls freely. */
+@Composable
+private fun FindingCrop(name: String, onPhoto: List<AnatomyLog.Finding>, f: AnatomyLog.Finding, modifier: Modifier) {
+    val load = loadPhoto(name, 1400)
+    BoxWithConstraints(modifier.clipToBounds().background(Color.Black), contentAlignment = Alignment.Center) {
+        val img = load.img
+        val w = constraints.maxWidth.toFloat(); val h = constraints.maxHeight.toFloat()
+        if (img != null && w > 0 && h > 0) {
+            var k = 1f; var dx = 0f; var dy = 0f
+            f.pin?.let { p ->
+                val s = minOf(w / img.width, h / img.height)
+                val px = (w - img.width * s) / 2 + p.x * img.width * s; val py = (h - img.height * s) / 2 + p.y * img.height * s
+                val reach = maxOf(p.r, p.ry ?: p.r) * minOf(img.width, img.height) * s * 2
+                k = (0.5f * minOf(w, h) / reach.coerceAtLeast(1f)).coerceIn(1f, 3f)
+                dx = -(px - w / 2) * k; dy = -(py - h / 2) * k
+            }
+            AnnotatedImage(img, onPhoto, lit = f.id, modifier = Modifier.fillMaxSize().graphicsLayer(scaleX = k, scaleY = k, translationX = dx, translationY = dy))
+        } else Text(if (load.done) "Photo not on this phone or your PC" else "Loading the photo…", color = MonitorColors.dim, fontSize = 13.sp)
     }
 }
 
 /** Camera button on Head to toe: the photo goes to Sarah for the region on screen. */
 @Composable
-private fun AddPhotoButton(onClick: () -> Unit) {
+private fun AddPhotoButton(compact: Boolean = false, onClick: () -> Unit) {
     Row(
         Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(20.dp)).background(ClimaxPink.copy(alpha = 0.12f))
             .border(1.dp, ClimaxPink.copy(alpha = 0.6f), RoundedCornerShape(20.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Icon(Icons.Default.PhotoCamera, contentDescription = "Send Sarah a photo for head to toe", tint = ClimaxPink, modifier = Modifier.size(18.dp))
-        Text("Add photo", color = ClimaxPink, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(if (compact) "Add" else "Add photo", color = ClimaxPink, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
     }
 }
 
