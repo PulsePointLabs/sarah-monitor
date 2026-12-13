@@ -202,7 +202,9 @@ fun MarkEventDialog(
     val pelvic by MonitorHub.pelvic.collectAsState()
     var checkIn by remember { mutableStateOf(editing?.let { com.pulsepointlabs.sarahmonitor.session.CheckIn.of(it) } ?: com.pulsepointlabs.sarahmonitor.session.CheckIn()) }
     val sessionNow by MonitorHub.session.collectAsState()
-    val groups = (category ?: com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(sessionNow?.category) ?: com.pulsepointlabs.sarahmonitor.session.SessionCategory.Hybrid).groups
+    val cat = category ?: com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(sessionNow?.category) ?: com.pulsepointlabs.sarahmonitor.session.SessionCategory.Hybrid
+    // 0.71: a procedure in the session (a catheter while masturbating) offers its steps too.
+    val groups = MarkerTypes.groupsFor(cat, com.pulsepointlabs.sarahmonitor.session.Activity.of(cat, MonitorHub.sessionDetails.value))
     val allowed = MarkerTypes.offered(groups).map { it.id }.toSet()
     // A new event starts with the type(s) used last time (if they fit this session); editing keeps its own.
     var types by remember {

@@ -145,6 +145,8 @@ class StressVoice(
     val last: StateFlow<String?> = _last
     private val recent = ArrayDeque<String>()
     @Volatile private var busy = false
+    /** 0.71: why her own check-in didn't come through last time (the built-in line played instead), shown on the page. */
+    @Volatile private var fellBackWhy: String? = null
     private var client: AnthropicClient? = null
     private var clientKey = ""
 
@@ -184,7 +186,9 @@ class StressVoice(
                     recent.addLast(said); while (recent.size > 6) recent.removeFirst()
                     if (why == null) com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", said, "Stress")
                     // Shown on the Stress voice page, so a silent check-in is never a mystery.
-                    _status.value = if (why == null) "Listening · last said at ${java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US))}" else "Didn't say the last one: $why"
+                    val fell = fellBackWhy?.takeIf { s.relax.value }
+                    _status.value = if (why == null) "Listening · last said at ${java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US))}" +
+                        (fell?.let { " · plain line, because $it" } ?: "") else "Didn't say the last one: $why"
                 }
             } finally { busy = false }
         }
@@ -194,10 +198,27 @@ class StressVoice(
      * Her own line, through the checks: one that coaches or blames his breathing without confirmed evidence is dropped
      * (the built-in line is said instead), and the number becomes a live slot.
      */
-    private suspend fun fromClaude(e: StressEvent, r: StressReading, announce: Boolean): String? =
-        runCatching { withContext(Dispatchers.IO) { coachLine(e, r, announce) } }.getOrNull()
-            ?.takeIf { allowed(it, r, MonitorHub.response.value.breathHold) }
-            ?.let { com.pulsepointlabs.sarahmonitor.audio.LiveSlots.fromModel(it, "stress", e.to.toString()) }
+    private suspend fun fromClaude(e: StressEvent, r: StressReading, announce: Boolean): String? {
+        val got = runCatching { withContext(Dispatchers.IO) { coachLine(e, r, announce) } }
+        // 0.71: a failed check-in used to vanish into the built-in line with no trace of why.
+        fellBackWhy = null
+        got.exceptionOrNull()?.let {
+            fellBackWhy = failReason(it.message ?: it.javaClass.simpleName)
+            DiagLog.add("stress", "check-in failed", "from" to e.from, "to" to e.to, "why" to (it.message ?: it.javaClass.simpleName).take(160))
+        }
+        val line = got.getOrNull()
+        if (got.isSuccess && line == null) {
+            fellBackWhy = if (ResponseSettings.apiKey.value.isBlank()) "no Anthropic key saved" else "her line came back empty or refused"
+            if (ResponseSettings.apiKey.value.isNotBlank()) DiagLog.add("stress", "check-in failed", "from" to e.from, "to" to e.to, "why" to "empty or refused")
+        }
+        if (line != null && !allowed(line, r, MonitorHub.response.value.breathHold)) {
+            fellBackWhy = "her line talked about breathing without evidence"
+            DiagLog.add("stress", "check-in dropped", "why" to "talked about breathing without confirmation", "text" to line.take(120))
+            return null
+        }
+        val heart = MonitorHub.heart.value
+        return line?.let { finish(it, e, heart.heartRate, heart.rmssdMs?.let { v -> Math.round(v).toInt() }) }
+    }
 
     /** ▶ Test: a sample line in the current style. */
     fun test() {
@@ -296,8 +317,11 @@ class StressVoice(
         fun localLine(e: StressEvent, r: StressReading, announce: Boolean, relax: Boolean, recent: List<String> = emptyList()): String? {
             val level = e.level.label.lowercase()
             val news = when (e.shift) {
-                StressShift.Rising -> "Stress is rising, now {stress|${e.to}}, {stresslevel|$level}."
-                StressShift.Easing -> "Stress is easing, down to {stress|${e.to}}."
+                // 0.71: "Stress is rising, now 17, calm" put rising next to calm. A rise that's still calm says so plainly.
+                // The number and its word stay side by side (no gap between them when she says it).
+                StressShift.Rising -> if (e.level == StressLevel.Calm) "Stress is up a little, from ${e.from} to {stress|${e.to}}, still in the calm range."
+                    else "Stress is up from ${e.from} to {stress|${e.to}}, {stresslevel|$level}."
+                StressShift.Easing -> "Stress is easing, from ${e.from} down to {stress|${e.to}}."
                 StressShift.StillHigh -> "Stress is still {stresslevel|$level}, around {stress|${e.to}}."
             }
             val coaching = when {
@@ -350,7 +374,85 @@ class StressVoice(
             val stop = response.stopReason().orElse(null)
             if (stop == BetaStopReason.REFUSAL || stop == BetaStopReason.MAX_TOKENS) return null
             val text = response.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString(" ").trim().trim('"', '\'')
-            return text.takeIf { it.isNotBlank() && it.split(Regex("\\s+")).size <= 40 }
+            return fit(text)
+        }
+
+        /** Why her own check-in failed, in plain words (credit, network, timeout). Pure; unit-tested. */
+        fun failReason(message: String): String {
+            val m = message.lowercase()
+            return when {
+                "credit" in m || "billing" in m || "balance" in m -> "the Anthropic account is out of credit"
+                "timeout" in m || "timed out" in m -> "the reply took too long"
+                "unknownhost" in m || "unable to resolve" in m || "failed to connect" in m || "network" in m -> "no internet"
+                "401" in m || "authentication" in m || "api key" in m -> "the Anthropic key was refused"
+                "429" in m || "rate" in m || "overloaded" in m || "529" in m -> "Anthropic was busy"
+                else -> "her check-in failed (${message.take(60)})"
+            }
+        }
+
+        /** Most words a check-in may run (about three sentences, with room for the telemetry line at the end). */
+        const val MAX_WORDS = 75
+
+        /**
+         * 0.71: a check-in that runs long is cut at its last whole sentence within [MAX_WORDS] instead of thrown away
+         * (40 words used to drop it and the bare built-in line played). Null only when nothing usable is left. Pure; unit-tested.
+         */
+        fun fit(text: String): String? {
+            val t = text.trim()
+            if (t.isBlank()) return null
+            if (t.split(Regex("\\s+")).size <= MAX_WORDS) return t
+            val sentences = Regex("[^.!?]+[.!?]+[\"')]*\\s*").findAll(t).map { it.value }.toList()
+            val out = StringBuilder()
+            for (sn in sentences) {
+                val next = out.toString() + sn
+                if (next.trim().split(Regex("\\s+")).size > MAX_WORDS) break
+                out.append(sn)
+            }
+            return out.toString().trim().takeIf { it.isNotBlank() }
+        }
+
+        private val ONES = listOf("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+            "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+        private val TENS = listOf("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+        private val NUMBER_WORDS = Regex("(?i)\\b(${TENS.joinToString("|")})(?:[- ](${ONES.subList(1, 10).joinToString("|")}))?\\b|\\b(${ONES.subList(11, 20).joinToString("|")})\\b")
+        // Only a number that reads as a reading: after from/to/around/at/near/of/about, or before ms/beats/bpm/points.
+        private val NUMBER_CONTEXT = Regex("(?i)(?:\\b(?:from|to|around|at|near|of|about|by|under|over|is|was)\\s+)$")
+
+        /**
+         * 0.71: "around {stress} from fifty-two" put a digit and a spelled-out number in one breath (screen and voice).
+         * Spelled-out readings (eleven to ninety-nine) after from/to/around and the like become digits, so every number
+         * she says reads the same way. "The mid-forties" and "one more" are left alone. Pure; unit-tested.
+         */
+        fun digits(text: String): String = NUMBER_WORDS.replace(text) { m ->
+            val before = text.substring(0, m.range.first)
+            val after = text.substring(m.range.last + 1)
+            val reading = NUMBER_CONTEXT.containsMatchIn(before) || Regex("(?i)^\\s*(?:ms|milliseconds|beats|bpm|points)\\b").containsMatchIn(after)
+            if (!reading) return@replace m.value
+            val n = if (m.groups[3] != null) ONES.indexOf(m.groupValues[3].lowercase())
+                else (TENS.indexOf(m.groupValues[1].lowercase()) + 2) * 10 + (m.groups[2]?.let { ONES.indexOf(it.value.lowercase()) } ?: 0)
+            n.toString()
+        }
+
+        /** Her written line, ready to say: numbers as digits, and each reading a live slot with its value as the fallback. */
+        fun finish(line: String, e: StressEvent, hrNow: Int? = null, rmssdNow: Int? = null): String {
+            var out = com.pulsepointlabs.sarahmonitor.audio.LiveSlots.fromModel(digits(line), "stress", e.to.toString())
+            hrNow?.let { out = out.replace("{hr}", "{hr|$it}") }
+            rmssdNow?.let { out = out.replace("{rmssd}", "{rmssd|$it}") }
+            return out
+        }
+
+        /**
+         * 0.71: the last few minutes of his strap record, so her check-in can end on a real heart rate, HRV and stress
+         * line (her lesson asks for it; before this she had only 0-100 driver scores). Oldest first. Pure; unit-tested.
+         */
+        fun telemetry(minutes: List<ReadingTrend.Minute>, now: Long, hrNow: Int?, rmssdNow: Double?): JSONObject = JSONObject().apply {
+            hrNow?.let { put("hr_now_bpm", it) }
+            rmssdNow?.let { put("hrv_rmssd_now_ms", Math.round(it)) }
+            val rows = minutes.filter { now - it.t in 0..12 * 60_000L }.takeLast(10)
+            if (rows.isNotEmpty()) put("last_minutes", JSONArray(rows.map { m ->
+                JSONObject().put("minutes_ago", ((now - m.t) / 60_000L).toInt()).put("hr", Math.round(m.bpm))
+                    .apply { m.rmssd?.let { put("hrv_ms", Math.round(it)) }; m.stress?.let { put("stress", Math.round(it)) } }
+            }))
         }
 
         val SYSTEM_PROMPT = """
@@ -362,9 +464,9 @@ Breathing: the strap's breathing rate is a rough estimate and often wrong, so yo
 
 arousal_context, when present, means he told you he is sexually aroused right now: a raised heart rate and a lower HRV are that arousal, not stress. Never coach him to relax or ask what's worrying him then; if you say anything at all, keep it brief and neutral.
 
-Each turn you get JSON: the change (rising, easing or still_high) with the numbers and what is driving it, plus context: the local time, the session (type, minutes in), what_he_is_doing, his notes this session (what he's doing, how he feels, substances), your recent conversation with him, his_health (last night's sleep, glucose, blood pressure, weight), and recent_lines (your last stress check-ins).
+Each turn you get JSON: the change (rising, easing or still_high) with the numbers and what is driving it, plus context: the local time, the session (type, minutes in), what_he_is_doing, his notes this session (what he's doing, how he feels, substances), your recent conversation with him, his_health (last night's sleep, glucose, blood pressure, weight), telemetry (his heart rate and HRV now and his strap's last minutes: heart rate, HRV in ms, stress), and recent_lines (your last stress check-ins).
 
-Say one or two short sentences, at most 25 words in all:
+Say two or three short sentences, about 50 words in all, never more than 70. Your notebook lessons below decide the tone: follow them. When a lesson asks for a softer, more intimate voice, speak that way, gently, like someone close beside him. When telemetry is there and something moved, end with one brief, provider-level line on his telemetry: heart rate now and how it moved, HRV in milliseconds and how it moved, and his stress, using real numbers from telemetry (for example: heart rate {hr}, down from 118; HRV back up to {rmssd} ms from 21; stress {stress}).
 - What he's doing is context, not the cause. Connect a change to something only when he named it as bothering him, or it's plainly a stressor he described in the last few minutes (a frustrating call, wrestling with code or the app, rushing, hasn't eaten, planning tomorrow). If you suggest anything, make it fit that moment: step back from the code for a minute, eat something, finish the call and then take five, some water, a few minutes outside, the dogs, something from his own notes that he likes. Something on board for hours (a joint, a drink, caffeine) doesn't explain a jump over a few minutes while he'd been calm.
 - What he's watching, reading or listening to (a movie, show, video, body cam footage, YouTube, music, the news) is never the reason a reading moved, and never something to ask about, unless he himself says it's getting to him. He's a paramedic who watches hard stories for interest.
 - If nothing explains it, don't invent a reason: say what the reading is doing, plainly and warmly. HRV dips on its own a lot (cold air, standing, walking around, cannabis, a meal, just thinking): a dip with little else is worth a mention, not a story. No stock relaxation tips.
@@ -376,7 +478,7 @@ Say one or two short sentences, at most 25 words in all:
 - Easing: a brief, warm acknowledgment; no instruction.
 - Early in a session with few notes: simple and present, still not generic.
 - Still high for a while: low-key, never nagging; a short break is fair if he's been at something a long time.
-- If announce is true, mention his stress number once, naturally, written exactly as {stress} (you're up around {stress}): the app fills in the number on his screen at the moment you say it, so never write the digits yourself. If false, no numbers.
+- If announce is true, mention his stress number once, naturally, written exactly as {stress} (you're up around {stress}): the app fills in the number on his screen at the moment you say it, so never write the digits yourself. His heart rate and HRV right now are written {hr} and {rmssd} the same way. Earlier numbers (where it came from, a few minutes ago) are digits: from 52, never from fifty-two. Never mix spelled-out numbers with digits. If announce is false, no stress number, though the telemetry line may still give heart rate and HRV.
 - Never diagnose, alarm, lecture, judge substances, or mention sex or arousal.
 - Don't reuse openings, phrases or suggestions from recent_lines.
 - Written for text-to-speech: no emoji, markdown, quotation marks, lists or preamble.
@@ -412,6 +514,8 @@ Say one or two short sentences, at most 25 words in all:
         ArousalContext.forSarah(now)?.let { ctx.put("arousal_context", it) }
         // How he slept, glucose, BP: a short night or a low glucose can explain a stressed day.
         ctx.put("his_health", HealthContext.now())
+        val heart = hub.heart.value
+        ctx.put("telemetry", telemetry(com.pulsepointlabs.sarahmonitor.response.MomentVitals.minutesAround(now, 12 * 60_000L, 0L), now, heart.heartRate, heart.rmssdMs))
         ctx.put("recent_conversation", JSONArray().apply {
             com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(12).forEach { l ->
                 put(JSONObject().put("minutes_ago", ((now - l.t) / 6_000L) / 10.0).put(if (l.who == "sarah") "sarah" else "ben", l.text))

@@ -22,6 +22,21 @@ object PlayByPlay {
     private val SENTENCE = Regex("(?<=[.!?])\\s+")
     private fun norm(w: String) = w.lowercase().replace(Regex("[^a-z0-9']"), "")
 
+    /**
+     * 0.71: where a recogniser word sits in the audio: its time is either since the recogniser was made or since its
+     * last reset ([resetAt]), depending on version. The reading that lands inside this note ([lo]..[hi]) wins; when
+     * neither does, null (the word is dropped, never placed minutes away). Pure; unit-tested.
+     */
+    fun sampleIn(sample: Long, resetAt: Long, lo: Long, hi: Long): Long? = when {
+        sample in lo..hi -> sample
+        resetAt + sample in lo..hi -> resetAt + sample
+        else -> null
+    }
+
+    /** Only the words heard inside the note's own time ([fromMs] to [toMs], with a little slack). Pure; unit-tested. */
+    fun inWindow(words: List<Word>, fromMs: Long, toMs: Long): List<Word> =
+        words.filter { it.atMs in (fromMs - 3_000L)..(toMs + 3_000L) }
+
     /** Sentences of [text] with the time each began, or empty when it isn't a play-by-play. */
     fun lines(text: String, words: List<Word>): List<Line> {
         val sentences = text.trim().split(SENTENCE).map { it.trim() }.filter { s -> s.any { it.isLetterOrDigit() } }
@@ -40,16 +55,18 @@ object PlayByPlay {
             var hit = -1
             for (i in cursor until keys.size) {
                 val two = sw.size >= 2 && i + 1 < keys.size && keys[i] == sw[0] && keys[i + 1] == sw[1]
-                val one = sw.isNotEmpty() && sw[0].length >= 3 && keys[i] == sw[0]
+                // 0.71: one word alone only counts close by: a "well" twenty words on stole a line's time.
+                val one = sw.isNotEmpty() && sw[0].length >= 3 && keys[i] == sw[0] && i - cursor <= 6
                 if (two || one) { hit = i; break }
                 if (i - cursor > 25) break
             }
-            val at = if (hit >= 0) heard[hit].atMs.also { cursor = hit + 1 }
-                else {
-                    // Not found: placed by how far through the note it is.
-                    val first = heard.first().atMs; val last = heard.last().atMs
-                    (first + (last - first) * chars / total).coerceAtLeast(out.lastOrNull()?.atMs ?: first)
-                }
+            val first = heard.first().atMs; val last = heard.last().atMs
+            val prev = out.lastOrNull()?.atMs ?: first
+            // 0.71: times only go forward. A first word found earlier than the line before it (the same word said
+            // twice) is placed by how far through the note it is instead (lines came out of order).
+            val found = if (hit >= 0 && heard[hit].atMs >= prev) heard[hit].atMs else null
+            if (found != null) cursor = hit + 1
+            val at = found ?: (first + (last - first) * chars / total).coerceIn(prev, maxOf(prev, last))
             out += Line(at, s)
             chars += s.length
         }

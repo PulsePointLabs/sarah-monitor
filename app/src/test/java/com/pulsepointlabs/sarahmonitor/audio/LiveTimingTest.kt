@@ -120,14 +120,15 @@ class LiveTimingTest {
                     (p as? LiveSlots.Part.Live)?.let { s -> LivePlan.candidates(s, now(LiveSlots.source(s.key))).map { LivePlan.Fetch(LivePlan.numberClip(it, LivePlan.after(parts, i)), false, false) } } ?: emptyList()
                 }
         }
-        val rising = lines.first()
+        // 0.65.0's own line (the built-in wording changed in 0.71; the stall it proves is about the order, not the words).
+        val rising = "Stress is rising, now {stress|54}, {stresslevel|elevated}."
         val r = play(rising, 0.0, 700L, order = old, slots = 4, jump = false, lanes = { ClipQueue.Lane.Spare })
         assertTrue("the model should have caught 0.65.0's pause before the stress word (got ${r.stallMs} ms)", r.stallMs >= 300)
         assertEquals(0L, play(rising, 0.0, 700L).stallMs)
     }
 
     @Test fun theOnlyGapBetweenTheNumberAndTheStressWordIsTheComma() {
-        val parts = LiveSlots.parse(lines.first()) // Stress is rising, now {stress}, {stresslevel}.
+        val parts = LiveSlots.parse(lines.first()) // Stress is up from 30 to {stress}, {stresslevel}.
         val pauses = LivePlan.pauses(parts)
         val word = parts.indexOfFirst { it is LiveSlots.Part.Live && it.key == "stresslevel" }
         assertEquals(170, pauses[word])

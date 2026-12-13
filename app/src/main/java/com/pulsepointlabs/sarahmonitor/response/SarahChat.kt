@@ -170,6 +170,9 @@ object SarahChat {
         // After a while apart: what happened since they last talked, so "what did I miss" has an answer right away.
         sinceLastTalked(now)?.let { ctx.put("since_you_last_talked", it) }
         liveTrend(now)?.let { ctx.put("this_recording_readings", it) }
+        // 0.71: "remind me next time I talk": what he asked her to bring up, handed back once.
+        val due = SarahNotebook.dueReminders(now)
+        if (due.isNotEmpty()) ctx.put("reminders_he_asked_for", SarahNotebook.remindersJson(due, now))
         var lookedBack = false
         val started = System.currentTimeMillis()
         lastTiming = null
@@ -185,6 +188,7 @@ object SarahChat {
         val text = keepNotebook(out, if (kind == "note") "mark" else "chat").trim().trim('"').replace(Regex("\\s+"), " ")
         if (text.isBlank() || text.equals("QUIET", ignoreCase = true)) { problem = "she chose to stay quiet"; return null }
         problem = null
+        SarahNotebook.remindersDone(due)
         // Notes get a short acknowledgment; questions room for a real answer, and a look back over a stretch of time
         // room for a proper rundown. A long one is cut at a sentence end.
         return liveNumbers(fitWords(SarahPersonality.cleanAddress(text), replyWords(kind, lookedBack, ctx.has("since_you_last_talked"))))
@@ -226,6 +230,8 @@ object SarahChat {
         if (names.size == jpegs.size && names.isNotEmpty()) ctx.put("photo_dates", photoDates(names, earlierAt ?: sentAt ?: System.currentTimeMillis()))
         var lookedBack = false
         val now = System.currentTimeMillis()
+        val due = SarahNotebook.dueReminders(now)
+        if (due.isNotEmpty()) ctx.put("reminders_he_asked_for", SarahNotebook.remindersJson(due, now))
         val out = ClaudeText.askWithImages(system(), ctx.toString(), grid?.map { it.jpeg } ?: jpegs, ResponseSettings.model.value.id, maxTokens = if (mapping) 4_500L else 1_500L,
             tools = listOf(LOOK_BACK, APP_CHANGES), run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else if (name == APP_CHANGES.name) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { AppChanges.fetch(input.optInt("count", 8)) } else "Unknown tool." },
             timeoutSec = if (mapping) 150L else 60L)
@@ -234,6 +240,7 @@ object SarahChat {
         val text = said.trim().trim('"').replace(Regex("\\s+"), " ")
         if (text.isBlank()) { problem = "no reply"; return null }
         problem = null
+        SarahNotebook.remindersDone(due)
         return liveNumbers(fitWords(SarahPersonality.cleanAddress(text), replyWords(if (earlierAt == null) "photo" else "chat", lookedBack, false)))
     }
 
@@ -244,7 +251,8 @@ object SarahChat {
     private fun liveNumbers(text: String): String {
         val L = com.pulsepointlabs.sarahmonitor.audio.LiveSlots
         if (text.indexOf('{') < 0) return text
-        var out = text
+        // 0.71: a reading as digits next to a spelled-out one ("{hr} from ninety-eight") reads all as digits.
+        var out = com.pulsepointlabs.sarahmonitor.core.StressVoice.digits(text)
         for (k in listOf("hr", "stress", "rmssd", "breath", "load")) L.live(k)?.let { out = L.fromModel(out, k, L.format(k, it), literal = false) }
         return L.plainBraces(out)
     }
@@ -523,6 +531,11 @@ Box only what you can actually see; one box per structure, snug to its visible o
                 .put("type", category?.label ?: "none running")
                 .put("minutes", resp.sessionStartMs?.let { ((now - it) / 60_000L) })
                 .apply {
+                    // 0.71: what the session involves, and whether any of it is sexual: a straight cath or a Foley on its
+                    // own is a procedure, never a sexual session (it read as one, with phase and climax counts).
+                    val acts = com.pulsepointlabs.sarahmonitor.session.Activity.of(category, hub.sessionDetails.value)
+                    if (acts.isNotEmpty()) put("involves", JSONArray(acts.map { it.label }))
+                    if (category != null) put("sexual_activity", com.pulsepointlabs.sarahmonitor.session.Activity.climaxLogic(category, hub.sessionDetails.value))
                     val proc = ProcedureLog.state(events, now)
                     if (proc.length() > 0) put("procedure_so_far", proc)
                     val d = hub.sessionDetails.value
@@ -551,7 +564,7 @@ Box only what you can actually see; one box per structure, snug to its visible o
                 // What the mic hears of him (breathing, moans), counted on the phone.
                 com.pulsepointlabs.sarahmonitor.session.BodySounds.state.value.forSarah(now)?.let { put("sounds_heard", it) }
                 // Arousal reads only belong in sexual sessions.
-                if (category?.sexual == true) { put("phase", resp.phase.label); put("climaxes", resp.climaxes); put("near_climax_builds", resp.nearClimaxBuilds)
+                if (category != null && com.pulsepointlabs.sarahmonitor.session.Activity.climaxLogic(category, hub.sessionDetails.value)) { put("phase", resp.phase.label); put("climaxes", resp.climaxes); put("near_climax_builds", resp.nearClimaxBuilds)
                     resp.currentBuild?.let { b -> put("current_build", "build ${b.number}, peak ${b.peakApproach} of 100") } }
             })
             .put("this_session_notes", ProcedureLog.timeline(events, resp.sessionStartMs, now, max = 30))
@@ -625,6 +638,7 @@ Ground rules:
 - What he's watching, reading or listening to is never the reason his stress, heart rate or HRV moved, and not something to ask about, unless he says it's getting to him.
 - Readings right now: write them as slots, never the digits: {hr} (heart rate), {stress}, {rmssd} (HRV), {breath} or {load}, as in "your heart's at {hr}". The app puts in the number on his screen at the moment you say it (a reading moves on in the seconds you take to answer). Peaks, averages, ranges and anything earlier stay plain numbers; hr_last_minute is the spread, never a "now".
 - Why a reading moved: a change over a few minutes comes from what changed in those minutes (what he was thinking about, writing, talking about or doing, moving about, the dogs, the show). Look there first, in his own words and the timing. Something on board for hours (a joint, a drink, caffeine) doesn't explain a sudden jump while his readings had been calm; it can explain a slow drift, or a change soon after he took it.
+- Catheters and enemas are procedures, not sex. A straight cath or Foley (for example to measure post-void residual) is a clinical procedure: insertion, landmarks, urine return, volume drained, removal. When session.sexual_activity is false, never call it a sexual session, never talk about arousal, builds, climax or ejaculation, and keep catheter notes apart from any masturbation or ejaculation he logs on another day or in another session. When a session involves both (masturbating with a catheter in), keep the two separate: what the catheter did, and what the sexual response did.
 - Continuity: something he did earlier isn't necessarily still happening now; don't claim a device is still in place or a substance is still on board unless he says so or it's clearly recent.
 - Substances (cannabis, alcohol, caffeine, nicotine, medication): no judgment, lectures or warnings. If the readings make it interesting (a caffeine note and a high heart rate), you may mention it briefly as an observation, not advice.
 - Arousal or sexual topics: anatomically accurate words are fine when natural; affectionate, never crude or graphic.

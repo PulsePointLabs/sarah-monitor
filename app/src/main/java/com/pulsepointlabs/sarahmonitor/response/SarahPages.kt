@@ -456,6 +456,7 @@ fun NotebookPage(onBack: () -> Unit) {
                     }
                 }
                 listOf(
+                    SarahNotebook.Kind.Reminder to "Reminders for the next time you talk",
                     SarahNotebook.Kind.Lesson to "Lessons she follows",
                     SarahNotebook.Kind.Fact to "Facts she keeps",
                     SarahNotebook.Kind.Word to "Words your speech-to-text listens for",
@@ -469,6 +470,7 @@ fun NotebookPage(onBack: () -> Unit) {
                             SarahNotebook.Kind.Fact -> "None yet. Correct her on something about your world and she'll keep it."
                             SarahNotebook.Kind.Word -> "None yet. When a name comes through wrong (\"Power Geese\" for Howard Hughes), tell her the right one; your transcriber gets it from then on."
                             SarahNotebook.Kind.Flag -> "Nothing flagged."
+                            SarahNotebook.Kind.Reminder -> "None waiting. Ask her to remind you of something next time you talk and she'll bring it up in her next reply."
                         }, color = MonitorColors.dim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(start = 2.dp))
                     }
                     items(list, key = { it.id + it.kind.key }) { e -> NotebookRow(e) { SarahNotebook.retire(e.id); removed = e } }

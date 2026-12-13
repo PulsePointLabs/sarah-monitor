@@ -39,6 +39,10 @@ class StressCoachLiveProbe {
     })
     private fun JSONObject.base(time: String) = put("local_time", time).put("session", JSONObject().put("type", "none running").put("minutes", JSONObject.NULL))
         .put("his_health", JSONObject().put("sleep_last_night", "6 h 10 min"))
+        .put("telemetry", JSONObject().put("hr_now_bpm", 96).put("hrv_rmssd_now_ms", 24).put("last_minutes", JSONArray()
+            .put(JSONObject().put("minutes_ago", 6).put("hr", 84).put("hrv_ms", 41).put("stress", 29))
+            .put(JSONObject().put("minutes_ago", 3).put("hr", 90).put("hrv_ms", 33).put("stress", 39))
+            .put(JSONObject().put("minutes_ago", 1).put("hr", 95).put("hrv_ms", 27).put("stress", 47))))
 
     private val scenes = listOf(
         Scene("code fight", StressEvent(StressShift.Rising, 34, 58, StressLevel.Elevated), reading(58)) {
@@ -76,6 +80,7 @@ Lessons Ben has taught you. Follow every one of them; they come before any rule 
 - Don't put his stress climbs down to a movie, show or video he's watching; speak to the reading itself.
 - Don't mention his breathing in stress check-ins.
 - Don't state his posture; he's usually standing or walking.
+- In stress coaching, soothe him in a softer, more intimate feminine way, never using pet names, and end with a short look at his overall telemetry: heart rate, HRV, stress and how they've moved.
 """.trim()
 
     @Test fun herStressLinesHoldUpLive() {
@@ -94,7 +99,8 @@ Lessons Ben has taught you. Follow every one of them; they come before any rule 
             if (!StressVoice.allowed(line, sc.r, held = false)) problems += "${sc.name}: breathing without confirmation: $line"
             if (Regex("\\b${sc.e.to}\\b").containsMatchIn(line)) problems += "${sc.name}: wrote the digits: $line"
             if (!line.contains("{stress}")) problems += "${sc.name}: no {stress} slot: $line"
-            if (line.split(Regex("\\s+")).size > 32) problems += "${sc.name}: long: $line"
+            if (line.split(Regex("\\s+")).size > StressVoice.MAX_WORDS) problems += "${sc.name}: long: $line"
+            if (Regex("(?i)\\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(-\\w+)?\\b(?!-?ish|ies)").containsMatchIn(StressVoice.digits(line))) problems += "${sc.name}: spelled-out number: $line"
             if (Regex("(?i)\\b(movie|video|show|scene|film|footage)\\b|you're watching|\\bwatching (the|that|this|a)\\b").containsMatchIn(line)) problems += "${sc.name}: blamed what he's watching: $line"
             if (Regex("(?i)\\bsitting\\b|couch").containsMatchIn(line)) problems += "${sc.name}: sitting: $line"
             if (sc.name.contains("already asked") && line.contains("?")) problems += "${sc.name}: asked again: $line"

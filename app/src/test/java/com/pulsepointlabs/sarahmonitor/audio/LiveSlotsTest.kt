@@ -23,7 +23,7 @@ class LiveSlotsTest {
             if (p is LiveSlots.Part.Text) { said.append(p.text); screen = 58.0 } // the words before it take time
             else said.append(reading.say(p as LiveSlots.Part.Live))
         }
-        assertEquals("Stress is rising, now 58, elevated.", said.toString())
+        assertEquals("Stress is up from 30 to 58, elevated.", said.toString())
     }
 
     @Test fun aReadingAndItsChangeAddUp() {

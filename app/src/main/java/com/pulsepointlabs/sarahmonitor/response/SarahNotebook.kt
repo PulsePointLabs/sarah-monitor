@@ -26,7 +26,9 @@ object SarahNotebook {
     enum class Kind(val key: String, val label: String) {
         Lesson("lesson", "Lesson"), Fact("fact", "Fact"), Flag("flag", "Flag"),
         /** 0.52: a name or term his speech-to-text should hear right ("Howard Hughes (heard as Power Geese)"). */
-        Word("word", "Word");
+        Word("word", "Word"),
+        /** 0.71: "remind me next time I talk": a one-shot note she brings up in her next reply, then it's done. */
+        Reminder("reminder", "Reminder");
         companion object { fun of(k: String?) = Kind.entries.firstOrNull { it.key == k?.trim()?.lowercase() } }
     }
 
@@ -47,6 +49,7 @@ object SarahNotebook {
     const val MAX_FACTS = 80
     const val MAX_WORDS = 100
     const val MAX_TEXT = 260
+    const val MAX_REMINDERS = 20
     private const val MARK = "NOTEBOOK:"
 
     private val _entries = MutableStateFlow<List<Entry>>(emptyList())
@@ -150,7 +153,7 @@ object SarahNotebook {
                     if (out.any { it.active && it.kind == kind && same(key(kind, it.text), key(kind, text)) }) return@forEach
                     val e = Entry(newId(now, seq++), kind, text, now, by)
                     out += e; touched += e
-                    val cap = when (kind) { Kind.Lesson -> MAX_LESSONS; Kind.Fact -> MAX_FACTS; Kind.Word -> MAX_WORDS; Kind.Flag -> Int.MAX_VALUE }
+                    val cap = when (kind) { Kind.Lesson -> MAX_LESSONS; Kind.Fact -> MAX_FACTS; Kind.Word -> MAX_WORDS; Kind.Flag -> Int.MAX_VALUE; Kind.Reminder -> MAX_REMINDERS }
                     val live = out.filter { it.active && it.kind == kind }
                     if (live.size > cap) live.take(live.size - cap).forEach { old ->
                         val k = out.indexOf(old); out[k] = old.copy(retired = now)
@@ -193,6 +196,25 @@ object SarahNotebook {
         teachEars()
     }
 
+    /**
+     * 0.71: reminders he asked for that are due on this turn: set before [now] (never the one she writes in this same
+     * reply). Pure on [list]; unit-tested.
+     */
+    fun dueReminders(now: Long, list: List<Entry> = _entries.value): List<Entry> =
+        list.filter { it.active && it.kind == Kind.Reminder && it.t < now }.sortedBy { it.t }
+
+    /** What she's handed with his message: each reminder and when he asked for it. */
+    fun remindersJson(due: List<Entry>, now: Long): JSONArray = JSONArray(due.map { e ->
+        JSONObject().put("remind_him", e.text).put("asked_minutes_ago", (now - e.t) / 60_000L)
+    })
+
+    /** She's brought them up (her reply went out): one-shot, so they're done. */
+    @Synchronized
+    fun remindersDone(due: List<Entry>, now: Long = System.currentTimeMillis()) {
+        if (due.isEmpty()) return
+        record(due.map { Op.Retire(it.id) }, now, by = "ben")
+    }
+
     /** He adds a fact or a lesson himself, from the notebook screen. */
     fun add(kind: Kind, text: String) = record(listOf(Op.Add(kind, text)), by = "ben")
 
@@ -232,13 +254,14 @@ object SarahNotebook {
         val facts = all.filter { it.kind == Kind.Fact }
         val flags = all.filter { it.kind == Kind.Flag }.takeLast(15)
         val words = all.filter { it.kind == Kind.Word }
-        if (lessons.isEmpty() && facts.isEmpty() && flags.isEmpty() && words.isEmpty()) return "your_notebook: empty so far."
+        if (lessons.isEmpty() && facts.isEmpty() && flags.isEmpty() && words.isEmpty() && all.none { it.kind == Kind.Reminder }) return "your_notebook: empty so far."
         fun list(l: List<Entry>) = JSONArray(l.map { JSONObject().put("id", it.id).put("text", it.text).put("by", if (it.by == "ben") "Ben" else "you") })
         return "your_notebook: " + JSONObject().apply {
             if (lessons.isNotEmpty()) put("lessons_you_follow", list(lessons))
             if (facts.isNotEmpty()) put("facts_about_his_world", list(facts))
             if (flags.isNotEmpty()) put("flags_already_filed", list(flags))
             if (words.isNotEmpty()) put("words_his_speech_to_text_listens_for", JSONArray(words.map { it.text }))
+            all.filter { it.kind == Kind.Reminder }.takeIf { it.isNotEmpty() }?.let { put("reminders_waiting_for_his_next_message", JSONArray(it.map { r -> r.text })) }
             if (!_lessonsOn.value) put("note", "Ben has your lessons turned off for now: don't add new ones.")
         }.toString()
     }
@@ -268,6 +291,7 @@ object SarahNotebook {
 - fact: something about Ben's world you got wrong or learned and should keep (his dogs, his gear, his routines, his body's normal). One sentence.
 - flag: something for the people building the app: a bug, a reading or count that can't be right, data you should have but don't, something he asked for that the app can't do. One sentence, specific, with what you saw.
 - word: a name or term his speech-to-text should hear right: when he corrects a mishearing ("there was no Power Geese, I said Howard Hughes"), or uses a name that matters in his world (a person, a pet, his car's name, a place, a show) that came through wrong or might. {"add":"word","text":"Howard Hughes","heard":"Power Geese"}; "heard" only when you know what it came out as. Just the word or name, two to four words at most. The app gives these to his transcriber so it hears them right next time.
+- reminder: when he asks you to remind him of something the next time he talks to you (or "later", "next time I message you"), say yes and write {"add":"reminder","text":"what to remind him of, in his words"}. Never tell him you can't set reminders or timers. His next message comes with reminders_he_asked_for: bring each one up naturally near the start of that reply, once; the app then clears it.
 - finding: when he tells you about his body (a new mark, a bump, swelling, a change, how something healed), file it in his head-to-toe catalog: {"add":"finding","region":"<region key>","label":"a few words","detail":"one sentence in his words and yours","status":"new|changed|unchanged|resolved|baseline","concern":true only if it may need care}.
-To write, end your reply with a line starting NOTEBOOK: then JSON, one object or a list: {"add":"lesson|fact|flag|word","text":"..."}, a finding as above, or {"retire":"<id>"} to drop one of yours that's wrong or no longer fits. The line is never shown or read aloud; he sees a small note that you wrote something, and he can undo it. Don't mention the notebook in your reply unless he asks. Write only when there's a real reason (most replies have no NOTEBOOK line), never duplicate what's already there, and when he corrects a fact, write the fact."""
+To write, end your reply with a line starting NOTEBOOK: then JSON, one object or a list: {"add":"lesson|fact|flag|word|reminder","text":"..."}, a finding as above, or {"retire":"<id>"} to drop one of yours that's wrong or no longer fits. The line is never shown or read aloud; he sees a small note that you wrote something, and he can undo it. Don't mention the notebook in your reply unless he asks. Write only when there's a real reason (most replies have no NOTEBOOK line), never duplicate what's already there, and when he corrects a fact, write the fact."""
 }

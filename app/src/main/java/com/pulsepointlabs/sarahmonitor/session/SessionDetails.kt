@@ -411,3 +411,22 @@ object LastSetup {
     fun lastGear(c: android.content.Context, category: SessionCategory): List<GearItem> =
         SessionDetails.parse(prefs(c).getString(category.name, null)).gear.map { it.copy(id = UUID.randomUUID().toString()) }
 }
+
+/**
+ * 0.71: how a session reads to Sarah: what it involved and whether any of it was sexual. A straight cath or a Foley on
+ * its own is a procedure and must never read as a sexual session; a made-up (synthetic) session from Settings is never
+ * part of his history. Pure; unit-tested.
+ */
+object SessionKind {
+    /** A sample session made in Settings ("Sample exploration (synthetic)"): never his real history. */
+    fun synthetic(title: String?): Boolean = title?.trim()?.endsWith("(synthetic)") == true
+
+    /** Adds "involves" (activity names) and "sexual_activity" to [o]. */
+    fun describe(o: org.json.JSONObject, category: SessionCategory?, details: SessionDetails): org.json.JSONObject {
+        val acts = Activity.of(category, details)
+        if (acts.isNotEmpty()) o.put("involves", org.json.JSONArray(acts.map { it.label }))
+        if (category != null && category != SessionCategory.General && category != SessionCategory.Kegel)
+            o.put("sexual_activity", Activity.climaxLogic(category, details))
+        return o
+    }
+}

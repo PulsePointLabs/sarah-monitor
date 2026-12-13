@@ -81,12 +81,13 @@ object HealthContext {
                 if (day.isNotEmpty()) put("day_low_pct", day.minOf { it.spo2 })
             })
         }
-        val past = sessions.filter { it.endTimeMs != null }.sortedByDescending { it.startTimeMs }.take(8)
+        val past = sessions.filter { it.endTimeMs != null && !com.pulsepointlabs.sarahmonitor.session.SessionKind.synthetic(it.title) }.sortedByDescending { it.startTimeMs }.take(8)
         if (past.isNotEmpty()) o.put("recent_sessions", JSONArray().apply {
             past.forEach { s ->
                 put(JSONObject().apply {
                     put("when", at(s.startTimeMs, whenFmt)); put("days_ago", (now - s.startTimeMs) / 86_400_000L)
                     put("type", SessionCategory.of(s.category)?.label ?: "General"); put("minutes", s.durationMs / 60_000L)
+                    com.pulsepointlabs.sarahmonitor.session.SessionKind.describe(this, SessionCategory.of(s.category), com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(s.details))
                     s.averageHr?.let { put("avg_hr", it.roundToInt()) }; s.maxHr?.let { put("max_hr", it) }; s.rmssdMs?.let { put("rmssd_ms", r1(it)) }
                     put("events", s.markerCount)
                     if (s.title.isNotBlank() && !s.title.startsWith("Session ·")) put("title", s.title)

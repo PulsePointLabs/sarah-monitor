@@ -373,13 +373,14 @@ class LocalEars(
         var resetAt = 0L                      // ring sample when the recogniser was last reset
         // Word times from the recogniser: seconds since it was made or since its last reset (versions differ), so
         // the one that lands inside this note is used.
+        // 0.71: a word whose time fits neither reading is dropped: it used to be put at "since the reset" anyway, which
+        // landed minutes in the future (a 12:01 AM line inside an 11:47 PM note).
         fun wordsIn(json: String): List<PlayByPlay.Word> = runCatching {
             val arr = JSONObject(json).optJSONArray("result") ?: return@runCatching emptyList()
             val lo = (capturing ?: ring.written) - RATE * 5L
-            (0 until arr.length()).map { arr.getJSONObject(it) }.map { w ->
+            (0 until arr.length()).map { arr.getJSONObject(it) }.mapNotNull { w ->
                 val sample = (w.optDouble("start") * RATE).toLong()
-                val abs = if (sample in lo..ring.written) sample else resetAt + sample
-                PlayByPlay.Word(wallAt(abs), w.optString("word"))
+                PlayByPlay.sampleIn(sample, resetAt, lo, ring.written)?.let { PlayByPlay.Word(wallAt(it), w.optString("word")) }
             }
         }.getOrDefault(emptyList())
         var partialNow = ""                   // what the recogniser is hearing right now (not yet final)

@@ -174,6 +174,7 @@ class LookBackPc(private val archive: Archive) {
     fun gather(from: Long, to: Long, full: Boolean): JSONObject {
         val detailed = to - from <= DETAIL_MAX_MS || (full && to - from <= FULL_MAX_MS)
         val sessions = archive.ids().mapNotNull { archive.readJson(it, "session.json") }
+            .filter { !SessionKindPc.synthetic(it) }
             .filter { s -> val st = s.optLong("startTimeMs"); val en = s.optLong("endTimeMs", st).takeIf { it > 0 } ?: st; en >= from && st <= to }
             .sortedBy { it.optLong("startTimeMs") }
         val talk = archive.memory.between(from, to)
@@ -241,6 +242,7 @@ class LookBackPc(private val archive: Archive) {
         val start = s.optLong("startTimeMs"); val end = s.optLong("endTimeMs", 0L).takeIf { it > 0 }
         val o = JSONObject().put("started", at(start, stamp)).put("ended", end?.let { at(it, clock) } ?: "still recording")
             .put("type", Views.category(s)).put("minutes", ((end ?: start) - start) / 60_000L)
+        SessionKindPc.describe(o, s)
         s.optString("title").takeIf { it.isNotBlank() && !it.startsWith("Session ·") }?.let { o.put("title", it) }
         if (!s.isNull("averageHr")) o.put("avg_hr", s.optDouble("averageHr").roundToInt())
         if (!s.isNull("rmssdMs")) o.put("rmssd_ms", (s.optDouble("rmssdMs") * 10).roundToInt() / 10.0)

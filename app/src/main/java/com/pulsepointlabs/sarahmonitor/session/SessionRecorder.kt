@@ -386,8 +386,10 @@ object MarkerTypes {
         Type("orgasm", "Orgasm", Group.Sexual, "orgasm"),
         Type("ejaculation", "Ejaculation", Group.Sexual, "ejaculation"),
         Type("resolution", "Resolution", Group.Sexual, "coming down after orgasm"),
-        Type("catheter", "Catheter", Group.Sexual, "anything about a urethral catheter in a sexual session"),
-        Type("enema", "Enema", Group.Sexual, "anything about an enema in a sexual session"),
+        // 0.71: a catheter or an enema is a procedure step, never a sexual event (they sat in the Sexual group, so a
+        // catheter note counted as sexual activity and a straight cath for post-void residual read as a sexual session).
+        Type("catheter", "Catheter", Group.Procedure, "anything about a urethral catheter (straight cath or Foley): insertion, draining, the balloon, removal. A clinical procedure step, never a sexual event, even in a sexual session"),
+        Type("enema", "Enema", Group.Procedure, "anything about an enema: a procedure step, never a sexual event"),
         // Procedure steps (body exploration): the device timeline, step by step.
         Type("prep", "Prep / lube", Group.Procedure, "preparing, cleaning, lubricating"),
         Type("insert", "Insertion start", Group.Procedure, "starting to insert a device"),
@@ -429,6 +431,13 @@ object MarkerTypes {
     fun inGroup(group: Group): List<Type> = all.filter { it.group == group }
 
     /** Types offered for a session with these groups: its own groups, the sensor types, and substance / feeling / symptom. */
+    /**
+     * 0.71: the groups a session offers: its category's, plus procedure steps whenever a procedure is part of it (a
+     * masturbation session with a catheter in still offers Catheter and Removal). Pure; unit-tested.
+     */
+    fun groupsFor(category: SessionCategory, activities: List<Activity>): List<Group> =
+        if (activities.any { it.lane == Lane.Exploration } && Group.Procedure !in category.groups) category.groups + Group.Procedure else category.groups
+
     fun offered(groups: List<Group>): List<Type> = all.filter { it.group in groups || it.group == Group.Sensor || it.id in EVERYWHERE }
 
     fun join(types: Set<String>): String = all.map { it.id }.filter { it in types }.ifEmpty { listOf("event") }.joinToString(",")

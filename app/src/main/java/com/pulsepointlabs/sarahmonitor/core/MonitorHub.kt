@@ -359,7 +359,7 @@ object MonitorHub {
             },
             cue = { listening -> audio.listenCue(listening) },
             speak = { text -> audio.say(text, urgent = true) },
-            allowedTypes = { com.pulsepointlabs.sarahmonitor.session.MarkerTypes.offered(liveCategory().groups) },
+            allowedTypes = { liveCategory().let { c -> com.pulsepointlabs.sarahmonitor.session.MarkerTypes.offered(com.pulsepointlabs.sarahmonitor.session.MarkerTypes.groupsFor(c, com.pulsepointlabs.sarahmonitor.session.Activity.of(c, _sessionDetails.value))) } },
             gear = { _sessionDetails.value.gear },
             hush = { why -> audio.hush(why) },
             answer = { q -> com.pulsepointlabs.sarahmonitor.response.SarahChat.reply(q, "question", null, null) ?: coach.answer(q) },

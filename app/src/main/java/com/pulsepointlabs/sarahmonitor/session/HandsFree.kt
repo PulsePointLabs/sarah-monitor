@@ -426,11 +426,11 @@ class HandsFree(
     private var restart: Job? = null
     /** Lets media go again if a note somehow never finishes. */
     private var holdWatchdog: Job? = null
-    /** Each word of the note being handled, with its clock time (for times inside a play-by-play). */
-    @Volatile private var noteWords: List<PlayByPlay.Word> = emptyList()
     private val ears = LocalEars(
         context, scope,
-        onPhrase = { pcm, at, offline, ambient, words -> noteWords = words; phrase(pcm, at, offline, ambient) },
+        // 0.71: each note keeps its own words (a shared "last note's words" could be swapped for the next note's
+        // before this one was handled), and only the words heard inside this note's own time (its start to now, as it ends) count.
+        onPhrase = { pcm, at, offline, ambient, words -> phrase(pcm, at, offline, ambient, PlayByPlay.inWindow(words, at, System.currentTimeMillis())) },
         onWake = { heard ->
             // One clear signal the moment she hears her name: she goes quiet, music/video pauses, listening tone.
             hush("she heard her name: \"" + heard.trim().take(40) + "\"")
@@ -654,7 +654,7 @@ class HandsFree(
      * A phrase that began with "Sarah": media resumes right away (she's done listening), then this clip is
      * transcribed, sorted and logged. Her spoken reply pauses or ducks media again only while she says it.
      */
-    private fun phrase(pcm: ShortArray, at: Long, offline: String, ambient: Boolean) {
+    private fun phrase(pcm: ShortArray, at: Long, offline: String, ambient: Boolean, words: List<PlayByPlay.Word> = emptyList()) {
         _status.value = _status.value.copy(message = "Writing it down…")
         // 0.53: the pill says "got it", then shows she's working on it.
         if (!ambient) scope.launch { delay(ListenState.HEARD_MS); ListenState.working() }
@@ -664,14 +664,14 @@ class HandsFree(
         handling = true
         quietCue = ambient
         noteJob = scope.launch(NoteRun(gen)) {
-            try { transcribeAndHandle(pcm, at, offline, ambient) } finally {
+            try { transcribeAndHandle(pcm, at, offline, ambient, words) } finally {
                 // A run he carried on from (superseded) leaves the new note's state alone.
                 if (gen == noteGen) { handling = false; quietCue = false; letGo(); ListenState.done(); parts.remove(at) }
             }
         }
     }
 
-    private suspend fun transcribeAndHandle(pcm: ShortArray, at: Long, offline: String, ambient: Boolean = false) {
+    private suspend fun transcribeAndHandle(pcm: ShortArray, at: Long, offline: String, ambient: Boolean = false, words: List<PlayByPlay.Word> = emptyList()) {
         com.pulsepointlabs.sarahmonitor.core.DiagLog.add("sarah", "note handed over", "seconds" to pcm.size / 16_000, "offlineWords" to offline.take(80), "noName" to ambient)
         run {
             // 0.60: a long note's earlier pieces were transcribed while he talked; this is the last piece. If any piece
@@ -695,7 +695,7 @@ class HandsFree(
             // Blank, or not said to her (a false wake): nothing is filed and she says nothing.
             com.pulsepointlabs.sarahmonitor.core.DiagLog.add("sarah", "heard", "by" to (if (heard != null) "cloud" else "offline"), "text" to text.take(100), "command" to command?.take(60))
             if (command.isNullOrBlank()) { endCue(); ListenState.off(); _status.value = _status.value.copy(message = idleMessage()); return }
-            handle(command, at, text, if (heard != null) "cloud" else "offline")
+            handle(command, at, text, if (heard != null) "cloud" else "offline", words)
         }
     }
 
@@ -718,7 +718,7 @@ class HandsFree(
         return true
     }
 
-    private suspend fun handle(command: String, at: Long, raw: String, heardBy: String) {
+    private suspend fun handle(command: String, at: Long, raw: String, heardBy: String, noteWords: List<PlayByPlay.Word> = emptyList()) {
         // 0.59: a play-by-play keeps when each part was said ("stream started" at its own second), under the note.
         val times = PlayByPlay.stamps(raw, noteWords)
         fun timed(e: SpokenEvent) = if (times == null) e else e.copy(note = e.note.trimEnd() + "\n" + times)

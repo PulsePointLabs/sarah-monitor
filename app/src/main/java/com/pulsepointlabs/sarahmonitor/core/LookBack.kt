@@ -90,7 +90,7 @@ object LookBack {
         val detailed = to - from <= DETAIL_MAX_MS || (full && to - from <= FULL_MAX_MS)
         fun mass(kg: Double) = r1(if (input.pounds) kg * 2.2046226218 else kg)
         val unit = if (input.pounds) "lb" else "kg"
-        val sessions = input.sessions.filter { it.startTimeMs <= to && (it.endTimeMs ?: nowMs) >= from }.sortedBy { it.startTimeMs }
+        val sessions = input.sessions.filter { !com.pulsepointlabs.sarahmonitor.session.SessionKind.synthetic(it.title) && it.startTimeMs <= to && (it.endTimeMs ?: nowMs) >= from }.sortedBy { it.startTimeMs }
         val nights = input.nights.filter { it.startMs <= to && it.endMs >= from }.sortedBy { it.startMs }
         val glucose = input.glucose.filter { it.timestampMs in from..to }.sortedBy { it.timestampMs }
         val bp = input.bp.filter { it.timestampMs in from..to }.sortedBy { it.timestampMs }
@@ -103,6 +103,7 @@ object LookBack {
             val end = s.endTimeMs ?: nowMs
             put("started", at(s.startTimeMs, stamp)); put("ended", if (s.endTimeMs == null) "still recording" else at(end, clock))
             put("type", SessionCategory.of(s.category)?.label ?: "General"); put("minutes", (end - s.startTimeMs) / 60_000L)
+            com.pulsepointlabs.sarahmonitor.session.SessionKind.describe(this, SessionCategory.of(s.category), com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(s.details))
             if (s.title.isNotBlank() && !s.title.startsWith("Session ·")) put("title", s.title)
             s.averageHr?.let { put("avg_hr", it.roundToInt()) }; s.minHr?.let { put("min_hr", it) }; s.maxHr?.let { put("max_hr", it) }
             s.rmssdMs?.let { put("rmssd_ms", r1(it)) }
