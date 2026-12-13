@@ -88,6 +88,7 @@ class Brain(private val archive: Archive, private val keyFile: File) {
                 .systemOfBetaTextBlockParams(listOf(BetaTextBlockParam.builder().text(system + "\n\n" + HOME_NOTE).cacheControl(BetaCacheControlEphemeral.builder().build()).build()))
                 .addUserMessage(user)
                 .addTool(LOOK_BACK)
+                .addTool(APP_CHANGES)
             if (model.contains("haiku", ignoreCase = true)) b.thinking(BetaThinkingConfigDisabled.builder().build())
             var round = 0
             while (true) {
@@ -108,7 +109,8 @@ class Brain(private val archive: Archive, private val keyFile: File) {
                     @Suppress("UNCHECKED_CAST")
                     val input = runCatching { JSONObject(u._input().convert(Map::class.java) as Map<String, Any?>) }.getOrDefault(JSONObject())
                     lookedBack = true
-                    val result = runCatching { lookBack(input, now) }.getOrElse { "Couldn't read that: ${it.message?.take(80)}" }
+                    val result = if (u.name() == APP_CHANGES.name().toString()) AppChanges.fetch(input.optInt("count", 8))
+                        else runCatching { lookBack(input, now) }.getOrElse { "Couldn't read that: ${it.message?.take(80)}" }
                     backChars += result.length
                     BetaContentBlockParam.ofToolResult(BetaToolResultBlockParam.builder().toolUseId(u.id()).content(result).build())
                 })
@@ -142,6 +144,16 @@ class Brain(private val archive: Archive, private val keyFile: File) {
                     .putAdditionalProperty("detail", JsonValue.from(mapOf("type" to "string", "enum" to listOf("overview", "full"), "description" to "overview (default) or full.")))
                     .build())
                 .required(listOf("start")).build())
+            .build()
+
+        /** 0.70.7: same as the phone's app_changes. */
+        val APP_CHANGES: BetaTool = BetaTool.builder().name("app_changes")
+            .description(AppChanges.TOOL_DESCRIPTION)
+            .inputSchema(BetaTool.InputSchema.builder()
+                .properties(BetaTool.InputSchema.Properties.builder()
+                    .putAdditionalProperty("count", JsonValue.from(mapOf("type" to "integer", "description" to "How many recent releases (1 to 25, default 8).")))
+                    .build())
+                .build())
             .build()
 
         const val HOME_NOTE = "You are running on Ben's home base PC: look_back reaches every session and every conversation on record, not just the last 90 days."

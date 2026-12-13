@@ -177,8 +177,8 @@ object SarahChat {
         val home = com.pulsepointlabs.sarahmonitor.home.HomeBase.sarahChat(system(), ctx.toString(), ResponseSettings.model.value.id, 900L)
         if (home?.first != null) lookedBack = home.second
         val out = home?.first ?: ClaudeText.askWithTools(
-            system(), ctx.toString(), listOf(LOOK_BACK),
-            run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else "Unknown tool." },
+            system(), ctx.toString(), listOf(LOOK_BACK, APP_CHANGES),
+            run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else if (name == APP_CHANGES.name) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { AppChanges.fetch(input.optInt("count", 8)) } else "Unknown tool." },
             maxTokens = 900, model = ResponseSettings.model.value.id
         ) ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
         lastTiming = timingLine(home?.first != null, System.currentTimeMillis() - started, com.pulsepointlabs.sarahmonitor.home.HomeBase.lastTiming, ctx.toString().length)
@@ -227,7 +227,7 @@ object SarahChat {
         var lookedBack = false
         val now = System.currentTimeMillis()
         val out = ClaudeText.askWithImages(system(), ctx.toString(), grid?.map { it.jpeg } ?: jpegs, ResponseSettings.model.value.id, maxTokens = if (mapping) 4_500L else 1_500L,
-            tools = listOf(LOOK_BACK), run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else "Unknown tool." },
+            tools = listOf(LOOK_BACK, APP_CHANGES), run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else if (name == APP_CHANGES.name) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { AppChanges.fetch(input.optInt("count", 8)) } else "Unknown tool." },
             timeoutSec = if (mapping) 150L else 60L)
             ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
         val said = if (mapping) photoAnswer(out, names, onBody, grid?.let(PhotoPlacement::sizes) ?: emptyList(), context) else keepNotebook(out, "chat")
@@ -403,6 +403,14 @@ Box only what you can actually see; one box per structure, snug to its visible o
         return out
     }
 
+    /** 0.70.7: the latest release notes, so she can talk about how the app is being built. */
+    val APP_CHANGES = ClaudeText.Tool(
+        name = "app_changes",
+        description = AppChanges.TOOL_DESCRIPTION,
+        properties = mapOf("count" to mapOf("type" to "integer", "description" to "How many recent releases (1 to 25, default 8).")),
+        required = emptyList()
+    )
+
     private val stamp = DateTimeFormatter.ofPattern("EEEE MMM d, h:mm a", java.util.Locale.US)
 
     /** Her one tool: look back over any stretch of his records and their conversations. */
@@ -429,7 +437,7 @@ Box only what you can actually see; one box per structure, snug to its visible o
     private fun system(): String = SYSTEM + "\n\n" + SarahPersonality.voiceBlock() + "\n\n" + SarahPersonality.textingBlock() +
         "\n\nhis_gear_catalog (what he owns: names, measurements, where it sits): " +
         com.pulsepointlabs.sarahmonitor.gear.GearCatalog.forSarah().toString() +
-        "\n\n" + SarahNotebook.RULES + "\n" + AnatomyLog.RULES + "\n\n" + SarahNotebook.forSarah()
+        "\n\n" + SarahNotebook.RULES + "\n" + AnatomyLog.RULES + "\n\n" + AppChanges.RULES + "\n\n" + SarahNotebook.forSarah()
 
     /** Why the last [reply] came back empty, in plain words (shown instead of guessing at the key). */
     @Volatile var problem: String? = null
