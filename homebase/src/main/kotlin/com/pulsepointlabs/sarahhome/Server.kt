@@ -207,6 +207,7 @@ object Views {
         val names = m?.optJSONArray("files")?.let { f -> (0 until f.length()).map { f.getJSONObject(it).optString("name") } }.orEmpty()
         val br = r?.optJSONObject("breathing")
         return JSONObject().put("id", id).put("title", s.optString("title")).put("category", category(s))
+            .put("sample", SessionKindPc.synthetic(s))
             .put("start", start).put("end", end ?: JSONObject.NULL)
             .put("durationMin", end?.let { ((it - start) / 6_000.0).let { x -> Math.round(x) / 10.0 } } ?: JSONObject.NULL)
             .put("avgHr", s.num("averageHr")).put("minHr", s.num("minHr")).put("maxHr", s.num("maxHr"))
@@ -242,8 +243,11 @@ object Views {
 
     fun trends(a: Archive): JSONObject {
         fun rec(name: String) = a.record(name).let { r -> (0 until r.length()).map { r.getJSONObject(it) } }.sortedBy { it.optLong("t") }
+        // 0.71.1 (audit finding 6): made-up samples are never part of his Trends; how many were left out is said.
+        val (samples, his) = sessionRows(a).partition { it.optBoolean("sample") }
         return JSONObject()
-            .put("sessions", JSONArray(sessionRows(a).sortedBy { it.optLong("start") }.map { r ->
+            .put("eligibleSessions", his.size).put("samplesExcluded", samples.size)
+            .put("sessions", JSONArray(his.sortedBy { it.optLong("start") }.map { r ->
                 JSONObject().put("id", r.get("id")).put("start", r.get("start")).put("category", r.get("category")).put("durationMin", r.get("durationMin"))
                     .put("avgHr", r.get("avgHr")).put("rmssd", r.get("rmssd")).put("sdnn", r.get("sdnn")).put("breathsAvg", r.get("breathsAvg")).put("stressAvg", r.get("stressAvg"))
             }))

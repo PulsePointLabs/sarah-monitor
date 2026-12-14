@@ -81,7 +81,7 @@ object HealthContext {
                 if (day.isNotEmpty()) put("day_low_pct", day.minOf { it.spo2 })
             })
         }
-        val past = sessions.filter { it.endTimeMs != null && !com.pulsepointlabs.sarahmonitor.session.SessionKind.synthetic(it.title) }.sortedByDescending { it.startTimeMs }.take(8)
+        val past = sessions.filter { it.endTimeMs != null && !com.pulsepointlabs.sarahmonitor.session.SessionKind.synthetic(it) }.sortedByDescending { it.startTimeMs }.take(8)
         if (past.isNotEmpty()) o.put("recent_sessions", JSONArray().apply {
             past.forEach { s ->
                 put(JSONObject().apply {

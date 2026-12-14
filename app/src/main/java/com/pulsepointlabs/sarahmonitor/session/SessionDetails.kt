@@ -337,7 +337,12 @@ data class SessionDetails(
     /** What he picked at setup (0.40+); empty on older sessions (see [Activity.of]). */
     val activities: List<Activity> = emptyList(),
     /** What the mic heard of his body (0.45.0): a 10 s timeline of breathing and every moan, as JSON. */
-    val sounds: String? = null
+    val sounds: String? = null,
+    /**
+     * 0.71.1 (audit finding 6): a made-up sample from Settings, never his own data. Stored with the session so a rename
+     * can't make a sample count as his; the old "(synthetic)" title still marks the samples made before this.
+     */
+    val sample: Boolean = false
 ) {
     val empty: Boolean get() = pre.isEmpty() && gear.isEmpty() && post.isEmpty() && video == null && activities.isEmpty()
 
@@ -347,6 +352,7 @@ data class SessionDetails(
         .put("post", JSONObject(post))
         .apply { if (activities.isNotEmpty()) put("activities", JSONArray(activities.map { it.name })) }
         .apply { sounds?.let { runCatching { put("sounds", JSONObject(it)) } } }
+        .apply { if (sample) put("sample", true) }
         .apply {
             video?.let { v ->
                 put("video", JSONObject().put("source", v.source).put("started_at_ms", v.startedAtMs).put("stopped_at_ms", v.stoppedAtMs ?: JSONObject.NULL)
@@ -395,7 +401,7 @@ data class SessionDetails(
             // Old wrap-ups said "Edged only": the same outcome, in his words now.
             val post = (o.optJSONObject("post")?.toStringMap() ?: emptyMap()).mapValues { (k, v) -> if (k == "outcome" && v == "Edged only") NEAR_ONLY else v }
             val activities = o.optJSONArray("activities")?.let { a -> (0 until a.length()).mapNotNull { Activity.of(a.optString(it)) } } ?: emptyList()
-            return SessionDetails(o.optJSONObject("pre")?.toStringMap() ?: emptyMap(), gear, post, video, activities, o.optJSONObject("sounds")?.toString())
+            return SessionDetails(o.optJSONObject("pre")?.toStringMap() ?: emptyMap(), gear, post, video, activities, o.optJSONObject("sounds")?.toString(), o.optBoolean("sample"))
         }
     }
 }
@@ -420,6 +426,9 @@ object LastSetup {
 object SessionKind {
     /** A sample session made in Settings ("Sample exploration (synthetic)"): never his real history. */
     fun synthetic(title: String?): Boolean = title?.trim()?.endsWith("(synthetic)") == true
+
+    /** The one rule for every view (Trends, comparisons, Sarah's look-back, health context): marked sample, or an old sample by title. */
+    fun synthetic(s: SessionEntity): Boolean = SessionDetails.parse(s.details).sample || synthetic(s.title)
 
     /** Adds "involves" (activity names) and "sexual_activity" to [o]. */
     fun describe(o: org.json.JSONObject, category: SessionCategory?, details: SessionDetails): org.json.JSONObject {

@@ -1064,6 +1064,8 @@
     }
     if (!alive()) return;
     const ses = (d.sessions || []).filter((x) => x && ok(x.start)).sort((a, b) => a.start - b.start);
+    // 0.71.1: samples are left out on the server; say how many sessions these charts use, and how many samples weren't.
+    if (ok(d.eligibleSessions)) head.querySelector('.sub').textContent = 'How things change across ' + d.eligibleSessions + ' of your sessions and your health readings' + (d.samplesExcluded ? ' · ' + d.samplesExcluded + ' sample session' + (d.samplesExcluded === 1 ? '' : 's') + ' left out' : '');
     const P = (arr, tk, vk) => (arr || []).filter((x) => x && ok(x[tk]) && ok(x[vk])).map((x) => ({ t: x[tk], v: x[vk], raw: x })).sort((a, b) => a.t - b.t);
     const bp = (d.bp || []).filter((x) => x && ok(x.t));
     const avg = (pts) => pts.length ? pts.reduce((a, p) => a + p.v, 0) / pts.length : null;

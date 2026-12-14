@@ -82,7 +82,7 @@ object SampleSession {
             mark(2_520, "orgasm", "Orgasm", "I'm cumming", "{}"),
             mark(2_640, "remove", "Removal", "balloon down, catheter out", "{}")
         )
-        val details = """{"v":1,"activities":["Foley","Enema","Masturbation"],"post":{"outcome":"Climax with ejaculation","landmark_reached":"Bladder","max_resistance":"6"}}"""
+        val details = """{"v":1,"sample":true,"activities":["Foley","Enema","Masturbation"],"post":{"outcome":"Climax with ejaculation","landmark_reached":"Bladder","max_resistance":"6"}}"""
         val session = SessionEntity(id, EXPLORATION_TITLE, t0, t0 + total * 1000L, category = SessionCategory.Exploration.name, details = details)
         return Parts(session, hr, pelvic, markers)
     }
@@ -144,7 +144,7 @@ object SampleSession {
             note(96, "state", "How I feel", "Feeling calmer now, the dogs are asleep.", answer = "Good. You've come down a long way from that stretch around the call.")
         )
         val end = t0 + s * 1000L
-        val session = SessionEntity(id, DAY_TITLE, t0, end, category = SessionCategory.General.name)
+        val session = SessionEntity(id, DAY_TITLE, t0, end, category = SessionCategory.General.name, details = """{"v":1,"sample":true}""")
         dao.upsertSession(session)
         dao.insertHr(hr)
         markers.forEach { dao.upsertMarker(it) }
@@ -200,7 +200,7 @@ object SampleSession {
                 snapshot = """{"climax_status":"confirmed","reported_at":${firstPulse + 23_000L},"anchored_to":"expulsion","voice":{"raw":"Sarah, I'm cumming"}}""")
         )
         val end = t0 + s * 1000L
-        val details = """{"v":1,"post":{"outcome":"Climax with ejaculation","climax_intensity":"8","ejac_volume":"Moderate","ejac_force":"Strong spurts","ejac_consistency":"Normal","ejac_color":"White / gray","contractions":"10"}}"""
+        val details = """{"v":1,"sample":true,"post":{"outcome":"Climax with ejaculation","climax_intensity":"8","ejac_volume":"Moderate","ejac_force":"Strong spurts","ejac_consistency":"Normal","ejac_color":"White / gray","contractions":"10"}}"""
         val session = SessionEntity(id, TITLE, t0, end, category = SessionCategory.Masturbation.name, details = details)
         dao.upsertSession(session)
         dao.insertHr(hr)

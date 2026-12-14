@@ -16,7 +16,10 @@ object SessionKindPc {
     )
     private val SEXUAL = setOf("Masturbation", "PartnerSex")
 
-    fun synthetic(s: JSONObject): Boolean = s.optString("title").trim().endsWith("(synthetic)")
+    /** A made-up sample: marked so in its details (0.71.1), or an older sample by its "(synthetic)" title. */
+    fun synthetic(s: JSONObject): Boolean = details(s)?.optBoolean("sample") == true || s.optString("title").trim().endsWith("(synthetic)")
+
+    private fun details(s: JSONObject): JSONObject? = when (val d = s.opt("details")) { is JSONObject -> d; is String -> runCatching { JSONObject(d) }.getOrNull(); else -> null }
 
     /** The activities he picked for the session (names), from its details JSON. */
     fun activities(s: JSONObject): List<String> {

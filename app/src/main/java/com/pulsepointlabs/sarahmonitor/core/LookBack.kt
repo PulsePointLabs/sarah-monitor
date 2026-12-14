@@ -90,7 +90,7 @@ object LookBack {
         val detailed = to - from <= DETAIL_MAX_MS || (full && to - from <= FULL_MAX_MS)
         fun mass(kg: Double) = r1(if (input.pounds) kg * 2.2046226218 else kg)
         val unit = if (input.pounds) "lb" else "kg"
-        val sessions = input.sessions.filter { !com.pulsepointlabs.sarahmonitor.session.SessionKind.synthetic(it.title) && it.startTimeMs <= to && (it.endTimeMs ?: nowMs) >= from }.sortedBy { it.startTimeMs }
+        val sessions = input.sessions.filter { !com.pulsepointlabs.sarahmonitor.session.SessionKind.synthetic(it) && it.startTimeMs <= to && (it.endTimeMs ?: nowMs) >= from }.sortedBy { it.startTimeMs }
         val nights = input.nights.filter { it.startMs <= to && it.endMs >= from }.sortedBy { it.startMs }
         val glucose = input.glucose.filter { it.timestampMs in from..to }.sortedBy { it.timestampMs }
         val bp = input.bp.filter { it.timestampMs in from..to }.sortedBy { it.timestampMs }

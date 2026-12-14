@@ -257,7 +257,7 @@ fun ReviewScreen(
                 val others = dao.observeSessions().first()
                     // 0.71: compared only with its own kind: a straight cath with procedure sessions, a masturbation
                     // session with sexual ones (a catheter session used to sit in the same trend as ejaculations).
-                    .filter { it.id != d.session.id && it.endTimeMs != null && !com.pulsepointlabs.sarahmonitor.session.SessionKind.synthetic(it.title) &&
+                    .filter { it.id != d.session.id && it.endTimeMs != null && !com.pulsepointlabs.sarahmonitor.session.SessionKind.synthetic(it) &&
                         com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(it.category)?.sexual == true &&
                         com.pulsepointlabs.sarahmonitor.session.Activity.climaxLogic(com.pulsepointlabs.sarahmonitor.session.SessionCategory.of(it.category), com.pulsepointlabs.sarahmonitor.session.SessionDetails.parse(it.details)) == climaxLogic }
                     .take(TRENDS_SESSIONS - 1)
