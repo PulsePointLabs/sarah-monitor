@@ -256,21 +256,69 @@ object Analysis {
                 .put("note", if (ecgSeen) "Re-read from the raw ECG on the home base with the current method." else "No raw ECG in this session, so nothing to re-read."))
 
         // Series for the web pages, thinned to POINTS buckets (average in each; a bucket with no value stays empty).
-        val pelvicT = pelvic.rows.mapNotNull { pelvic.l(it, "timestampMs") }.toLongArray()
-        val pelvicV = pelvic.rows.map { r -> pelvic.d(r, "aboveRestKpa")?.let { it * 7.50062 } } // kPa above rest -> mmHg
+        // 0.71.1 (audit finding 2): pressure goes through the phone's quality rule. Only usable samples make numbers;
+        // a fault (reported problem, displacement, placement, preview) is kept as the raw trace for inspection and
+        // its time is marked with the reason. A pressure-only recording gets its series too.
+        val pelvicRows = pelvic.rows.filter { pelvic.l(it, "timestampMs") != null }
+        val pelvicT = pelvicRows.map { pelvic.l(it, "timestampMs")!! }.toLongArray()
+        val pelvicRaw = pelvicRows.map { r -> pelvic.d(r, "aboveRestKpa")?.let { it * 7.50062 } } // kPa above rest -> mmHg
+        val pelvicQ = pelvicRows.map { r -> com.pulsepointlabs.sarahmonitor.core.PressureQuality.of(pelvic.s(r, "quality")) ?: com.pulsepointlabs.sarahmonitor.core.PressureQuality.Unknown }
+        val pelvicV = pelvicRaw.mapIndexed { i, v -> v?.takeIf { pelvicQ[i].usable } }
+        if (pelvicT.isNotEmpty()) report.put("pressure", pressureSummary(pelvicQ, pelvicT))
         val series = JSONObject()
-        if (t.isNotEmpty()) {
-            val buckets = bucketEdges(t.first(), t.last(), POINTS)
+        val span = listOfNotNull(t.firstOrNull(), pelvicT.firstOrNull()).minOrNull() to listOfNotNull(t.lastOrNull(), pelvicT.lastOrNull()).maxOrNull()
+        if (span.first != null && span.second != null) {
+            val buckets = bucketEdges(span.first!!, span.second!!, POINTS)
             series.put("t", JSONArray(buckets.map { it }))
             fun thin(ts: LongArray, v: List<Double?>) = JSONArray(bucket(ts, v, buckets).map { it?.let { x -> r1(x) } ?: JSONObject.NULL })
             series.put("hr", thin(t, bpm)).put("rmssd", thin(t, col("rmssdMs"))).put("sdnn", thin(t, col("sdnnMs")))
                 .put("stress", thin(t, stress)).put("load", thin(t, col("load"))).put("breaths", thin(t, breaths))
                 .put("breathsReRead", thin(t, reRead.toList())).put("breathsChest", thin(t, chest.toList())).put("motion", thin(t, col("motionMg")))
-            if (pelvicT.isNotEmpty()) series.put("pelvic", thin(pelvicT, pelvicV))
+            if (pelvicT.isNotEmpty()) {
+                series.put("pelvic", thin(pelvicT, pelvicV))
+                    .put("pelvicMin", JSONArray(bucketBy(pelvicT, pelvicV, buckets) { it.min() }.map { it?.let { x -> r1(x) } ?: JSONObject.NULL }))
+                    .put("pelvicMax", JSONArray(bucketBy(pelvicT, pelvicV, buckets) { it.max() }.map { it?.let { x -> r1(x) } ?: JSONObject.NULL }))
+                    .put("pelvicRaw", thin(pelvicT, pelvicRaw))
+                    .put("pelvicExcluded", JSONArray(excludedReasons(pelvicT, pelvicQ, buckets).map { it ?: JSONObject.NULL }))
+            }
         }
         File(folder, "report.json").writeText(report.toString(2))
         File(folder, "series.json").writeText(series.toString())
         return report
+    }
+
+    /** How much pressure was usable, and why the rest wasn't (by the phone's quality names). Pure; unit-tested. */
+    fun pressureSummary(q: List<com.pulsepointlabs.sarahmonitor.core.PressureQuality>, ts: LongArray): JSONObject {
+        val usable = q.count { it.usable }
+        return JSONObject().put("samples", q.size).put("usableSamples", usable)
+            .put("usablePct", if (q.isEmpty()) null else r1(usable * 100.0 / q.size))
+            .put("excluded", JSONObject().apply { q.filter { !it.usable }.groupingBy { it }.eachCount().forEach { (k, n) -> put(k.label, n) } })
+            .put("firstMs", ts.firstOrNull()).put("lastMs", ts.lastOrNull())
+    }
+
+    /** Per bucket: null when it holds usable pressure or none, else the reason most of its samples weren't usable. */
+    fun excludedReasons(ts: LongArray, q: List<com.pulsepointlabs.sarahmonitor.core.PressureQuality>, edges: List<Long>): List<String?> {
+        val bad = Array(edges.size) { HashMap<String, Int>() }; val good = IntArray(edges.size)
+        var b = 0
+        for (i in ts.indices) {
+            if (ts[i] < edges.first()) continue
+            while (b + 1 < edges.size && ts[i] >= edges[b + 1]) b++
+            if (q[i].usable) good[b]++ else bad[b].merge(q[i].label, 1, Int::plus)
+        }
+        return edges.indices.map { if (good[it] > 0 || bad[it].isEmpty()) null else bad[it].maxByOrNull { e -> e.value }!!.key }
+    }
+
+    /** Like [bucket], with [f] in place of the average (min, max). */
+    fun bucketBy(ts: LongArray, v: List<Double?>, edges: List<Long>, f: (List<Double>) -> Double): List<Double?> {
+        val vals = Array(edges.size) { ArrayList<Double>() }
+        var b = 0
+        for (i in ts.indices) {
+            val x = v.getOrNull(i) ?: continue
+            if (x.isNaN() || ts[i] < edges.first()) continue
+            while (b + 1 < edges.size && ts[i] >= edges[b + 1]) b++
+            vals[b] += x
+        }
+        return vals.map { if (it.isEmpty()) null else f(it) }
     }
 
     /** [n] evenly spaced bucket start times from [from] to [to]. */

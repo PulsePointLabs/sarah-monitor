@@ -333,6 +333,13 @@
     }
   }
 
+  /** The pressure chart's subtitle: what share was usable, and why the rest wasn't. */
+  function pressureUnit(p) {
+    if (!p || !ok(p.samples)) return 'mmHg above resting';
+    const why = Object.keys(p.excluded || {}).map((k) => k.toLowerCase() + ' ' + p.excluded[k]).join(', ');
+    return 'mmHg above resting · ' + (p.usableSamples === 0 ? 'no usable pressure' : p.usablePct + '% usable') + (why ? ' · not usable: ' + why + ' samples' : '');
+  }
+
   function renderSession(d, back) {
     const s = d.session || {};
     const rep = d.report || {};
@@ -402,6 +409,8 @@
       view: full.slice(), stack: [], cursor: null, pinned: null, sel: null, drag: null, touch: null,
       gap: Math.max(medDt * 6, 20000), charts: [],
     };
+    // The raw trace only where the phone marked pressure not usable (elsewhere the usable line is the reading).
+    if (Array.isArray(ser.pelvicRaw) && Array.isArray(ser.pelvicExcluded)) ser.pelvicRawExcluded = ser.pelvicRaw.map((v, i) => (ser.pelvicExcluded[i] ? v : null));
     const arr = (k) => (Array.isArray(ser[k]) && ser[k].length === t.length ? ser[k] : null);
     const has = (k) => { const a = arr(k); return !!a && a.some(ok); };
 
@@ -414,7 +423,11 @@
         { k: 'breaths', label: 'Recorded live', color: C.breaths }, { k: 'breathsReRead', label: 'Re-read on PC', color: C.breathsReRead, dash: true },
         { k: 'breathsChest', label: 'Chest motion (check)', color: C.breathsChest, dash: true }] },
       { title: 'Load', unit: '0–100, body stress score', h: 170, hp: 140, yLo: 0, series: [{ k: 'load', label: 'Load', color: C.load }] },
-      { title: 'Pelvic pressure', unit: 'mmHg above resting', h: 180, hp: 150, yLo: 0, series: [{ k: 'pelvic', label: 'Pelvic pressure', color: C.pelvic }] },
+      // 0.71.1: only usable pressure is plotted as a reading (signed axis: below rest shows); the bucket's low and high
+      // keep short squeezes visible; time the phone marked not usable shows its raw trace dashed, with the reason.
+      { title: 'Pelvic pressure', unit: pressureUnit(rep.pressure), h: 180, hp: 150, legend: true, excluded: 'pelvicExcluded', series: [
+        { k: 'pelvic', label: 'Usable pressure (average)', color: C.pelvic }, { k: 'pelvicMin', label: 'Low', color: C.pelvic, dash: true, w: 0.8 },
+        { k: 'pelvicMax', label: 'High', color: C.pelvic, dash: true, w: 0.8 }, { k: 'pelvicRawExcluded', label: 'Raw signal, not usable (for inspection)', color: '#9ca3af', dash: true }] },
     ];
     const chartsEl = h('div', { class: 'charts' });
     defs.forEach((def) => {
@@ -654,6 +667,12 @@
           ctx.fillRect(xa, Tp, xb - xa, ph);
         }
       });
+      // 0.71.1: time the phone marked not usable (pressure): shaded, so a dashed raw trace never reads as a reading.
+      const exc = c.def.excluded && Array.isArray(ser[c.def.excluded]) ? ser[c.def.excluded] : null;
+      if (exc) {
+        ctx.fillStyle = 'rgba(156,163,175,0.12)';
+        for (let i = i0; i <= i1; i++) if (exc[i]) { const xa = X(c, t[i]), xb = X(c, t[Math.min(i + 1, t.length - 1)] || t[i]); ctx.fillRect(xa, Tp, Math.max(1, xb - xa), ph); }
+      }
       // threshold
       if (c.def.threshold) {
         const y = Math.round(Y(c.def.threshold.v)) + 0.5;

@@ -13,6 +13,8 @@ sourceSets {
                 "com/pulsepointlabs/sarahmonitor/core/BodySignals.kt",
                 "com/pulsepointlabs/sarahmonitor/core/BodyMotion.kt",
                 "com/pulsepointlabs/sarahmonitor/core/ReadingTrend.kt",
+                // 0.71.1: the PC judges pressure quality by the phone's own rule (audit finding 2).
+                "com/pulsepointlabs/sarahmonitor/core/PressureQuality.kt",
                 "com/pulsepointlabs/sarahmonitor/hrv/Hrv.kt"
             )
         }
