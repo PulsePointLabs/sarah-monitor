@@ -44,7 +44,8 @@ class SessionReportTest {
         val mark = MarkerEntity("m1", "s", firstPulse + 23_000L, "orgasm", "Orgasm", "I'm cumming", snapshot = """{"climax_status":"confirmed"}""")
         val near = MarkerEntity("m0", "s", t0 + 900_000L, "near", "Near climax", "near climax", snapshot = """{"voice":{"raw":"Sarah, near climax","measures":{"erection_ehs":4}}}""")
         val session = SessionEntity("s", "t", t0, t0 + s * 1000L, category = "Masturbation", details = """{"post":{"outcome":"Climax with ejaculation","ejac_volume":"Moderate","ejac_force":"Strong spurts"}}""")
-        return SessionData(session, hr, emptyList(), pelvic, listOf(near, mark), emptyList(), emptyList(), false) to firstPulse
+        val start = MarkerEntity("ms", "s", t0 + 300_000L, "stimulation", "Stimulation", "starting")
+        return SessionData(session, hr, emptyList(), pelvic, listOf(start, near, mark), emptyList(), emptyList(), false) to firstPulse
     }
 
     @Test fun buildsAndTheClimaxFromTheBody() {

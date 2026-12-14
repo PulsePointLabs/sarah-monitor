@@ -9,7 +9,7 @@ import kotlin.math.roundToInt
 /** Where the body appears to be in the response cycle. A read of the signals, not a diagnosis. */
 enum class ResponsePhase(val label: String, val blurb: String) {
     Baseline("Baseline", "Near resting levels"),
-    Warming("Warming up", "Early lift above baseline"),
+    Warming("HR rising", "Heart rate above resting; not a sexual phase on its own"),
     Building("Building", "Heart rate climbing with arousal"),
     Plateau("Plateau", "Elevated and holding steady"),
     Approaching("Approaching climax", "Signals converging toward threshold"),
@@ -152,6 +152,8 @@ data class ResponseState(
     val restSource: String? = null,
     /** Climax detection is on (a sexual activity is part of this session). */
     val climaxLogic: Boolean = true,
+    /** He said he started (or stroking/pelvic signals showed it): sexual phases and builds are allowed. */
+    val started: Boolean = false,
     /** Each signal family's vote toward climax (0–100), for the ones connected. */
     val votes: Map<String, Int> = emptyMap(),
     /** The families voting 50+ right now ("which signals agree"). */
@@ -251,6 +253,13 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
     private var strokeAt = 0L
     /** Off when the session has no sexual activity (a procedure): no climax detection, prompt or phase. */
     private var climaxLogic = true
+    /**
+     * 0.71.1 (audit finding 7): when he said stimulation started (or arousal, plateau, near, a climax). Until then, or
+     * until the body shows it on its own (stroking, pelvic pulses, a hold), a rising heart rate is only "HR rising":
+     * no Building, Plateau or Approaching, no numbered build. On Dec 13 at 2:03 PM a build opened while he was up
+     * picking a video and hadn't touched himself, and Sarah narrated a session that hadn't begun.
+     */
+    private var stimulationAt: Long? = null
     @Synchronized fun setClimaxLogic(on: Boolean) {
         climaxLogic = on
         if (!on) { candidate = null; openBuild = null; if (phase != ResponsePhase.Baseline && phase != ResponsePhase.Warming) phase = ResponsePhase.Baseline }
@@ -275,6 +284,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         capturedRest = null; baselineLow = null; restSource = null; renewSince = null; postureLift = 0.0
         toneKpa = null; toneAt = 0L; pelvicPulses = emptyList(); expTrain = null; lastExpulsion = null; expStartingAt = 0L
         breath = null; breathAt = 0L; chest = null; chestAt = 0L; breathEvidence.reset(); stroke = null; strokeAt = 0L; restRmssdValues.clear(); restBreathValues.clear()
+        stimulationAt = null
         timeline.clear(); state = ResponseState()
     }
 
@@ -432,6 +442,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
      */
     @Synchronized
     fun onMarker(t: Long, types: Set<String>) {
+        if (types.any { it in STARTED }) stimulationAt = stimulationAt ?: t
         val inRefractory = refractoryUntil?.let { t < it } == true
         if ("orgasm" in types || "ejaculation" in types) {
             if (inRefractory || (climaxAt != null && t - climaxAt!! <= 60_000L)) return  // the same climax, described again
@@ -660,6 +671,12 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         if (minutes < 5 && confirmations < 3) approach = min(approach, 50.0)
         // The expulsion pattern: straight to the top.
         if ((expulsion != null || starting) && !refractory && climaxLogic) approach = 100.0
+        // Not started (his word or the body's own sexual signals): heart rate alone can't climb the meter.
+        // Voluntary squeezes (a Kegel, a test contraction while seating the probe) are not a start: only stroking or the
+        // climax pulse patterns count on their own.
+        val corroborated = st?.stroking == true || train != null || expulsion != null || starting
+        val started = stimulationAt != null || corroborated
+        if (!started) approach = min(approach, UNSTARTED_CAP)
         // Fast up (about a second), slow down (about 8 s): it used to lag ~8 s, as long as expulsion lasts.
         val target = approach.coerceIn(0.0, 100.0)
         approachSmooth = approachSmooth?.let { prev -> prev + (if (target > prev) 0.5 else 0.12) * (target - prev) } ?: target
@@ -674,7 +691,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         // Climax signature → candidate for the user to confirm. One detected climax per 15 minutes at most (a
         // detector that found three in one session was counting aftershocks), and none in the refractory period.
         val candidateOk = !refractory && (lastCandidateAt == null || t - lastCandidateAt!! > CANDIDATE_GAP_MS) && (climaxAt == null || t - climaxAt!! > 90_000L)
-        if (!climaxLogic) candidate = candidate?.takeIf { it.confidence == "voice" }
+        if (!climaxLogic || !started) candidate = candidate?.takeIf { it.confidence == "voice" }
         else if (expulsion != null && candidateOk) {
             lastCandidateAt = t
             candidate = ClimaxCandidate(expulsion.firstPulseMs, "probable",
@@ -696,8 +713,9 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         // Phase.
         val inClimax = climaxAt != null && t - climaxAt!! < 45_000L
         val afterClimax = climaxAt != null && !inClimax
-        if (!climaxLogic) {
-            // No sex or masturbation in this session: no sexual phases, only resting vs heart rate up.
+        if (!climaxLogic || !started) {
+            // No sex or masturbation in this session, or it hasn't started yet: no sexual phases, only resting vs
+            // heart rate up.
             setPhase(if (delta != null && delta >= 6) ResponsePhase.Warming else ResponsePhase.Baseline, t)
         } else when {
             inClimax -> setPhase(ResponsePhase.Climax, t)
@@ -774,7 +792,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         // climbing again (between stacked builds HR can stay well up).
         if (!buildArmed && hrNow != null && (hrNow <= (closedAtHr ?: 0.0) - 4 || (t - closedAt >= 60_000L && slope > 1.0))) buildArmed = true
         if (o == null) {
-            if (climaxLogic && buildArmed && (approachI >= BUILD_OPEN && climbing || risingEnough) && !refractory && climaxAt == null && !moving) {
+            if (climaxLogic && started && buildArmed && (approachI >= BUILD_OPEN && climbing || risingEnough) && !refractory && climaxAt == null && !moving) {
                 openBuild = startBuild(t, approachI); buildMaxHr = hrNow
             }
         } else {
@@ -829,7 +847,7 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
             peakHr = recentPeak, confirmations = confirmations, breathsPerMin = breaths, motionMg = motionMg, emgPct = emg,
             candidate = candidate, timeline = timeline.toList(), sessionStartMs = start, learned = profile.learned,
             sinceClimaxS = firstClimaxAt?.let { ((t - it) / 1000).toInt() }, refractory = refractory, moving = moving,
-            restSource = restSource, climaxLogic = climaxLogic,
+            restSource = restSource, climaxLogic = climaxLogic, started = started,
             votes = votes.mapValues { (it.value * 100).roundToInt() }, agreeing = agreeing, stackVsLast = stackVsLast,
             toneKpa = tone, expulsion = (expulsion != null || starting) && !refractory, stroking = st?.stroking, strokesPerMin = st?.perMin,
             breathHold = br?.holding == true, breathShallow = br?.shallow == true, breathSource = breathBest?.source, breathFastConfirmed = breathFastConfirmed,
@@ -848,6 +866,10 @@ class ArousalEngine(private var profile: PersonalProfile = PersonalProfile()) {
         /** How much each other family counts, relative to each other (shared out over the other 65). */
         val FAMILY_WEIGHTS = mapOf("HRV" to 20.0, "pelvic tone" to 18.0, "pelvic pulses" to 12.0, "EMG" to 10.0, "breathing" to 12.0, "stroking" to 8.0)
         private val GOING_AGAIN = setOf("near", "arousal", "plateau")
+        /** Marks that mean the sexual part has begun (his word, not the detector's). */
+        val STARTED = setOf("stimulation", "arousal", "plateau", "near", "orgasm", "ejaculation")
+        /** Before he's started, the approach meter stays in the low range whatever the heart does. */
+        const val UNSTARTED_CAP = 30.0
         /** A near-climax build opens at this approach (or on a held share of his climax rise). */
         const val BUILD_OPEN = 45
     }

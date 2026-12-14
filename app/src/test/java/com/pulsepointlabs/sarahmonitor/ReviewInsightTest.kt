@@ -31,7 +31,7 @@ class ReviewInsightTest {
             repeat(90) { i -> val f = i / 90.0; add(117 - 40 * f, 11 + 25 * f, max(15.0, 86 - 70 * f).toInt()) } // drop 1.5 min
             repeat(150) { add(76.0 + (it % 2), 38.0, 18) }                                                       // rest 2.5 min
         }
-        val markers = listOf(MarkerEntity("m1", "s", climaxAt.single() + 5_000L, "orgasm", "Orgasm"))
+        val markers = listOf(MarkerEntity("m0", "s", t0 + 480_000L, "stimulation", "Stimulation"), MarkerEntity("m1", "s", climaxAt.single() + 5_000L, "orgasm", "Orgasm"))
         return SessionData(SessionEntity("s", "Test", t0, t, category = "Masturbation"), hr, emptyList(), emptyList(), markers, emptyList(), emptyList(), false)
     }
 

@@ -22,6 +22,7 @@ class ArousalEngineTest {
         val e = ArousalEngine()
         run(e, 0, 240, { 66 })
         assertEquals(ResponsePhase.Baseline, e.current().phase)
+        e.onMarker(240_000L, setOf("stimulation"))  // 0.71.1: he says he's started
         // Build: +40 bpm over 6 minutes, HRV compressing.
         val build = run(e, 240, 600, { s -> 66 + ((s - 240) / 9).coerceAtMost(40) }, { s -> (45.0 - (s - 240) / 12.0).coerceAtLeast(14.0) })
         assertTrue(build.any { it.phase == ResponsePhase.Building })
@@ -55,6 +56,7 @@ class ArousalEngineTest {
     fun nearClimaxBuildIsCountedWhenItEasesOff() {
         val e = ArousalEngine()
         run(e, 0, 400, { 64 })
+        e.onMarker(400_000L, setOf("stimulation"))
         run(e, 400, 700, { s -> 64 + ((s - 400) / 8).coerceAtMost(36) }, { s -> (45.0 - (s - 400) / 10.0).coerceAtLeast(12.0) })
         var count = 0
         val near = (700 until 820).map { s ->

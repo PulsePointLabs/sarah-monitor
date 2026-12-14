@@ -21,6 +21,7 @@ class ClimaxSignatureTest {
     private fun run(e: ArousalEngine, onSample: (Long) -> Unit = {}): Long {
         val (pt, pv, first) = PelvicFixtures.climax()
         val live = LivePelvicSignal()
+        e.onMarker(0L, setOf("stimulation"))  // 0.71.1: he's started (a climax read needs that or stroking)
         var hrNext = 0L
         val end = offset + pt.last()
         var pi = 0
