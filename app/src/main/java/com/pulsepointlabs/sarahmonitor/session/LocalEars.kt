@@ -393,11 +393,13 @@ class LocalEars(
         var stopHeldMs = 0                    // 0.70.2: how long what he's said has ended on "stop listening" / "never mind"
         val external = route.external
         com.pulsepointlabs.sarahmonitor.session.BodySounds.setSource(external, route.label)
-        fun begin(from: Long, text: String, quietly: Boolean = false) {
+        // 0.71.1: [how] and [heard] are for the log only (what woke her, and the words at that moment): Dec 13 had four
+        // lines cut off as "she heard her name" with nothing heard, and there was no telling which path did it.
+        fun begin(from: Long, text: String, quietly: Boolean = false, how: String = "name", heard: String = text) {
             capturing = maxOf(0L, from - LEAD_IN); partFrom = capturing!!; captureText = StringBuilder(text); partialNow = ""; captureWords = mutableListOf()
             wordsSeen = wordCount(text); wordlessMs = 0; noteLoud = -100.0; ended = null
             silent = quietly
-            com.pulsepointlabs.sarahmonitor.core.DiagLog.add("listen", if (quietly) "note started (no name)" else "wake", "heard" to text.take(60))
+            com.pulsepointlabs.sarahmonitor.core.DiagLog.add("listen", if (quietly) "note started (no name)" else "wake", "how" to how, "heard" to heard.take(60))
             if (!quietly) onWake(text)
         }
         val ownId = rec.audioSessionId
@@ -445,7 +447,9 @@ class LocalEars(
                 // Sarah just asked him something: the next thing he says is the answer, no name needed.
                 if (capturing == null && answerUntil > 0) {
                     if (System.currentTimeMillis() > answerUntil) answerUntil = 0
-                    else if (speaking && quietMs == 0) { answerUntil = 0; answering = true; begin(onsetSample, "") }
+                    // 0.71.1: never while she's talking. Her own voice in the mic (open-ear headphones leak) counted as
+                    // his answer and cut her off mid-line, logged as "she heard her name" with nothing heard.
+                    else if (speaking && quietMs == 0 && nameOnlyAllowed()) { answerUntil = 0; answering = true; begin(onsetSample, "", how = "answer to her question") }
                 }
                 // Between notes, the name-only recogniser listens too: it catches a "Sarah" the full one misheard.
                 val nameOk = nameOnlyAllowed()
@@ -468,7 +472,7 @@ class LocalEars(
                     val fullHears = JSONObject(recognizer.partialResult).optString("partial")
                     if (grammarSaidName && startsWithWake(fullHears) && !otherSpeech(fullHears)) {
                         if (utteranceStart == null) utteranceStart = onsetSample
-                        begin(utteranceStart ?: onsetSample, "")
+                        begin(utteranceStart ?: onsetSample, "", how = "name (both recognizers)", heard = fullHears)
                         wakeOnly.reset(); nameHits = 0; grammarNameAt = 0L; grammarSaidName = false
                     } else if (wFinal) { wakeOnly.reset(); nameHits = 0 }
                 }
@@ -507,7 +511,7 @@ class LocalEars(
                         if (partial.isNotBlank() && utteranceStart == null) utteranceStart = onsetSample
                         // Heard "Sarah" (both recognisers agree): react now, not when the sentence is over. A second
                         // "Sarah" inside the same note is just part of it (never a second listen).
-                        if (wakeAgreed(partial, grammarVouches, grammarSaidName)) { begin(utteranceStart ?: onsetSample, ""); grammarNameAt = 0L }
+                        if (wakeAgreed(partial, grammarVouches, grammarSaidName)) { begin(utteranceStart ?: onsetSample, "", how = "name (partial)", heard = partial); grammarNameAt = 0L }
                         // Always listening: him talking, up close, in real words, starts a note (no tone, nothing paused).
                         else if (ambientOk() && ambientStarts(partial, loudest - noiseFloor)) begin(utteranceStart ?: onsetSample, "", quietly = true)
                     }
