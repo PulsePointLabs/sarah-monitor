@@ -89,9 +89,16 @@ class Archive(val root: File) {
     @Synchronized
     fun commit(id: String, manifest: JSONObject): Committed {
         requireId(id)
-        val missing = need(id, manifest).filter { name -> !File(File(stagingDir, id), name).exists() }
-        if (missing.isNotEmpty()) throw Missing(missing)
         val wanted = files(manifest)
+        // 0.71.1 (audit finding 9): a staged file only counts if its bytes match this manifest's hash. A stale file
+        // from an earlier revision or a delayed retry used to be accepted just for existing. A mismatch is thrown away
+        // and asked for again; nothing moves until every incoming file checks out.
+        val stagedDir = File(stagingDir, id)
+        val wantedSha = wanted.toMap()
+        val stale = stagedDir.listFiles()?.filter { f -> wantedSha[f.name]?.let { !sha256(f).equals(it, ignoreCase = true) } ?: false }.orEmpty()
+        stale.forEach { it.delete() }
+        val missing = need(id, manifest).filter { name -> !File(stagedDir, name).exists() }
+        if (missing.isNotEmpty()) throw Missing(missing)
         val startMs = manifest.optLong("startMs", 0L).takeIf { it > 0 } ?: System.currentTimeMillis()
         val folder = index[id] ?: File(sessionsDir, folderName(id, startMs))
         folder.mkdirs()
@@ -115,7 +122,9 @@ class Archive(val root: File) {
         val revision = if (oldManifest == null) 1 else if (changed.isEmpty()) oldRev else oldRev + 1
         val out = JSONObject(manifest.toString())
             .put("sessionId", id).put("revision", revision).put("committedAt", System.currentTimeMillis())
-        File(folder, "manifest.json").writeText(out.toString(2))
+        // Written whole, then swapped in, so a crash mid-write never leaves a half manifest.
+        val tmp = File(folder, "manifest.json.tmp"); tmp.writeText(out.toString(2))
+        java.nio.file.Files.move(tmp.toPath(), File(folder, "manifest.json").toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         index[id] = folder
         return Committed(revision, folder, changed)
     }
