@@ -196,14 +196,21 @@ object HomeBase {
         } finally { dir.deleteRecursively() }
     }
 
+    /** One conversation line as the PC keeps it (the wire format of /v1/memory). */
+    internal fun memoryJson(l: SarahMemory.Line): JSONObject = JSONObject().put("t", l.t).put("who", l.who).put("text", l.forSarah()).put("tag", l.tag ?: "")
+        .apply { if (l.photos.isNotEmpty()) put("photos", JSONArray(l.photos)) }
+
+    /** A line the PC sent back on restore. */
+    internal fun memoryLine(o: JSONObject): SarahMemory.Line = SarahMemory.Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null },
+        o.optJSONArray("photos")?.let { ph -> (0 until ph.length()).map { ph.getString(it) } } ?: emptyList())
+
     private fun pushMemory() {
         val p = prefs ?: return
         var since = p.getLong("memory_t", 0L)
         while (true) {
             val lines = SarahMemory.between(since + 1, Long.MAX_VALUE).take(400)
             if (lines.isEmpty()) return
-            val a = JSONArray(lines.map { JSONObject().put("t", it.t).put("who", it.who).put("text", it.forSarah()).put("tag", it.tag ?: "")
-                .apply { if (it.photos.isNotEmpty()) put("photos", JSONArray(it.photos)) } })
+            val a = JSONArray(lines.map(::memoryJson))
             post("/v1/memory", JSONObject().put("lines", a))
             since = lines.last().t
             p.edit().putLong("memory_t", since).apply()
@@ -264,10 +271,7 @@ object HomeBase {
         prefs?.edit()?.putStringSet("photos_sent", HashSet(sent))?.apply()
         val from = System.currentTimeMillis() - 90 * 86_400_000L
         val a = JSONObject(get("/v1/memory?from=$from", slow)).optJSONArray("lines") ?: JSONArray()
-        com.pulsepointlabs.sarahmonitor.response.SarahMemory.restore((0 until a.length()).map { a.getJSONObject(it) }.map { o ->
-            com.pulsepointlabs.sarahmonitor.response.SarahMemory.Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null },
-                o.optJSONArray("photos")?.let { ph -> (0 until ph.length()).map { ph.getString(it) } } ?: emptyList())
-        })
+        com.pulsepointlabs.sarahmonitor.response.SarahMemory.restore((0 until a.length()).map { memoryLine(a.getJSONObject(it)) })
     }
 
     /** 0.54: the strap log, a file a day, each sent again whenever it has grown. */

@@ -73,7 +73,9 @@ object SarahMemory {
         val kept = if (who == "sarah") com.pulsepointlabs.sarahmonitor.audio.LiveSlots.now(text) else text
         // Where his readings were when it was said (only for something said just now, not a line filed late).
         val vitals = if (kotlin.math.abs(System.currentTimeMillis() - t) < 120_000L) MomentVitals.now() else null
-        val line = Line(t, who, kept.take(4_000), tag, photos, via, replyTo, vitals)
+        // 0.71.1: kept whole. A cap of 4,000 characters cut his Dec 13 1:14 AM voice note (5,601) and she never saw
+        // the end. Long text is trimmed only where a prompt is put together, never in what's stored or synced.
+        val line = Line(t, who, kept, tag, photos, via, replyTo, vitals)
         // Kept in time order (a note can be filed a moment after a later line was added).
         if (lines.isEmpty() || lines.last().t <= t) lines.addLast(line)
         else lines.add(lines.indexOfLast { it.t <= t } + 1, line)
@@ -146,6 +148,10 @@ object SarahMemory {
     /** Everything said between [fromMs] and [toMs] (for looking back over a stretch of time). */
     @Synchronized
     fun between(fromMs: Long, toMs: Long): List<Line> = lines.filter { it.t in fromMs..toMs }
+
+    /** Tests: forget what's loaded, so the next [load] reads the file again (a reopen). */
+    @Synchronized
+    internal fun closeForTest() { file = null; lines.clear() }
 
     /** When they last talked (either of them), or null if never. */
     @Synchronized
@@ -577,15 +583,18 @@ Box only what you can actually see; one box per structure, snug to its visible o
             }
             // So she doesn't open the same way twice in a row.
             .put("your_last_replies", JSONArray(SarahMemory.recent(40).filter { it.who == "sarah" }.takeLast(6).map { it.text }))
-            .put("recent_conversation", JSONArray().apply {
-                SarahMemory.recent(30).forEach { l ->
-                    put(JSONObject().put("minutes_ago", ago(l.t))
-                        .put("when", Instant.ofEpochMilli(l.t).atZone(zone).format(clock))
-                        .put(if (l.who == "sarah") "sarah" else "ben", l.forSarah())
-                        .apply { l.tag?.let { put("filed_as", it) } }
-                        .apply { l.replyTo?.let(byTime::get)?.let { put("in_reply_to", (if (it.who == "sarah") "your message: " else "his message: ") + it.forSarah().take(160)) } })
-                }
-            })
+            .put("recent_conversation", conversationJson(SarahMemory.recent(30), byTime, now, zone))
+    }
+
+    /** The recent conversation as each reply sees it: every line in his and her own words, whole. */
+    internal fun conversationJson(lines: List<SarahMemory.Line>, byTime: Map<Long, SarahMemory.Line>, now: Long, zone: ZoneId): JSONArray = JSONArray().apply {
+        lines.forEach { l ->
+            put(JSONObject().put("minutes_ago", ((now - l.t) / 6_000L) / 10.0)
+                .put("when", Instant.ofEpochMilli(l.t).atZone(zone).format(clock))
+                .put(if (l.who == "sarah") "sarah" else "ben", l.forSarah())
+                .apply { l.tag?.let { put("filed_as", it) } }
+                .apply { l.replyTo?.let(byTime::get)?.let { put("in_reply_to", (if (it.who == "sarah") "your message: " else "his message: ") + it.forSarah().take(160)) } })
+        }
     }
 
     val SYSTEM = """
