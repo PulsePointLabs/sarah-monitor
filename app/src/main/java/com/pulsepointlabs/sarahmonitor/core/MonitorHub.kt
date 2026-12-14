@@ -681,6 +681,7 @@ object MonitorHub {
                     )
                 )
                 if (added > 0) _lastLiveBpAt.value = System.currentTimeMillis()
+                DiagLog.add("cuff", if (added > 0) "reading saved" else "reading already on file", "taken" to java.time.Instant.ofEpochMilli(reading.timestampMs).toString())
             }
         }
         // New BP and glucose readings (cuff, Health Connect, share-to-app, manual) go to the live alerts.

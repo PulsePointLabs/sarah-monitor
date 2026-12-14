@@ -149,7 +149,7 @@ class RealtimeTranscriber(private val context: android.content.Context) {
 
     fun start(
         apiKey: String, existingText: String, onText: (String) -> Unit, onStatus: (String) -> Unit, onLevel: (Float) -> Unit, onError: (String) -> Unit,
-        onAutoStop: () -> Unit = {}, onQuiet: (Int?) -> Unit = {}
+        onAutoStop: () -> Unit = {}, onQuiet: (Int?) -> Unit = {}, minAutoStopMs: Int = 0
     ) {
         stop()
         this.onQuiet = onQuiet
@@ -158,7 +158,7 @@ class RealtimeTranscriber(private val context: android.content.Context) {
         this.onAutoStop = onAutoStop
         synchronized(speechStarts) { speechStarts.clear() }
         itemStart.clear(); lastSpeechEndAudioMs = null
-        autoStopMs = (VoiceSettings.autoStopSeconds(context) * 1000).toInt()
+        autoStopMs = (VoiceSettings.autoStopSeconds(context) * 1000).toInt().let { if (it > 0) maxOf(it, minAutoStopMs) else it }
         peakDb = -120.0
         this.onText = onText; this.onStatus = onStatus; this.onLevel = onLevel; this.onError = onError
         assembler = TranscriptAssembler(existingText)

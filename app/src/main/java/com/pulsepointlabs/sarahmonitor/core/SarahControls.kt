@@ -110,6 +110,10 @@ object SarahControls {
             add(Control("feedback_style", "My feedback style", Kind.Choice, options = CoachMode.entries.map { it.name },
                 note = CoachMode.entries.joinToString(", ") { "${it.name} = ${it.label}" },
                 get = { ResponseSettings.mode.value.name }, set = { _, v -> ResponseSettings.setMode(CoachMode.valueOf(v)) }))
+            add(Control("reply_length", "My reply length", Kind.Choice, options = com.pulsepointlabs.sarahmonitor.response.SarahPersonality.Length.entries.map { it.name },
+                note = "how long her replies run: " + com.pulsepointlabs.sarahmonitor.response.SarahPersonality.Length.entries.joinToString(", ") { "${it.name} = ${it.blurb.lowercase()}" },
+                get = { com.pulsepointlabs.sarahmonitor.response.SarahPersonality.length.value.name },
+                set = { _, v -> com.pulsepointlabs.sarahmonitor.response.SarahPersonality.setLength(com.pulsepointlabs.sarahmonitor.response.SarahPersonality.Length.valueOf(v)) }))
             add(Control("check_in_seconds", "Time between check-ins", Kind.Number, 20, 300, note = "seconds",
                 get = { ResponseSettings.cadenceS.value.toString() }, set = { _, v -> ResponseSettings.setCadence(v.toInt()) }))
             add(Control("stress_announce", "Stress announcements", Kind.Toggle, note = "saying when stress rises or eases",
@@ -276,7 +280,13 @@ object SarahControls {
         take(Regex("\\brelax\\w* (?:cues?|coaching|tips?|prompts?|reminders?|suggestions?)\\b|\\bbreathing (?:cues?|coaching|prompts?|reminders?)\\b"), "stress_relax")
         // Alerts and the beep: "mute the alerts", "turn off the alerts", "alerts back on", "turn the beep off".
         take(Regex("\\b(?:alerts|alarms)\\b"), "alerts", maxWords = 9)
-        take(Regex("\\b(?:the |my )?(?:heart ?beat )?(?:beep|beeps|beeping|heart ?beat sound)\\b"), "heartbeat_beep", maxWords = 9)
+        // 0.71.1: "turn off all sounds" (Dec 8) was filed as a note: every sound the app makes on its own goes quiet.
+        if (Regex("\\b(?:all (?:the |of the |your |my )?(?:sounds?|noises?|audio)|every (?:sound|noise)|all (?:the )?beeps and alerts)\\b").containsMatchIn(rest) && words <= 12) {
+            listOf("alerts", "heartbeat_beep", "stress_announce", "stress_relax").forEach { found += Change(it, onOff(dir)) }
+            rest = " "
+        }
+        // "Turn off heartbeat beat" (Dec 8, a mishearing of beep) is the beep too.
+        take(Regex("\\b(?:the |my )?(?:heart ?beat )?(?:beep|beeps|beeping|heart ?beat sound)\\b|\\bheart ?beat beat\\b|^(?:turn|switch) (?:off|on) (?:the )?heart ?beat$|^(?:turn|switch) (?:the )?heart ?beat (?:off|on)$"), "heartbeat_beep", maxWords = 9)
         take(Regex("\\balways[- ](?:on )?listening\\b"), "always_listening")
         take(Regex("\\bpop-? ?ups?\\b"), "popups")
         take(Regex("\\b(?:live )?feedback\\b|\\bcheck-? ?ins\\b|\\bcoaching\\b"), "live_feedback")
@@ -290,7 +300,7 @@ object SarahControls {
     fun soundsLikeSetting(command: String): Boolean {
         val c = plain(command)
         if (PROCEDURE.containsMatchIn(c) && !Regex("\\b(?:overlays?|opacity|alerts?|beeps?|your voice|feedback|settings?)\\b").containsMatchIn(c)) return false
-        val thing = Regex("\\b(?:overlays?|opacity|transparen\\w*|see[- ]?through|volume|louder|quieter|softer|mute|unmute|alerts?|alarms?|beeps?|beeping|tones?|pop-? ?ups?|feedback|check-? ?ins?|coaching|listening|microphone|mic|your voice|setting|settings|threshold|limit|stress announcements?|relaxation cues?|hands-? ?free)\\b").containsMatchIn(c)
+        val thing = Regex("\\b(?:replies|reply|responses?|answers?|long form|short form|overlays?|opacity|transparen\\w*|see[- ]?through|volume|louder|quieter|softer|mute|unmute|alerts?|alarms?|beeps?|beeping|tones?|pop-? ?ups?|feedback|check-? ?ins?|coaching|listening|microphone|mic|your voice|setting|settings|threshold|limit|stress announcements?|relaxation cues?|hands-? ?free)\\b").containsMatchIn(c)
         val ask = Regex("^(?:show|hide|turn|switch|set|change|make|put|mute|unmute|silence|raise|lower|bump|increase|decrease|crank|dim|enable|disable|stop|start|use|go|no more|less|more|louder|quieter|softer)\\b|\\b(?:turn|switch|set|change|make|put|mute|unmute|raise|lower|bump|increase|decrease|enable|disable)\\b").containsMatchIn(c)
         return thing && ask
     }
@@ -376,6 +386,7 @@ Reply with JSON only: {"changes":[{"id":"...","value":"..."}],"say":"..."}.
         // Every setting she reads reflects what's saved (each load runs once).
         AudioSettings.load(context); OverlaySettings.load(context); MicRoute.load(context)
         ResponseSettings.load(context); StressVoiceSettings.load(context); HandsFreeSettings.load(context)
+        com.pulsepointlabs.sarahmonitor.response.SarahPersonality.load(context)
         var changes = parseLocal(command) { id -> control(id)?.let { runCatching { it.get() }.getOrNull() } }
         var say: String? = null
         if (changes == null) {

@@ -36,6 +36,16 @@ object SarahPersonality {
         Clinical("Clinical", "Full clinical vocabulary", "Use full clinical and anatomical vocabulary; he's a paramedic and educator and doesn't need it softened.")
     }
 
+    /** 0.71.1: how long her replies run. He asked for it on Dec 13 at 1:20 AM: "long form, short form when applicable". */
+    enum class Length(val label: String, val blurb: String, val prompt: String, val scale: Double) {
+        Natural("Natural", "Longer when it fits, shorter when it doesn't",
+            "Let the moment set the length, like a person would: a line or two for small things and quick notes, a fuller answer when he opens up, tells a story, asks something real, or plainly wants to talk.", 1.25),
+        Short("Short", "A sentence or two, almost always",
+            "Keep replies short: a sentence or two, unless he asks for more.", 0.6),
+        Long("Long", "Fuller replies, more of a conversation",
+            "Give fuller replies: take the time to answer properly and talk with him, while still sounding like a person.", 1.6)
+    }
+
     /** v1's default standing instructions, in his own words. */
     const val DEFAULT_INSTRUCTIONS =
         "When discussing anatomical terms, keep them clinical but do not break the flow with the fact that we are discussing sexual " +
@@ -50,6 +60,7 @@ object SarahPersonality {
     val enabled = MutableStateFlow(true)
     val tone = MutableStateFlow(Tone.WarmClinical)
     val detail = MutableStateFlow(Detail.Balanced)
+    val length = MutableStateFlow(Length.Natural)
     /** A gentle feminine warmth in how she phrases things. */
     val feminineWarmth = MutableStateFlow(true)
     /** In sexual sessions, name anatomy and responses specifically instead of vaguely. */
@@ -74,6 +85,7 @@ object SarahPersonality {
         enabled.value = p.getBoolean("on", true)
         tone.value = runCatching { Tone.valueOf(p.getString("tone", null)!!) }.getOrDefault(Tone.WarmClinical)
         detail.value = runCatching { Detail.valueOf(p.getString("detail", null)!!) }.getOrDefault(Detail.Balanced)
+        length.value = runCatching { Length.valueOf(p.getString("length", null)!!) }.getOrDefault(Length.Natural)
         feminineWarmth.value = p.getBoolean("warmth", true)
         sexualSpecificity.value = p.getBoolean("specific", true)
         sessionStory.value = p.getBoolean("story", true)
@@ -88,6 +100,7 @@ object SarahPersonality {
     fun setEnabled(v: Boolean) { enabled.value = v; edit { putBoolean("on", v) } }
     fun setTone(v: Tone) { tone.value = v; edit { putString("tone", v.name) } }
     fun setDetail(v: Detail) { detail.value = v; edit { putString("detail", v.name) } }
+    fun setLength(v: Length) { length.value = v; edit { putString("length", v.name) } }
     fun setWarmth(v: Boolean) { feminineWarmth.value = v; edit { putBoolean("warmth", v) } }
     fun setSpecific(v: Boolean) { sexualSpecificity.value = v; edit { putBoolean("specific", v) } }
     fun setStory(v: Boolean) { sessionStory.value = v; edit { putBoolean("story", v) } }
@@ -147,11 +160,13 @@ object SarahPersonality {
     fun promptBlock(
         tone: Tone = this.tone.value, detail: Detail = this.detail.value, warmth: Boolean = feminineWarmth.value,
         specific: Boolean = sexualSpecificity.value, story: Boolean = sessionStory.value, tts: Boolean = ttsFriendly.value,
-        instructions: String = this.instructions.value, on: Boolean = enabled.value, useInstr: Boolean = useInstructions.value
+        instructions: String = this.instructions.value, on: Boolean = enabled.value, useInstr: Boolean = useInstructions.value,
+        length: Length = this.length.value
     ): String = if (!on) "" else buildString {
         append("How Ben has tuned your voice (follow this):\n")
         append("- Tone: ").append(tone.prompt).append('\n')
         append("- Detail: ").append(detail.prompt).append('\n')
+        append("- Length: ").append(length.prompt).append('\n')
         append(if (warmth) "- Keep a gentle feminine warmth in how you phrase things.\n" else "- Keep warmth light; friendly but not affectionate.\n")
         if (specific) append("- In sexual sessions, be anatomically specific about what's responding (no vague euphemisms), clinical but in the flow of conversation.\n")
         if (story) append("- Track the arc of the session: connect what he just said to what came before when it means something.\n")

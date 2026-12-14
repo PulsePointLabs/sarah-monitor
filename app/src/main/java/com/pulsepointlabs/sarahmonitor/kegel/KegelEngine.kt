@@ -62,8 +62,13 @@ data class KegelResult(
     val reps: Int,
     val score: Int,
     val avgPctOfRef: Int?,
-    val relaxQualityPct: Int?
-)
+    val relaxQualityPct: Int?,
+    /** 0.71.1: reps the set called for; [reps] is how many he actually did. */
+    val planned: Int = reps
+) {
+    /** "3 of 10 reps" when he stopped early, else "10 reps". */
+    val repsLabel: String get() = if (reps < planned) "$reps of $planned reps" else "$reps reps"
+}
 
 /**
  * Runs a guided set against the clock and scores it from CIVET pressure (above rest, as % of the reference hold;
@@ -195,11 +200,16 @@ class KegelSession(
 
     fun result(nowMs: Long): KegelResult {
         val reps = repScores()
-        val onTargetAvg = if (reps.isEmpty()) 0.0 else reps.map { it.onTargetPct }.average()
+        // 0.71.1: reps he didn't get to count as zero. Dec 10 a set he quit after 3 reps (the app was crashing) scored
+        // 100, because only the reps done were averaged.
+        val planned = steps.maxOf { it.rep }
+        val done = reps.size.coerceAtMost(planned)
+        val share = if (planned == 0) 0.0 else done.toDouble() / planned
+        val onTargetAvg = if (planned == 0) 0.0 else reps.sumOf { it.onTargetPct }.toDouble() / planned
         val relax = if (relaxN == 0) null else relaxGood * 100 / relaxN
-        val score = if (routine == KegelRoutine.Reverse) (relax ?: 0) else ((onTargetAvg * 0.8) + (relax ?: 100) * 0.2).roundToInt()
+        val score = if (routine == KegelRoutine.Reverse) ((relax ?: 0) * share).roundToInt() else ((onTargetAvg * 0.8) + (relax ?: 100) * 0.2 * share).roundToInt()
         val strengths = reps.mapNotNull { it.avgPctOfRef }
-        return KegelResult(nowMs, routine, steps.maxOf { it.rep }, score.coerceIn(0, 100), strengths.takeIf { it.isNotEmpty() }?.average()?.roundToInt(), relax)
+        return KegelResult(nowMs, routine, done, score.coerceIn(0, 100), strengths.takeIf { it.isNotEmpty() }?.average()?.roundToInt(), relax, planned)
     }
 }
 
@@ -238,7 +248,8 @@ object KegelHistory {
                 runCatching {
                     KegelResult(
                         o.getLong("t"), KegelRoutine.valueOf(o.getString("routine")), o.getInt("reps"), o.getInt("score"),
-                        o.optInt("strength", -1).takeIf { it >= 0 }, o.optInt("relax", -1).takeIf { it >= 0 }
+                        o.optInt("strength", -1).takeIf { it >= 0 }, o.optInt("relax", -1).takeIf { it >= 0 },
+                        o.optInt("planned", o.getInt("reps"))
                     )
                 }.getOrNull()
             }
@@ -250,7 +261,7 @@ object KegelHistory {
         results.value = next
         val a = JSONArray()
         next.forEach {
-            a.put(JSONObject().put("t", it.timestampMs).put("routine", it.routine.name).put("reps", it.reps).put("score", it.score)
+            a.put(JSONObject().put("t", it.timestampMs).put("routine", it.routine.name).put("reps", it.reps).put("planned", it.planned).put("score", it.score)
                 .put("strength", it.avgPctOfRef ?: -1).put("relax", it.relaxQualityPct ?: -1))
         }
         c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("results", a.toString()).apply()

@@ -47,6 +47,7 @@ fun SarahPersonalitySection() {
     val on by SarahPersonality.enabled.collectAsState()
     val tone by SarahPersonality.tone.collectAsState()
     val detail by SarahPersonality.detail.collectAsState()
+    val length by SarahPersonality.length.collectAsState()
     val warmth by SarahPersonality.feminineWarmth.collectAsState()
     val specific by SarahPersonality.sexualSpecificity.collectAsState()
     val story by SarahPersonality.sessionStory.collectAsState()
@@ -82,6 +83,11 @@ fun SarahPersonalitySection() {
                 Text("Detail", color = MonitorColors.text, fontSize = 15.sp)
                 ChoiceRow { SarahPersonality.Detail.entries.forEach { d -> ChoiceChip(d.label, d == detail, Pink) { SarahPersonality.setDetail(d) } } }
                 Text(detail.blurb, color = MonitorColors.label, fontSize = 13.sp)
+            }
+            Group {
+                Text("Reply length", color = MonitorColors.text, fontSize = 15.sp)
+                ChoiceRow { SarahPersonality.Length.entries.forEach { l -> ChoiceChip(l.label, l == length, Pink) { SarahPersonality.setLength(l) } } }
+                Text(length.blurb, color = MonitorColors.label, fontSize = 13.sp)
             }
             Group {
                 SettingRow("Feminine warmth", "A gentle feminine touch in how she phrases things") { SettingSwitch(warmth) { SarahPersonality.setWarmth(it) } }

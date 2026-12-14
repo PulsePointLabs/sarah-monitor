@@ -79,7 +79,10 @@ class LiveDictation(private val context: Context, private val scope: CoroutineSc
                 onLevel = { l -> ui { level = l } },
                 onError = { s -> ui { if (listening) { problem = s; listening = false; level = 0f; realtime.stop(); hold(false); status = ""; onDone(text) } } },
                 onAutoStop = { ui { scope.launch { stop()?.let(onDone) } } },
-                onQuiet = { left -> ui { stopsInMs = if (listening) left else null } }
+                onQuiet = { left -> ui { stopsInMs = if (listening) left else null } },
+                // 0.71.1: writing to her is thinking out loud. Three seconds of quiet ended his chat dictation mid-thought
+                // (Dec 13, 12:20 AM, "I was interrupted trying to talk to you in the chat thread"). Send still ends it at once.
+                minAutoStopMs = CHAT_MIN_AUTO_STOP_MS
             )
             mic = realtime.micLabel
         } else {
@@ -188,6 +191,7 @@ class LiveDictation(private val context: Context, private val scope: CoroutineSc
     private fun canTidy() = VoiceSettings.tidyWithClaude(context) && ClaudeText.available
 
     companion object {
+        const val CHAT_MIN_AUTO_STOP_MS = 10_000
         /** Ignores trailing punctuation: when he keeps talking, the end of the earlier part can change ("." → ","). */
         fun stem(t: String) = t.trimEnd { it in ".,…!?;: " }
 

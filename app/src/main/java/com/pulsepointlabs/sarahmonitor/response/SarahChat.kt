@@ -70,7 +70,7 @@ object SarahMemory {
     fun add(who: String, text: String, tag: String? = null, t: Long = System.currentTimeMillis(), photos: List<String> = emptyList(), via: String? = null, replyTo: Long? = null): Line? {
         if (text.isBlank() && photos.isEmpty()) return null
         // 0.70: her readings are written as live slots ({hr}): the line kept (and shown) has the numbers on screen now.
-        val kept = if (who == "sarah") com.pulsepointlabs.sarahmonitor.audio.LiveSlots.now(text) else text
+        val kept = if (who == "sarah") com.pulsepointlabs.sarahmonitor.audio.SpokenText.noToolMarkup(com.pulsepointlabs.sarahmonitor.audio.LiveSlots.now(text)) else text
         // Where his readings were when it was said (only for something said just now, not a line filed late).
         val vitals = if (kotlin.math.abs(System.currentTimeMillis() - t) < 120_000L) MomentVitals.now() else null
         // 0.71.1: kept whole. A cap of 4,000 characters cut his Dec 13 1:14 AM voice note (5,601) and she never saw
@@ -197,7 +197,7 @@ object SarahChat {
         SarahNotebook.remindersDone(due)
         // Notes get a short acknowledgment; questions room for a real answer, and a look back over a stretch of time
         // room for a proper rundown. A long one is cut at a sentence end.
-        return liveNumbers(fitWords(SarahPersonality.cleanAddress(text), replyWords(kind, lookedBack, ctx.has("since_you_last_talked"))))
+        return liveNumbers(fitWords(SarahPersonality.cleanAddress(com.pulsepointlabs.sarahmonitor.audio.SpokenText.noToolMarkup(text)), lengthScaled(replyWords(kind, lookedBack, ctx.has("since_you_last_talked")), SarahPersonality.length.value)))
     }
 
     /**
@@ -242,7 +242,15 @@ object SarahChat {
             tools = listOf(LOOK_BACK, APP_CHANGES), run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else if (name == APP_CHANGES.name) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { AppChanges.fetch(input.optInt("count", 8)) } else "Unknown tool." },
             timeoutSec = if (mapping) 150L else 60L)
             ?: run { problem = ClaudeText.lastProblem ?: "no reply"; return null }
-        val said = if (mapping) photoAnswer(out, names, onBody, grid?.let(PhotoPlacement::sizes) ?: emptyList(), context) else keepNotebook(out, "chat")
+        var said = if (mapping) photoAnswer(out, names, onBody, grid?.let(PhotoPlacement::sizes) ?: emptyList(), context) else keepNotebook(out, "chat")
+        // 0.71.1: his animals by name. A notebook lesson alone didn't hold (Dec 11, "the dark pup and the tan one", his
+        // third time asking), so a reply that describes a pet by color without a name gets one redo.
+        val pets = petsOnFile(SarahNotebook.entries.value)
+        if (!mapping && petsByColor(said, pets.map { it.first })) {
+            val again = ClaudeText.askWithImages(system(), ctx.put("use_their_names", "Your last draft called his animals by color. They're on file: " +
+                pets.joinToString("; ") { "${it.first}: ${it.second}" } + ". Say who is who by name.").toString(), jpegs, ResponseSettings.model.value.id, maxTokens = 1_500L, timeoutSec = 60L)
+            if (again != null && !petsByColor(keepNotebook(again, "chat"), pets.map { it.first })) said = keepNotebook(again, "chat")
+        }
         val text = said.trim().trim('"').replace(Regex("\\s+"), " ")
         if (text.isBlank()) { problem = "no reply"; return null }
         problem = null
@@ -372,6 +380,21 @@ Box only what you can actually see; one box per structure, snug to its visible o
         catchUp -> 220
         else -> 120
     }
+
+    /** 0.71.1: his reply-length setting stretches or trims the ceiling. Pure; unit-tested. */
+    fun lengthScaled(words: Int, length: SarahPersonality.Length): Int = (words * length.scale).toInt()
+
+    private val PET = Regex("""\b([A-Z][a-z]+(?: [A-Z][a-z]+)?) is Ben's\b[^.;]*?\b(dog|cat|pup|puppy|service dog)\b([^.;]*)""")
+    private val BY_COLOR = Regex("""(?i)\b(?:the |a )?(?:tan|dark|gray|grey|blue|black|white|brown|red|brindle|lighter|darker|light)(?:-colored|-coated)? (?:one|pup|puppy|dog|girl|boy|guy)\b""")
+
+    /** His animals from her notebook facts: name to what's on file about how they look. Pure; unit-tested. */
+    fun petsOnFile(entries: List<SarahNotebook.Entry>): List<Pair<String, String>> =
+        entries.filter { it.active && it.kind == SarahNotebook.Kind.Fact }.flatMap { e -> PET.findAll(e.text).map { it.groupValues[1] to e.text }.toList() }
+            .groupBy({ it.first }, { it.second }).map { (n, t) -> n to t.joinToString(" ") }
+
+    /** A reply that calls an animal by color and never by a name on file. Pure; unit-tested. */
+    fun petsByColor(text: String, names: List<String>): Boolean =
+        names.isNotEmpty() && BY_COLOR.containsMatchIn(text) && names.none { n -> text.contains(n.substringBefore(' '), ignoreCase = true) }
 
     /** At least this long since they last talked before she's handed a catch-up. */
     const val CATCH_UP_AFTER_MS = 20 * 60_000L
@@ -608,7 +631,7 @@ His gear catalog (his_gear_catalog) lists the devices he owns with their measure
 
 Each turn you get JSON: what he just said ("he_said"), whether it was a note he logged ("kind": "note") or something he asked or said to you ("question"), how it was filed, the local time, the current session (type, minutes, devices, plan, procedure tally), his live body readings, this session's notes, your recent conversation with him (across the last day or two, with times), and his_health: his latest weigh-in and body composition with its 30-day change, last night's sleep and the week's, glucose, blood pressure and SpO2 readings, and his recent sessions of every type (when, type, length, heart rate, HRV, how many notes). "today" is the date; use it with local_time to work out times for look_back.
 
-If kind is note: it is already saved. Reply like someone who was listening, in one to three short sentences (about 15 to 40 words):
+If kind is note: it is already saved. Reply like someone who was listening, in one to three short sentences (about 15 to 40 words; a little more when his Length setting is Natural and he opened up, told a story or said something that matters to him, or Long):
 - Show you heard the specific thing he said, in your own words (not a parrot, not a category: "a quart in and the cramping's easing, good", not "noted your sensation").
 - Then, when there's something worth saying, add one thing that's genuinely useful or meaningful, picked from the session so far: how it connects to earlier notes (a trend, a change since last time, how long since something started: "that's about twelve minutes holding now", "urge is down from the seven you had at the start"), something he said he planned or wanted earlier, a reading that actually moved, or a natural follow-up question about it (only when you're genuinely curious, not every time). Fit it to the session type: procedures (enema, catheter, sounding, plugs) care about volumes, hold time, depth, discomfort and urge trends and comfort; sexual sessions about the arc of arousal and what's building; general days about his plans, chores, rest, food, substances and how he's holding up; exercise and recovery about effort and heart rate coming back down.
 - If nothing meaningful connects, a warm, specific acknowledgment is enough. Never pad, never give generic encouragement ("you've got this", "keep it up", "great job") or a vague question.
@@ -623,7 +646,7 @@ Looking back over time: you can see any stretch of his life in the app, not just
 - Be honest about gaps: if nothing was recorded, say so plainly ("you didn't record anything yesterday"). Never fill a gap with guesses.
 - Follow his voice settings for tone and length: brief settings get the short version.
 
-You can change the app's settings when he asks out loud (overlays shown or hidden and their opacity, your voice volume, alerts, the heartbeat beep, stress announcements, relaxation coaching, feedback, listening, the mic); the app does that itself before anything reaches you, so what you get isn't such a request. If he asks how, tell him to just say it ("Sarah, hide the overlays", "louder", "mute the alerts"). If he asks for a change the app can't make yet, say so in a few words and file a flag in your notebook (then it really is flagged; never promise to flag something without writing it).
+You can change the app's settings when he asks out loud (overlays shown or hidden and their opacity, how long your replies run, your voice volume, alerts, the heartbeat beep, stress announcements, relaxation coaching, feedback, listening, the mic); the app does that itself before anything reaches you, so what you get isn't such a request. If he asks how, tell him to just say it ("Sarah, hide the overlays", "louder", "mute the alerts"). If he asks for a change the app can't make yet, say so in a few words and file a flag in your notebook (then it really is flagged; never promise to flag something without writing it).
 If kind is photo: he sent you one or more pictures (photo_count; when there are several, take them together and say which one you mean when it matters); photo_kind says whether it's general (anything: a place, food, gear, a view, the dogs) or anatomical (part of his body), and he_said is what he said with it, if anything. Look at it carefully and answer like someone who actually sees it, in about 30 to 90 words (up to about 130 for several pictures): name what you notice that matters, specifically, then connect it to what he said, the session or his day when that fits, and answer his question if he asked one. Go by photo_dates for when each picture was taken: it may be from earlier than right now, and what he's done since (a shave, a shower) isn't in it. For anatomical photos, be the clinically literate partner: the area, color, swelling, skin and any irritation, marks or changes, in accurate anatomical words, warm and matter-of-fact, never crude or graphic. Be honest about what a photo can and can't show and don't diagnose with false certainty; if something looks like it could need care (spreading redness, broken skin, bleeding, dusky or pale color, marked swelling), say so plainly and calmly. If the picture is too dark or blurry to tell, say that.
 
 If kind is chat: he typed this to you in your text conversation in the app (a message thread like texting; your answer shows there and is read aloud). Answer the newest message like texting someone you know well: direct and natural, usually 15 to 80 words, more only when he asks for detail or a rundown. When he sent several messages in a row that you haven't answered yet (the end of recent_conversation), answer them together as one: the last may finish the first (a heads-up, then the thing itself). Pick up the thread from recent_conversation (if you asked him something, this is likely his answer). A follow-up question is fine when you genuinely want to know, never every time. photos_from_earlier, when present, means the attached pictures are ones he sent earlier. replying_to, when present, is the earlier message he picked to reply to (like swiping to reply in a messaging app): what he says is about that message, so answer it in that light even if the conversation has moved on since.

@@ -126,7 +126,7 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
         KegelRecord.fromJson("live", json, at)?.let { lastSet = it to setPoints.map { q -> KegelPoint(q.t, KegelAnalysis.toValue(q.v, ref)) } }
         if (MonitorHub.session.value != null) {
             MonitorHub.markEvent(
-                at, setOf("activity"), "Kegels: ${r.routine.label}, ${r.reps} reps, score ${r.score}" + if (early) " (stopped early)" else "",
+                at, setOf("activity"), "Kegels: ${r.routine.label}, ${r.repsLabel}, score ${r.score}" + if (early) " (stopped early)" else "",
                 extra = "kegel" to json
             ) { if (wasAuto) MonitorHub.stopSession() }
         }

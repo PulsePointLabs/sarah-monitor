@@ -256,6 +256,8 @@ class OmronBleClient(private val context: Context) {
                 if (newState == BluetoothProfile.STATE_DISCONNECTED) runCatching { gatt.close() }
                 return
             }
+            // 0.71.1: every cuff step goes in the diag log. A Dec 11 reading never arrived and nothing showed why.
+            com.pulsepointlabs.sarahmonitor.core.DiagLog.add("cuff", if (newState == BluetoothProfile.STATE_CONNECTED) "connected" else if (newState == BluetoothProfile.STATE_DISCONNECTED) "disconnected" else "link state $newState", "status" to status)
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 linkUp = true
                 stopWatch()
@@ -273,6 +275,7 @@ class OmronBleClient(private val context: Context) {
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             val characteristic = gatt.getService(BP_SERVICE)?.getCharacteristic(BP_MEASUREMENT)
             if (characteristic == null) {
+                com.pulsepointlabs.sarahmonitor.core.DiagLog.add("cuff", "no blood-pressure service on it", "status" to status)
                 _state.value = ConnectionState.Error
                 return
             }
@@ -284,6 +287,7 @@ class OmronBleClient(private val context: Context) {
                 gatt.writeDescriptor(descriptor)
             }
             subscribed = true
+            com.pulsepointlabs.sarahmonitor.core.DiagLog.add("cuff", "listening for readings")
             _state.value = ConnectionState.WaitingForCuff
         }
 
@@ -301,6 +305,7 @@ class OmronBleClient(private val context: Context) {
     private fun handlePacket(device: BluetoothDevice, value: ByteArray) {
         _state.value = ConnectionState.Receiving
         val packet = runCatching { BloodPressurePacketParser.parse(value) }.getOrNull() ?: run {
+            com.pulsepointlabs.sarahmonitor.core.DiagLog.add("cuff", "reading couldn't be read", "bytes" to value.size)
             _state.value = ConnectionState.Error
             return
         }
@@ -321,6 +326,7 @@ class OmronBleClient(private val context: Context) {
                 movementStatus = movement
             )
         )
+        com.pulsepointlabs.sarahmonitor.core.DiagLog.add("cuff", "reading received", "taken" to (packet.timestampMs?.let { java.time.Instant.ofEpochMilli(it).toString() } ?: "no time from cuff"))
         _state.value = ConnectionState.ReadingSaved
         lastReadingAt = System.currentTimeMillis()
         retryFailures = 0
