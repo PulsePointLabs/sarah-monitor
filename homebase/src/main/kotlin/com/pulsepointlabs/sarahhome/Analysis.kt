@@ -282,9 +282,35 @@ object Analysis {
                     .put("pelvicExcluded", JSONArray(excludedReasons(pelvicT, pelvicQ, buckets).map { it ?: JSONObject.NULL }))
             }
         }
+        // 0.71.1 (audit finding 10): where these conclusions came from, and the ones they replace kept, so a newer
+        // method never silently rewrites what was shown before.
+        val manifestFile = File(folder, "manifest.json").takeIf { it.exists() }
+        val manifest = manifestFile?.let { runCatching { JSONObject(it.readText()) }.getOrNull() }
+        report.put("provenance", JSONObject()
+            .put("analysisVersion", version)
+            .put("generatedAt", java.time.Instant.now().toString())
+            .put("recordedWithApp", manifest?.optString("appVersion")?.ifBlank { null } ?: JSONObject.NULL)
+            .put("manifestRevision", manifest?.optInt("revision", 0) ?: JSONObject.NULL)
+            .put("manifestSha256", manifestFile?.let { Archive.sha256(it) } ?: JSONObject.NULL)
+            .put("pressureRule", "phone PressureQuality: only Usable samples are readings"))
+        keepPrevious(folder)
         File(folder, "report.json").writeText(report.toString(2))
         File(folder, "series.json").writeText(series.toString())
         return report
+    }
+
+    /**
+     * The report and series about to be replaced go to derived/<when>_<their version>/ (the last 10 kept), so what he
+     * was shown before can always be seen again.
+     */
+    fun keepPrevious(folder: File) {
+        val old = File(folder, "report.json").takeIf { it.exists() } ?: return
+        val was = runCatching { JSONObject(old.readText()).optString("analysisVersion") }.getOrNull()?.ifBlank { null } ?: "unknown"
+        val stamp = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.ofEpochMilli(old.lastModified()))
+        val dest = File(folder, "derived/${stamp}_${was.replace(Regex("[^A-Za-z0-9._-]"), "_")}").apply { mkdirs() }
+        old.copyTo(File(dest, "report.json"), overwrite = true)
+        File(folder, "series.json").takeIf { it.exists() }?.copyTo(File(dest, "series.json"), overwrite = true)
+        File(folder, "derived").listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.name }?.drop(10)?.forEach { it.deleteRecursively() }
     }
 
     /** How much pressure was usable, and why the rest wasn't (by the phone's quality names). Pure; unit-tested. */
