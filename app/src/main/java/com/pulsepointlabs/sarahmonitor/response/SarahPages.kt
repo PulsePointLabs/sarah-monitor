@@ -131,15 +131,29 @@ fun AnnotatedImage(img: ImageBitmap, findings: List<AnatomyLog.Finding>, modifie
             findings.forEach { f ->
                 val p = f.pin ?: return@forEach
                 val c = Offset(dx + p.x * iw * s, dy + p.y * ih * s)
-                // 0.63: an oval that fits the structure (older findings have a circle).
-                val rx = (p.r * minOf(iw, ih) * s).coerceAtLeast(10.dp.toPx())
-                val ry = ((p.ry ?: p.r) * minOf(iw, ih) * s).coerceAtLeast(10.dp.toPx())
+                // 0.63: an oval that fits the structure (older findings have a circle). 0.71.1 (audit finding 8): drawn
+                // at its true size; it used to be blown up to at least 10 dp, so a tiny spot looked bigger than it is.
+                // Too small to see as a ring, it's a point: a dot with crosshairs, never a bigger circle.
+                val trueRx = p.r * minOf(iw, ih) * s
+                val trueRy = (p.ry ?: p.r) * minOf(iw, ih) * s
+                val point = maxOf(trueRx, trueRy) < 6.dp.toPx()
                 val strong = lit == f.id
                 val faded = lit != null && !strong
                 val color = findingColor(f).copy(alpha = if (faded) 0.45f else 1f)
-                val tl = Offset(c.x - rx, c.y - ry); val sz = androidx.compose.ui.geometry.Size(rx * 2, ry * 2)
-                drawOval(Color.Black.copy(alpha = if (faded) 0.2f else 0.42f), tl, sz, style = Stroke(halo + if (strong) 2.dp.toPx() else 0f))
-                drawOval(color, tl, sz, style = Stroke(ring * if (strong) 1.8f else 1f))
+                val rx = if (point) 7.dp.toPx() else trueRx
+                val ry = if (point) 7.dp.toPx() else trueRy
+                if (point) {
+                    val arm = 7.dp.toPx(); val gap = 2.5.dp.toPx(); val shadow = Color.Black.copy(alpha = if (faded) 0.2f else 0.5f)
+                    for ((a, b) in listOf(Offset(-arm, 0f) to Offset(-gap, 0f), Offset(gap, 0f) to Offset(arm, 0f), Offset(0f, -arm) to Offset(0f, -gap), Offset(0f, gap) to Offset(0f, arm))) {
+                        drawLine(shadow, c + a, c + b, strokeWidth = ring + 2.dp.toPx())
+                        drawLine(color, c + a, c + b, strokeWidth = ring * if (strong) 1.8f else 1.2f)
+                    }
+                    drawCircle(shadow, 1.8.dp.toPx(), c); drawCircle(color, 1.2.dp.toPx(), c)
+                } else {
+                    val tl = Offset(c.x - rx, c.y - ry); val sz = androidx.compose.ui.geometry.Size(rx * 2, ry * 2)
+                    drawOval(Color.Black.copy(alpha = if (faded) 0.2f else 0.42f), tl, sz, style = Stroke(halo + if (strong) 2.dp.toPx() else 0f))
+                    drawOval(color, tl, sz, style = Stroke(ring * if (strong) 1.8f else 1f))
+                }
                 if (numbers && f.n != null) {
                     val b = 10.dp.toPx()
                     val at = Offset(c.x + rx * 0.707f, c.y - ry * 0.707f)

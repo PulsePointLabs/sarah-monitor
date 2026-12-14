@@ -67,9 +67,19 @@ object SarahPhotos {
         val sized = if (scale < 1f) Bitmap.createScaledBitmap(raw, (raw.width * scale).toInt(), (raw.height * scale).toInt(), true) else raw
         // Camera photos come rotated per their EXIF tag.
         val exif = runCatching { android.media.ExifInterface(bytes.inputStream()) }.getOrNull()
-        val deg = when (exif?.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) { 6 -> 90f; 3 -> 180f; 8 -> 270f; else -> 0f }
-        if (deg == 0f) sized else Bitmap.createBitmap(sized, 0, 0, sized.width, sized.height, android.graphics.Matrix().apply { postRotate(deg) }, true)
+        val (deg, mirror) = exifTurn(exif?.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1) ?: 1)
+        if (deg == 0f && !mirror) sized else Bitmap.createBitmap(sized, 0, 0, sized.width, sized.height,
+            android.graphics.Matrix().apply { postRotate(deg); if (mirror) postScale(-1f, 1f) }, true)
     }.getOrNull()
+
+    /**
+     * 0.71.1 (audit finding 8): every EXIF orientation, mirrored ones too (2, 4, 5, 7 were left as they came, so a
+     * mirrored selfie was filed flipped and its left and right swapped). Rotation, then a horizontal flip. Pure; unit-tested.
+     */
+    fun exifTurn(orientation: Int): Pair<Float, Boolean> = when (orientation) {
+        2 -> 0f to true; 3 -> 180f to false; 4 -> 180f to true; 5 -> 90f to true
+        6 -> 90f to false; 7 -> 270f to true; 8 -> 270f to false; else -> 0f to false
+    }
 }
 
 /**
