@@ -81,6 +81,8 @@ Lessons Ben has taught you. Follow every one of them; they come before any rule 
 - Don't mention his breathing in stress check-ins.
 - Don't state his posture; he's usually standing or walking.
 - In stress coaching, soothe him in a softer, more intimate feminine way, never using pet names, and end with a short look at his overall telemetry: heart rate, HRV, stress and how they've moved.
+- When his stress climbs, don't offer reasons or suggestions he didn't name; reflect only what he told me caused it.
+- In relaxation and stress coaching, speak as his trusted woman companion with a skilled nurse's calm: soft, feminine, intelligent and real, never bubbly or fake, and still give him the metrics on what his body is doing.
 """.trim()
 
     @Test fun herStressLinesHoldUpLive() {
@@ -103,6 +105,9 @@ Lessons Ben has taught you. Follow every one of them; they come before any rule 
             if (Regex("(?i)\\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(-\\w+)?\\b(?!-?ish|ies)").containsMatchIn(StressVoice.digits(line))) problems += "${sc.name}: spelled-out number: $line"
             if (Regex("(?i)\\b(movie|video|show|scene|film|footage)\\b|you're watching|\\bwatching (the|that|this|a)\\b").containsMatchIn(line)) problems += "${sc.name}: blamed what he's watching: $line"
             if (Regex("(?i)\\bsitting\\b|couch").containsMatchIn(line)) problems += "${sc.name}: sitting: $line"
+            // Dec 13, 11:27 PM: no printout of all three numbers stapled on the end.
+            val last = line.split(Regex("(?<=[.!?])\\s+")).last()
+            if (listOf("{hr}", "{rmssd}", "{stress}").count { last.contains(it) } >= 3) problems += "${sc.name}: number printout at the end: $line"
             if (sc.name.contains("already asked") && line.contains("?")) problems += "${sc.name}: asked again: $line"
         }
         File("build/live-probe").mkdirs()

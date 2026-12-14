@@ -20,6 +20,8 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
     private companion object {
         /** About five minutes of heart rate before "under your rest" means anything. */
         const val DROP_MIN_SAMPLES = 300
+        const val HRV_DROP_MIN_MEDIAN = 15
+        const val HRV_DROP_MIN_FALL = 8.0
     }
     private val hr = ArrayDeque<Pair<Long, Int>>()
     private val smooth = ArrayDeque<Pair<Long, Double>>()
@@ -175,8 +177,11 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
         if (rmssd != null && rmssd.isFinite()) {
             rmssdHistogram[rmssd.roundToInt().coerceIn(0, 400)]++; rmssdCount++
             val rMed = median(rmssdHistogram, rmssdCount)
-            if (rmssdCount >= 120 && rMed != null && rMed >= 5) {
-                if (rmssd <= rMed * 0.6) {
+            // 0.71.1: a real drop, not noise at the floor. Dec 13 it fired 15 times for "4 against a median of 8":
+            // a few milliseconds is beat-to-beat wobble down there. It now needs a median of 15 ms or more and a fall of
+            // at least 8 ms as well as the 60%.
+            if (rmssdCount >= 120 && rMed != null && rMed >= HRV_DROP_MIN_MEDIAN) {
+                if (rmssd <= rMed * 0.6 && rMed - rmssd >= HRV_DROP_MIN_FALL) {
                     val since = hrvLowSince ?: t.also { hrvLowSince = it }
                     if (t - since >= 60_000L && AlertKind.HrvDrop !in latched) {
                         latched += AlertKind.HrvDrop

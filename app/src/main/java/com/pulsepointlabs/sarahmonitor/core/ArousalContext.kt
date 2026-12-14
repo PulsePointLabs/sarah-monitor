@@ -46,6 +46,15 @@ object ArousalContext {
             "do(?:ing)? (?:chores|laundry|dishes)|chores|laundry|dishes|teach|grad|cod|program|errand|shop)\\w*",
         RegexOption.IGNORE_CASE
     )
+    /**
+     * 0.71.1: a story from his past isn't now. "We were on the swing set one day... exploring our bodies, masturbating"
+     * (Dec 14, 12:06 AM, about his first girlfriend) turned the stress card to Aroused for half an hour.
+     */
+    private val PAST = Regex(
+        "\\b(?:we were|i was|she was|he was|they were|we used to|i used to|used to|years ago|back then|as a kid|when i was|when we were|" +
+            "the first time|first girlfriend|first lover|i remember|i'?ll never forget|never forget|growing up|in high school|in college|had been|we did|we played)\\b",
+        RegexOption.IGNORE_CASE
+    )
     private val NEGATION = Regex("\\b(?:not|never|no|isn'?t|aren'?t|wasn'?t|don'?t|didn'?t|won'?t|without)\\b[\\w\\s']{0,14}$", RegexOption.IGNORE_CASE)
 
     /** What one sentence of his says: true = aroused now, false = it ended, null = neither. */
@@ -53,7 +62,7 @@ object ArousalContext {
         var verdict: Boolean? = null
         text.split(Regex("(?<=[.!?])\\s+")).forEach { s ->
             if (OFF.containsMatchIn(s)) { verdict = false; return@forEach }
-            val m = ON.findAll(s).firstOrNull { val before = s.substring(0, it.range.first); !NEGATION.containsMatchIn(before) && !META.containsMatchIn(before) }
+            val m = ON.findAll(s).firstOrNull { val before = s.substring(0, it.range.first); !NEGATION.containsMatchIn(before) && !META.containsMatchIn(before) && !PAST.containsMatchIn(before) }
             if (m != null) verdict = true
             else if (MOVED_ON.containsMatchIn(s)) verdict = false
         }

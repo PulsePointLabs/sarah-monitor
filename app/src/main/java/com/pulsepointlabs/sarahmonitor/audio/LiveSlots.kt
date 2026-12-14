@@ -81,7 +81,17 @@ object LiveSlots {
     }
 
     /** [text] with its slots filled from the screen now. */
-    fun now(text: String): String = if (text.indexOf('{') < 0) text else resolve(text, ::live)
+    fun now(text: String): String = if (text.indexOf('{') < 0) text else sameIsHolding(resolve(text, ::live))
+
+    private val SAME = Regex("""\b(?:(?:up|down|back up|back down)(?: (?:a little|a touch|a hair|slightly))? to |at )(\d+(?:\.\d+)?)((?: ?(?:milliseconds|ms|bpm|beats a minute))?),? from \1\b(?:(?: ?(?:milliseconds|ms|bpm))?)""")
+    private val SAME_BARE = Regex("""\b(\d+(?:\.\d+)?)((?: ?(?:milliseconds|ms|bpm))?),? (?:up |down )?from \1\b(?:(?: ?(?:milliseconds|ms|bpm))?)""")
+
+    /**
+     * 0.71.1: a live slot can fill with the same number it's compared with ("HRV up a little to 6 milliseconds from 6",
+     * Dec 13 11:22 PM). Said that way it's nonsense: it's holding. Pure; unit-tested.
+     */
+    fun sameIsHolding(text: String): String =
+        SAME_BARE.replace(SAME.replace(text) { m -> "holding at ${m.groupValues[1]}${m.groupValues[2]}" }) { m -> "${m.groupValues[1]}${m.groupValues[2]}, holding" }
 
     /**
      * A line Claude wrote: `{stress}` gets the number it was given as its fallback; if it wrote the number itself

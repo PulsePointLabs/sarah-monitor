@@ -311,7 +311,22 @@ object ProcedureLog {
     fun substanceIn(note: String): String? { val t = note.lowercase(); return SUBSTANCES.firstOrNull { it.second.containsMatchIn(t) }?.first }
 
     /** Numbers from a note, the plain way (no network). */
-    fun parseLocal(note: String): Measures {
+    private val DRINK = Regex("\\b(?:beers?|budweisers?|bud light|modelos?|heinekens?|coronas?|lagers?|ales?|ipas?|wine|whiskey|bourbon|vodka|seltzers?|" +
+        "coffee|cold brew|espresso|tea|sodas?|cokes?|pepsi|energy drinks?|monsters?|red bulls?|water|shakes?|protein shakes?|smoothies?|juice|milk|" +
+        "drinks?|drinking|drank|sipping|sip|cans? of|bottles? of)\\b", RegexOption.IGNORE_CASE)
+    private val INSTILL = Regex("\\b(?:enema|bag|nozzle|instill\\w*|infus\\w*|catheter|foley|bladder|balloon|inside me|in me|into me|rectal|bulb|syringe|irrigat\\w*|fill(?:ed|ing)? (?:up|me))\\b", RegexOption.IGNORE_CASE)
+
+    /**
+     * 0.71.1: a drink is never instilled volume. "Finishing a Heineken... they're all 12 ounces" (Dec 13, 9:22 PM)
+     * went into the procedure tally as 12 oz in. A volume in a note about drinks, with no procedure words, is dropped.
+     * Pure; unit-tested.
+     */
+    fun dropDrinks(note: String, m: Measures): Measures =
+        if ((m.totalMl != null || m.addedMl != null) && DRINK.containsMatchIn(note) && !INSTILL.containsMatchIn(note)) m.copy(totalMl = null, addedMl = null) else m
+
+    fun parseLocal(note: String): Measures = dropDrinks(note, parseLocalRaw(note))
+
+    private fun parseLocalRaw(note: String): Measures {
         val t = note.lowercase().replace(",", "")
         var total: Int? = null; var added: Int? = null
         val ml = ML.find(t)?.let { num(it.groupValues[1]) }

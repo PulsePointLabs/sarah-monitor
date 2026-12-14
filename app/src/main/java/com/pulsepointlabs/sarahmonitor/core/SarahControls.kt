@@ -68,7 +68,9 @@ object SarahControls {
             OverlayKind.entries.forEach { k ->
                 add(Control(overlayId(k), if (k == OverlayKind.MarkEvent) "The plus button" else "The ${k.label.substringBefore(" (").lowercase()} overlay", Kind.Toggle,
                     note = "whether this overlay is one of those shown",
-                    get = { onOff(k in OverlaySettings.enabled.value) },
+                    // 0.71.1: "on" only when it's really on screen. The master switch was off at 1 AM Dec 14, each overlay
+                    // still read "on", so "put the stress overlay back" changed nothing and she said it was showing.
+                    get = { onOff(k in OverlaySettings.enabled.value && OverlaySettings.on.value && !OverlaySettings.othersHidden.value) },
                     set = { c, v -> OverlaySettings.set(c, k, v == "on"); if (v == "on") { OverlaySettings.setOn(c, true); OverlaySettings.setOthersHidden(false) } }))
             }
             add(Control("voice_volume", "My voice", Kind.Percent, 10, 200, note = "Sarah's speaking volume; above 100 is a boost",
@@ -295,15 +297,17 @@ object SarahControls {
 
     // ---- Asking Claude ----
 
-    private const val SYSTEM = """You turn a spoken request to Sarah (the assistant in Ben's health-monitor app) into changes to the app's settings.
+    internal const val SYSTEM = """You turn a spoken request to Sarah (the assistant in Ben's health-monitor app) into changes to the app's settings.
 You get the settings (id | what it is | type and allowed values | current value), then what he said.
 Reply with JSON only: {"changes":[{"id":"...","value":"..."}],"say":"..."}.
+- Only change what he clearly asked you to change. What he says he'll do himself ("I'm going to turn off my time announcements", "I'll hide the clock") is a note, not a request to you: reply {"changes":[]}. Never hide or turn off something he says he wants to keep watching or using.
 - Only change what he clearly asked for. Values: "on"/"off" for toggles, a whole number for percents and numbers, one listed option (exactly as written) for choices.
 - Relative requests ("louder", "a bit more see-through", "turn it down") step from the current value: about 20 points for percents unless he says how much ("a little" about 10, "a lot" about 40).
 - "Hide everything" or "overlays off" is the overlays master switch. Showing one overlay also turns the master switch on.
 - "say" is her short spoken confirmation in plain words, at most 12 words, no names, saying the new value (in percent where it's a percent).
 - If he isn't asking you to change a setting (a note about his body or what he's doing, a question, just mentioning a setting), reply {"changes":[]}.
-- If he is asking for a setting change that isn't in the list, reply {"changes":[],"unsupported":true,"say":"a short plain line saying you can't change that one by voice yet"}."""
+- If he is asking for a setting change that isn't in the list, reply {"changes":[],"unsupported":true,"say":"a short plain line saying you can't change that one by voice yet"}.
+- "say" must only claim the changes in "changes". Never say something was changed that isn't listed there."""
 
     /** Settings and their current values, one per line, for Claude. */
     fun catalog(): String = all.joinToString("\n") { c ->
@@ -394,7 +398,10 @@ Reply with JSON only: {"changes":[{"id":"...","value":"..."}],"say":"..."}.
             done.any { (c, v) -> c.id == "hands_free" && v == "off" } -> " Turn me back on in Settings, Sarah, Hands-free."
             else -> ""
         }
-        return Outcome((say ?: "$summary.") + extra, summary, true, done.any { it.first.restartsMic })
+        // 0.71.1: her words come from what actually changed, never from the model's own line (it claimed "time
+        // announcements are off" on Dec 14, a setting she doesn't have).
+        val said = summary.replaceFirstChar { it.uppercase() } + "."
+        return Outcome(said + extra, summary, true, done.any { it.first.restartsMic })
     }
 
     /** "Sarah, undo" right after a change (within 5 minutes) puts the settings back. What was put back, or null. */
