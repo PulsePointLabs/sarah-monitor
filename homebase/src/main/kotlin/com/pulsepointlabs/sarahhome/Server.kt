@@ -112,7 +112,7 @@ class Server(val archive: Archive, val devices: Devices, val brain: Brain, val v
                 val f = archive.photo(p[1]) ?: return send(ex, 404, JSONObject().put("error", "no such photo"))
                 ex.responseHeaders.add("Content-Type", "image/jpeg"); ex.sendResponseHeaders(200, f.length()); ex.responseBody.use { o -> f.inputStream().use { it.copyTo(o) } }
             }
-            p.size == 2 && p[0] == "records" && method == "PUT" -> { archive.putRecord(p[1], ex.requestBody.readBytes()); send(ex, 200, JSONObject().put("ok", true)) }
+            p.size == 2 && p[0] == "records" && method == "PUT" -> { archive.putRecord(p[1], ex.requestBody.readBytes(), replace = query(ex)["replace"] == "1"); send(ex, 200, JSONObject().put("ok", true)) }
             p.size == 2 && p[0] == "strap" && method == "PUT" -> { archive.putStrap(p[1], ex.requestBody.readBytes()); send(ex, 200, JSONObject().put("ok", true)) }
             p.size == 2 && p[0] == "logs" && method == "PUT" -> { archive.putLog(device.name, p[1], ex.requestBody.readBytes()); send(ex, 200, JSONObject().put("ok", true)) }
             p == listOf("key") && method == "POST" -> {

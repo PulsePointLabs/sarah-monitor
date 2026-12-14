@@ -132,14 +132,22 @@ class Archive(val root: File) {
     }
 
     /** A health record file from the phone (latest copy, the one before kept in records/old/). */
-    fun putRecord(name: String, incoming: ByteArray) {
+    fun putRecord(name: String, incoming: ByteArray, replace: Boolean = false) {
         require(name in RECORDS) { "not a record file: $name" }
         val list = runCatching { JSONArray(String(incoming)) }.getOrElse { throw IllegalArgumentException("not a JSON list") }
         val f = File(recordsDir, name)
         // 0.62: Sarah's notebook and the head-to-toe findings are kept by id, and a removal stays in the list marked,
         // so what the PC has is never dropped: a freshly installed phone sending its nearly empty copy used to
         // replace everything (Dec 10). Anything the phone has wins for its own ids.
-        val body = if (name in BY_ID && f.exists()) mergeById(record(name), list).toString().toByteArray() else incoming
+        // 0.71.1 (audit finding 4): readings (BP, glucose, weight, SpO2) are merged by time too, unless the phone says
+        // it has restored and its copy is the whole story (replace=1, so a reading he deleted stays deleted). A phone
+        // that hadn't restored used to send its few readings and the PC's full history was replaced.
+        val body = when {
+            !f.exists() -> incoming
+            name in BY_ID -> mergeById(record(name), list).toString().toByteArray()
+            !replace -> mergeByTime(record(name), list).toString().toByteArray()
+            else -> incoming
+        }
         if (f.exists()) {
             if (f.readBytes().contentEquals(body)) return
             val old = File(recordsDir, "old").apply { mkdirs() }
@@ -219,6 +227,13 @@ class Archive(val root: File) {
             return JSONArray(byId.values.sortedBy { it.optLong("t") })
         }
 
+        /** [kept] with [incoming] laid over it by reading time (incoming wins at the same time), in time order. Pure; unit-tested. */
+        fun mergeByTime(kept: JSONArray, incoming: JSONArray): JSONArray {
+            val byT = java.util.TreeMap<Long, JSONObject>()
+            for (a in listOf(kept, incoming)) for (i in 0 until a.length()) a.optJSONObject(i)?.let { o -> if (o.has("t")) byT[o.getLong("t")] = o }
+            return JSONArray(byT.values.toList())
+        }
+
         val RECORDS = setOf("bp_readings.json", "glucose_readings.json", "body_readings.json", "spo2_readings.json", "sarah_notebook.json", "anatomy_findings.json", "photo_info.json")
         private val PHOTO = Regex("^[0-9]{10,16}-[A-Za-z0-9]{1,12}\\.jpg$")
         private val DAY = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
@@ -249,7 +264,8 @@ class Archive(val root: File) {
 
 /** Everything he and Sarah said, appended and kept for good (the phone keeps 90 days). */
 class Memory(private val file: File) {
-    data class Line(val t: Long, val who: String, val text: String, val tag: String?, val photos: List<String> = emptyList())
+    /** [extra]: everything else the phone sent with the line (his own words under a photo label, voice or typed, what it replied to, the readings), kept so a restore gets it all back (audit finding 5). */
+    data class Line(val t: Long, val who: String, val text: String, val tag: String?, val photos: List<String> = emptyList(), val extra: JSONObject? = null)
     private val lines = mutableListOf<Line>()
     private val seen = HashSet<String>()
 
@@ -267,17 +283,19 @@ class Memory(private val file: File) {
         if (l.text.isBlank() || !seen.add(key(l))) return false
         val i = lines.indexOfLast { it.t <= l.t }
         lines.add(i + 1, l)
-        if (write) file.appendText(JSONObject().put("t", l.t).put("who", l.who).put("text", l.text).put("tag", l.tag ?: "")
-            .apply { if (l.photos.isNotEmpty()) put("photos", JSONArray(l.photos)) }.toString() + "\n")
+        if (write) file.appendText(json(l).toString() + "\n")
         return true
     }
 
     @Synchronized fun between(from: Long, to: Long): List<Line> = lines.filter { it.t in from..to }
 
     companion object {
+        private val BASE = setOf("t", "who", "text", "tag", "photos")
         fun lineOf(o: JSONObject) = Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null },
-            o.optJSONArray("photos")?.let { p -> (0 until p.length()).map { p.getString(it) } } ?: emptyList())
-        fun json(l: Line) = JSONObject().put("t", l.t).put("who", l.who).put("text", l.text).put("tag", l.tag ?: "").apply { if (l.photos.isNotEmpty()) put("photos", JSONArray(l.photos)) }
+            o.optJSONArray("photos")?.let { p -> (0 until p.length()).map { p.getString(it) } } ?: emptyList(),
+            JSONObject().also { x -> o.keys().forEach { k -> if (k !in BASE) x.put(k, o.get(k)) } }.takeIf { it.length() > 0 })
+        fun json(l: Line) = JSONObject().put("t", l.t).put("who", l.who).put("text", l.text).put("tag", l.tag ?: "")
+            .apply { if (l.photos.isNotEmpty()) put("photos", JSONArray(l.photos)); l.extra?.let { x -> x.keys().forEach { k -> put(k, x.get(k)) } } }
     }
     @Synchronized fun size() = lines.size
     @Synchronized fun last(): Line? = lines.lastOrNull()

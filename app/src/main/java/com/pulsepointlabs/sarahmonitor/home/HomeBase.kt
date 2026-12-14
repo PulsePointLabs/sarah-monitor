@@ -64,6 +64,8 @@ object HomeBase {
     /** Photos and the restore: big transfers over a slow link get longer. */
     private val slow = http.newBuilder().readTimeout(180, TimeUnit.SECONDS).build()
     private const val RESTORED = "restored_062"
+    /** 0.71.1: the readings came back from the PC, so this phone's copy is whole and may replace the PC's. */
+    private const val RESTORED_RECORDS = "restored_records"
 
     @Synchronized
     fun load(c: Context, appScope: CoroutineScope) {
@@ -157,8 +159,10 @@ object HomeBase {
                     if (ok) sent++
                 }
                 // A fresh install gets back what the PC kept before it sends anything of its own.
-                if (!p.getBoolean(RESTORED, false)) runCatching { restore() }.onSuccess { p.edit().putBoolean(RESTORED, true).apply() }
-                    .onFailure { status.value = "Couldn't get everything back from the home base yet; trying again next time." }
+                // 0.71.1 (audit finding 4): each kind comes back on its own, and what didn't is said plainly instead of
+                // "up to date". One photo that wouldn't download used to stop the chat history from ever coming back.
+                val notBack = if (!p.getBoolean(RESTORED, false)) restore(p) else emptyList()
+                if (!p.getBoolean(RESTORED, false) && notBack.isEmpty()) p.edit().putBoolean(RESTORED, true).apply()
                 pushMemory()
                 pushRecords()
                 pushPhotos()
@@ -167,6 +171,7 @@ object HomeBase {
                 pushVoiceLogNow()
                 lastSyncAt.value = System.currentTimeMillis(); p.edit().putLong("last_sync", lastSyncAt.value!!).apply()
                 status.value = when {
+                    notBack.isNotEmpty() -> "Not back from the home base yet: ${notBack.joinToString(", ")}. Trying again next sync."
                     failed > 0 -> "$failed session${if (failed == 1) "" else "s"} didn't go; trying again later."
                     sent > 0 -> "Sent $sent session${if (sent == 1) "" else "s"} to the home base."
                     else -> "Up to date with the home base."
@@ -198,11 +203,25 @@ object HomeBase {
 
     /** One conversation line as the PC keeps it (the wire format of /v1/memory). */
     internal fun memoryJson(l: SarahMemory.Line): JSONObject = JSONObject().put("t", l.t).put("who", l.who).put("text", l.forSarah()).put("tag", l.tag ?: "")
-        .apply { if (l.photos.isNotEmpty()) put("photos", JSONArray(l.photos)) }
+        .apply {
+            // 0.71.1 (audit finding 5): what a restore needs to put the line back as it was. "text" stays the readable
+            // form the PC's Sarah reads; "said" is his own words under a photo label.
+            if (l.photos.isNotEmpty()) { put("photos", JSONArray(l.photos)); put("said", l.text) }
+            l.via?.let { put("via", it) }
+            l.replyTo?.let { put("replyTo", it) }
+            l.vitals?.let { put("vitals", it.toJson()) }
+        }
 
     /** A line the PC sent back on restore. */
-    internal fun memoryLine(o: JSONObject): SarahMemory.Line = SarahMemory.Line(o.getLong("t"), o.getString("who"), o.getString("text"), o.optString("tag").ifBlank { null },
-        o.optJSONArray("photos")?.let { ph -> (0 until ph.length()).map { ph.getString(it) } } ?: emptyList())
+    internal fun memoryLine(o: JSONObject): SarahMemory.Line {
+        val photos = o.optJSONArray("photos")?.let { ph -> (0 until ph.length()).map { ph.getString(it) } } ?: emptyList()
+        // Older lines on the PC carry the photo label in their text; take it off so it isn't doubled.
+        val text = if (o.has("said")) o.getString("said") else if (photos.isNotEmpty()) o.getString("text").replace(PHOTO_LABEL, "") else o.getString("text")
+        return SarahMemory.Line(o.getLong("t"), o.getString("who"), text, o.optString("tag").ifBlank { null }, photos,
+            via = o.optString("via").ifBlank { null }, replyTo = o.optLong("replyTo", 0L).takeIf { it > 0 },
+            vitals = com.pulsepointlabs.sarahmonitor.response.MomentVitals.fromJson(o.optJSONObject("vitals")))
+    }
+    private val PHOTO_LABEL = Regex("^\\[Sent you [^\\]]*\\] ?")
 
     private fun pushMemory() {
         val p = prefs ?: return
@@ -225,7 +244,9 @@ object HomeBase {
             val f = File(app.filesDir, name).takeIf { it.exists() } ?: continue
             val sha = HomeBundle.sha256(f)
             if (p.getString("rec_$name", null) == sha) continue
-            runCatching { call(Request.Builder().url(base() + "/v1/records/$name").put(f.asRequestBody(JSON))) }
+            // 0.71.1: the phone's copy may replace the PC's only once it got the PC's copy back (else the PC merges).
+            val replace = if (p.getBoolean(RESTORED_RECORDS, false) || p.getBoolean(RESTORED, false)) "?replace=1" else ""
+            runCatching { call(Request.Builder().url(base() + "/v1/records/$name$replace").put(f.asRequestBody(JSON))) }
                 .onSuccess { p.edit().putString("rec_$name", sha).apply() }
         }
     }
@@ -248,30 +269,46 @@ object HomeBase {
      * (nothing on the phone is replaced), photos this phone doesn't have are downloaded, and the last 90 days of
      * conversation are put back. Throws if any part fails, so it's tried again on the next sync.
      */
-    private fun restore() {
+    /** What didn't come back, in his words; empty when everything did. Each kind is tried on its own and remembered once back. */
+    private fun restore(p: android.content.SharedPreferences): List<String> {
         status.value = "Getting your records and photos back from the home base…"
         fun items(name: String) = JSONObject(get("/v1/records/$name")).optJSONArray("items") ?: JSONArray()
-        com.pulsepointlabs.sarahmonitor.core.MonitorHub.bp.mergeJson(items("bp_readings.json"))
-        com.pulsepointlabs.sarahmonitor.core.MonitorHub.glucose.mergeJson(items("glucose_readings.json"))
-        com.pulsepointlabs.sarahmonitor.core.MonitorHub.body.mergeJson(items("body_readings.json"))
-        com.pulsepointlabs.sarahmonitor.core.MonitorHub.spo2.mergeJson(items("spo2_readings.json"))
-        com.pulsepointlabs.sarahmonitor.response.SarahNotebook.mergeFromHome(items(com.pulsepointlabs.sarahmonitor.response.SarahNotebook.FILE))
-        com.pulsepointlabs.sarahmonitor.response.AnatomyLog.mergeFromHome(items(com.pulsepointlabs.sarahmonitor.response.AnatomyLog.FILE))
-        runCatching { com.pulsepointlabs.sarahmonitor.response.PhotoInfo.mergeFromHome(items(com.pulsepointlabs.sarahmonitor.response.PhotoInfo.FILE)) }
-        val dir = com.pulsepointlabs.sarahmonitor.response.SarahPhotos.dir(app)
-        val names = JSONObject(get("/v1/photos")).optJSONArray("names") ?: JSONArray()
-        val sent = prefs?.getStringSet("photos_sent", emptySet()).orEmpty().toMutableSet()
-        for (i in 0 until names.length()) {
-            val name = names.getString(i)
-            if (!Regex("^[0-9]{10,16}-[A-Za-z0-9]{1,12}\\.jpg$").matches(name)) continue
-            val f = File(dir, name)
-            if (!f.exists()) download(name, f)
-            sent += name
+        val notBack = mutableListOf<String>()
+        fun part(key: String, label: String, block: () -> Unit) {
+            if (p.getBoolean("restored_$key", false)) return
+            runCatching(block).onSuccess { p.edit().putBoolean("restored_$key", true).apply() }
+                .onFailure { notBack += label; com.pulsepointlabs.sarahmonitor.core.DiagLog.add("home base", "restore didn't finish", "what" to label, "why" to (it.message ?: it.javaClass.simpleName).take(120)) }
         }
-        prefs?.edit()?.putStringSet("photos_sent", HashSet(sent))?.apply()
-        val from = System.currentTimeMillis() - 90 * 86_400_000L
-        val a = JSONObject(get("/v1/memory?from=$from", slow)).optJSONArray("lines") ?: JSONArray()
-        com.pulsepointlabs.sarahmonitor.response.SarahMemory.restore((0 until a.length()).map { memoryLine(a.getJSONObject(it)) })
+        part("bp", "blood pressure") { com.pulsepointlabs.sarahmonitor.core.MonitorHub.bp.mergeJson(items("bp_readings.json")) }
+        part("glucose", "glucose") { com.pulsepointlabs.sarahmonitor.core.MonitorHub.glucose.mergeJson(items("glucose_readings.json")) }
+        part("body", "weight") { com.pulsepointlabs.sarahmonitor.core.MonitorHub.body.mergeJson(items("body_readings.json")) }
+        part("spo2", "oxygen") { com.pulsepointlabs.sarahmonitor.core.MonitorHub.spo2.mergeJson(items("spo2_readings.json")) }
+        part("notebook", "Sarah's notebook") { com.pulsepointlabs.sarahmonitor.response.SarahNotebook.mergeFromHome(items(com.pulsepointlabs.sarahmonitor.response.SarahNotebook.FILE)) }
+        part("anatomy", "head-to-toe findings") { com.pulsepointlabs.sarahmonitor.response.AnatomyLog.mergeFromHome(items(com.pulsepointlabs.sarahmonitor.response.AnatomyLog.FILE)) }
+        part("photo_info", "photo details") { com.pulsepointlabs.sarahmonitor.response.PhotoInfo.mergeFromHome(items(com.pulsepointlabs.sarahmonitor.response.PhotoInfo.FILE)) }
+        if (listOf("bp", "glucose", "body", "spo2").all { p.getBoolean("restored_$it", false) }) p.edit().putBoolean(RESTORED_RECORDS, true).apply()
+        part("chat", "chat history") {
+            val from = System.currentTimeMillis() - 90 * 86_400_000L
+            val a = JSONObject(get("/v1/memory?from=$from", slow)).optJSONArray("lines") ?: JSONArray()
+            com.pulsepointlabs.sarahmonitor.response.SarahMemory.restore((0 until a.length()).map { memoryLine(a.getJSONObject(it)) })
+        }
+        part("photos", "photos") {
+            val dir = com.pulsepointlabs.sarahmonitor.response.SarahPhotos.dir(app)
+            val names = JSONObject(get("/v1/photos")).optJSONArray("names") ?: JSONArray()
+            val sent = p.getStringSet("photos_sent", emptySet()).orEmpty().toMutableSet()
+            var missed = 0
+            for (i in 0 until names.length()) {
+                val name = names.getString(i)
+                if (!Regex("^[0-9]{10,16}-[A-Za-z0-9]{1,12}\\.jpg$").matches(name)) continue
+                val f = File(dir, name)
+                // One photo that won't come down doesn't stop the rest.
+                if (!f.exists() && runCatching { download(name, f) }.isFailure) { missed++; continue }
+                sent += name
+            }
+            p.edit().putStringSet("photos_sent", HashSet(sent)).apply()
+            if (missed > 0) error("$missed photo${if (missed == 1) "" else "s"} didn't download")
+        }
+        return notBack
     }
 
     /** 0.54: the strap log, a file a day, each sent again whenever it has grown. */

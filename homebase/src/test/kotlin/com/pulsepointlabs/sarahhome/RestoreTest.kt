@@ -28,11 +28,14 @@ class RestoreTest {
         dir.deleteRecursively()
     }
 
-    @Test fun readingsAreStillReplacedWhole() {
+    // 0.71.1: replaced whole only by a phone that has restored (replace=1); otherwise merged (RecordsNeverDroppedTest).
+    @Test fun readingsAreReplacedWholeOnlyByARestoredPhone() {
         val dir = Files.createTempDirectory("home").toFile()
         val a = Archive(dir)
         a.putRecord("bp_readings.json", "[{\"t\":1,\"sys\":120,\"dia\":80}]".toByteArray())
         a.putRecord("bp_readings.json", "[]".toByteArray())
+        assertEquals(1, a.record("bp_readings.json").length())
+        a.putRecord("bp_readings.json", "[]".toByteArray(), replace = true)
         assertEquals(0, a.record("bp_readings.json").length())
         dir.deleteRecursively()
     }
