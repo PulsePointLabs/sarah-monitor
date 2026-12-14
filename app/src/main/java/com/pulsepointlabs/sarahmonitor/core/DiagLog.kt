@@ -28,6 +28,7 @@ object DiagLog {
             runCatching { File(c.applicationContext.filesDir, FILE).takeIf { it.exists() }?.readLines()?.takeLast(KEEP)?.forEach { buffer.addLast(it) } }
         }
         add("app", "started", "version" to version())
+        com.pulsepointlabs.sarahmonitor.response.AppChanges.installed = version()?.let { "phone $it" }
     }
 
     /** One event. [fields]: name to value; nulls are left out. Never throws. */

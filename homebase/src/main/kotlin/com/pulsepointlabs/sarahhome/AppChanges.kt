@@ -3,6 +3,7 @@ package com.pulsepointlabs.sarahhome
 import org.json.JSONArray
 import org.json.JSONObject
 
+// Same as the phone's response/AppChanges.kt (keep the two in step).
 /**
  * 0.70.7: Sarah's window on how Sarah Monitor is being built. Her app_changes tool reads the latest release notes
  * (the commit messages on the release branch of the public repo), so when Ben asks her how the app's going, what
@@ -22,36 +23,64 @@ object AppChanges {
         "and every release comes with plain notes; app_changes reads them. When he asks how the app is going, whether something got fixed, or what you " +
         "think he or Claude should do better, read app_changes first, then answer like his research partner who uses the app every day: honest and " +
         "specific, naming what you've seen work or fail in your own conversations with him and in your notebook flags, and what's still open. If " +
-        "something he asked for isn't in the notes, say so plainly. Never invent what a release contains."
+        "something he asked for isn't in the notes, say so plainly. Never invent what a release contains. Only a published release is something he has; changes not released yet aren't on his phone."
 
-    /** The newest [count] releases as JSON (fetched from GitHub). Never throws; says why when it can't. */
-    fun fetch(count: Int = 8): String = runCatching {
-        val n = count.coerceIn(1, 25)
-        val url = java.net.URL("https://api.github.com/repos/$REPO/commits?sha=" + java.net.URLEncoder.encode(BRANCH, "UTF-8") + "&per_page=$n")
-        val c = (url.openConnection() as java.net.HttpURLConnection).apply {
+    /** 0.71.1: what's installed here ("phone 0.71.1", "home base 0.71.1"), set at start-up, shown beside the latest release. */
+    @Volatile var installed: String? = null
+
+    private fun getJson(path: String): String? {
+        val c = (java.net.URL("https://api.github.com/repos/$REPO/$path").openConnection() as java.net.HttpURLConnection).apply {
             connectTimeout = 10_000; readTimeout = 15_000
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", "sarah-monitor-app")
         }
-        if (c.responseCode != 200) return "Couldn't reach the repo right now (GitHub said ${c.responseCode})."
-        val body = c.inputStream.bufferedReader().use { it.readText() }
-        format(JSONArray(body))
+        return if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText() } else null
+    }
+
+    /**
+     * The newest [count] published releases, plus any commits on the branch after the newest one, labeled as not
+     * released (0.71.1, audit finding 11: she read branch commits, so a staged fix sounded shipped before any APK had
+     * it). Never throws; says why when it can't.
+     */
+    fun fetch(count: Int = 8): String = runCatching {
+        val n = count.coerceIn(1, 25)
+        val releases = JSONArray(getJson("releases?per_page=$n") ?: return "Couldn't reach the repo's releases right now.")
+        val newest = (0 until releases.length()).map { releases.getJSONObject(it) }.firstOrNull { !it.optBoolean("draft") }
+        val ahead = newest?.optString("tag_name")?.takeIf { it.isNotBlank() }?.let { tag ->
+            getJson("compare/" + java.net.URLEncoder.encode(tag, "UTF-8") + "..." + java.net.URLEncoder.encode(BRANCH, "UTF-8"))
+                ?.let { JSONObject(it).optJSONArray("commits") }
+        } ?: JSONArray()
+        format(releases, ahead, installed)
     }.getOrElse { "Couldn't reach the repo right now (${it.message?.take(80) ?: "no connection"})." }
 
-    /** GitHub's commit list → what she reads. Pure; unit-tested. */
-    fun format(commits: JSONArray): String {
+    /** GitHub's releases and the commits after the newest one → what she reads. Pure; unit-tested. */
+    fun format(releases: JSONArray, notReleased: JSONArray = JSONArray(), installedHere: String? = null): String {
         val out = JSONArray()
-        for (i in 0 until commits.length()) {
-            val o = commits.optJSONObject(i) ?: continue
-            val commit = o.optJSONObject("commit") ?: continue
-            val msg = notes(commit.optString("message"))
-            if (msg.isBlank()) continue
+        for (i in 0 until releases.length()) {
+            val r = releases.optJSONObject(i) ?: continue
+            if (r.optBoolean("draft")) continue
+            val body = notes(r.optString("body"))
             out.put(JSONObject()
-                .put("date", commit.optJSONObject("author")?.optString("date")?.take(10) ?: "")
-                .put("release", msg.lineSequence().first().take(200))
-                .put("notes", msg.lineSequence().drop(1).joinToString("\n").trim().take(3_000)))
+                .put("version", r.optString("name").ifBlank { r.optString("tag_name") })
+                .put("published", r.optString("published_at").take(10))
+                .put("release", body.lineSequence().firstOrNull()?.take(200) ?: "")
+                .put("notes", body.lineSequence().drop(1).joinToString("\n").trim().take(3_000)))
         }
-        return JSONObject().put("repo", "github.com/$REPO").put("branch", BRANCH).put("newest_first", out).toString()
+        val pending = JSONArray()
+        // GitHub lists compare commits oldest first; newest first here like the releases.
+        for (i in notReleased.length() - 1 downTo 0) {
+            val c = notReleased.optJSONObject(i)?.optJSONObject("commit") ?: continue
+            val msg = notes(c.optString("message"))
+            if (msg.isBlank()) continue
+            pending.put(JSONObject().put("date", c.optJSONObject("author")?.optString("date")?.take(10) ?: "")
+                .put("change", msg.lineSequence().first().take(200)).put("notes", msg.lineSequence().drop(1).joinToString("\n").trim().take(1_500)))
+        }
+        return JSONObject().put("repo", "github.com/$REPO").put("branch", BRANCH)
+            .put("installed_here", installedHere ?: "unknown")
+            .put("published_releases_newest_first", out)
+            .put("not_released_yet", pending)
+            .put("how_to_read", "Only published_releases are in an app he can install. not_released_yet is work committed after the newest release: it isn't on his phone, so never call it shipped or fixed for him.")
+            .toString()
     }
 
     /** A commit message minus the co-author line. Pure. */

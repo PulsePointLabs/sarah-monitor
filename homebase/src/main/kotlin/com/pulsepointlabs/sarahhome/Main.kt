@@ -14,6 +14,7 @@ fun main(args: Array<String>) {
     val port = arg("--port")?.toIntOrNull() ?: 8459
     root.mkdirs()
     val version = object {}.javaClass.getResourceAsStream("/version.txt")?.use { it.readBytes().toString(Charsets.UTF_8).trim() } ?: "dev"
+    AppChanges.installed = "home base $version"
     val logFile = File(root, "logs/homebase.log").apply { parentFile.mkdirs() }
     val log: (String) -> Unit = { msg ->
         val line = "${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))} $msg"
