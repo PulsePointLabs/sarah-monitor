@@ -82,6 +82,47 @@ class ObsLink(
     private var recording = false
     private var paused = false
     private var nextId = 1
+    private val waiting = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<JSONObject?>>()
+
+    /** One obs-websocket request and its answer (null when it failed, OBS isn't connected, or no answer in [ms]). */
+    suspend fun request(type: String, data: JSONObject? = null, ms: Long = 4_000L): JSONObject? {
+        val ws = socket ?: return null
+        if (!_status.value.connected) return null
+        val id = "req-${nextId++}"
+        val answer = kotlinx.coroutines.CompletableDeferred<JSONObject?>()
+        waiting[id] = answer
+        val d = JSONObject().put("requestType", type).put("requestId", id).apply { data?.let { put("requestData", it) } }
+        if (!ws.send(JSONObject().put("op", 6).put("d", d).toString())) { waiting.remove(id); return null }
+        return kotlinx.coroutines.withTimeoutOrNull(ms) { answer.await() }.also { waiting.remove(id) }
+    }
+
+    /**
+     * 0.71.1: the moment of climax on the PC (Dec 11, he asked for a screenshot or the video time at climax). While
+     * OBS is recording: the recording's timecode at [atMs], a chapter mark in the recording (OBS 30.2+), and a
+     * screenshot of what's on screen saved beside his recordings. Null when OBS isn't connected or recording.
+     * [saidAtMs] is when he said it (the screenshot is taken then; the timecode is for [atMs]).
+     */
+    suspend fun climaxCapture(atMs: Long, saidAtMs: Long): JSONObject? {
+        if (!_status.value.connected || !recording) return null
+        val out = JSONObject()
+        request("GetRecordStatus")?.optJSONObject("responseData")?.let { r ->
+            val back = System.currentTimeMillis() - atMs
+            val at = (r.optLong("outputDuration", -1L) - back).takeIf { it >= 0 }
+            at?.let { out.put("recording_at_ms", it).put("recording_timecode", ObsLink.timecode(it)) }
+        }
+        request("CreateRecordChapter", JSONObject().put("chapterName", "Climax " + ObsLink.timecode(out.optLong("recording_at_ms", 0L))))
+            ?.let { out.put("chapter_marked", it.optJSONObject("requestStatus")?.optBoolean("result") == true) }
+        val scene = request("GetCurrentProgramScene")?.optJSONObject("responseData")?.optString("currentProgramSceneName")?.ifBlank { null }
+        val dir = request("GetRecordDirectory")?.optJSONObject("responseData")?.optString("recordDirectory")?.ifBlank { null }
+        if (scene != null && dir != null) {
+            val stamp = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss").withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(saidAtMs))
+            val path = dir.trimEnd('/', '\\') + (if (dir.contains('\\')) "\\" else "/") + "Sarah climax $stamp.png"
+            val ok = request("SaveSourceScreenshot", JSONObject().put("sourceName", scene).put("imageFormat", "png").put("imageFilePath", path), ms = 8_000L)
+                ?.optJSONObject("requestStatus")?.optBoolean("result") == true
+            if (ok) out.put("screenshot", path).put("screenshot_taken_at", saidAtMs)
+        }
+        return out.takeIf { it.length() > 0 }
+    }
 
     /** Connects / disconnects to match the settings. Safe to call often. */
     @Synchronized
@@ -143,7 +184,8 @@ class ObsLink(
                 ws.send(JSONObject().put("op", 6).put("d", JSONObject().put("requestType", "GetRecordStatus").put("requestId", "status-${nextId++}")).toString())
             }
             5 -> if (d.optString("eventType") == "RecordStateChanged") onRecordState(d.optJSONObject("eventData") ?: JSONObject(), System.currentTimeMillis())
-            7 -> if (d.optString("requestType") == "GetRecordStatus" && d.optJSONObject("requestStatus")?.optBoolean("result") == true) {
+            7 -> if (waiting.containsKey(d.optString("requestId"))) waiting.remove(d.optString("requestId"))?.complete(d)
+            else if (d.optString("requestType") == "GetRecordStatus" && d.optJSONObject("requestStatus")?.optBoolean("result") == true) {
                 val r = d.optJSONObject("responseData") ?: return
                 val now = System.currentTimeMillis()
                 if (r.optBoolean("outputActive") && !recording) {
@@ -179,6 +221,8 @@ class ObsLink(
 
     companion object {
         private fun sha256b64(s: String): String = java.util.Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(s.toByteArray()))
+        /** 754_000 ms → "0:12:34". Pure; unit-tested. */
+        fun timecode(ms: Long): String { val s = (ms / 1000).coerceAtLeast(0); return "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) }
         /** obs-websocket 5 auth: base64(sha256(base64(sha256(password + salt)) + challenge)). */
         fun auth(password: String, salt: String, challenge: String): String = sha256b64(sha256b64(password + salt) + challenge)
     }

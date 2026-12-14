@@ -132,6 +132,7 @@ object LookBack {
                             val words = m.note.ifBlank { m.label }
                             put("said", words.take(220))
                             m.wellbeing?.let { put("feeling_1_5", it) }; m.selfStress?.let { put("stress_0_10", it) }
+                            ClimaxWatch.lines(m.snapshot).takeIf { it.isNotEmpty() }?.let { put("what_he_was_watching", JSONArray(it)) }
                         }
                 }))
                 if (ms.size > kept.size) put("notes_skipped_in_middle", ms.size - kept.size)

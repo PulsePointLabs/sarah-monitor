@@ -95,6 +95,7 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
             SettingsPage.Recording -> listOf(
                 SettingsTab("Dictation") { VoiceSection(onMessage) },
                 SettingsTab("OBS") { ObsSection() },
+                SettingsTab("At climax") { ClimaxCaptureSection() },
                 SettingsTab("API keys") { ApiKeysSection(onMessage); Column { extra() } },
                 SettingsTab("Sample session") { SampleSessionSection(onMessage) }
             )

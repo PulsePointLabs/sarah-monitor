@@ -475,3 +475,38 @@ fun ObsSection() {
         }
     }
 }
+
+/**
+ * 0.71.1: what he was watching at a climax (his Dec 11 ask). OBS on the PC: a screenshot beside his recordings, a
+ * chapter in the recording and its timecode. The phone: the title, app and where in it, which needs Notification access.
+ */
+@Composable
+fun ClimaxCaptureSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var phoneOk by remember { mutableStateOf(com.pulsepointlabs.sarahmonitor.core.NowPlaying.granted(context)) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val o = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) phoneOk = com.pulsepointlabs.sarahmonitor.core.NowPlaying.granted(context) }
+        lifecycle.lifecycle.addObserver(o); onDispose { lifecycle.lifecycle.removeObserver(o) }
+    }
+    val obs by com.pulsepointlabs.sarahmonitor.core.MonitorHub.obs.status.collectAsState()
+    val pink = Color(0xFFFF7AB6)
+    SettingsSection("What you were watching at climax", pink, icon = androidx.compose.material.icons.Icons.Default.Videocam) {
+        Text("Every climax you mark keeps what was on screen, so you can go back to it.", color = MonitorColors.label, fontSize = 13.sp)
+        SettingRow(
+            "On your PC, with OBS recording",
+            when {
+                !obs.connected -> "OBS isn't connected (OBS tab)"
+                !obs.recording -> "Connected. Starts when OBS is recording: a screenshot beside your recordings, a chapter mark, and the recording time"
+                else -> "Ready: a screenshot beside your recordings, a chapter mark, and the recording time"
+            }
+        ) { Text(if (obs.connected && obs.recording) "●" else "○", color = if (obs.connected && obs.recording) MonitorColors.good else MonitorColors.dim, fontSize = 18.sp) }
+        SettingRow(
+            "On this phone",
+            if (phoneOk) "Ready: the title, the app, and where you were in it" else "Needs Notification access, once. It only reads what's playing."
+        ) {
+            if (phoneOk) Text("●", color = MonitorColors.good, fontSize = 18.sp)
+            else TextButton(onClick = { runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }) { Text("Allow", color = pink) }
+        }
+    }
+}

@@ -909,6 +909,16 @@ object MonitorHub {
             val marker = recorder.addMarker(timestampMs, types, note, checkIn, snapshot)
             if (marker != null) {
                 pushMark(LastMark(marker.id, marker.sessionId, undo, learned, MarkerTypes.label(types)))
+                // 0.71.1: what he was watching at the climax (Dec 11 ask): OBS on the PC (screenshot, chapter,
+                // recording time) and media playing on the phone (title, app, where in it). Added to the mark when in.
+                if (climax) launch {
+                    val onPc = runCatching { obs.climaxCapture(timestampMs, reportedAt) }.getOrNull()
+                    val onPhone = runCatching { NowPlaying.snapshot(appContext, timestampMs) }.getOrNull()
+                    if (onPc != null || onPhone != null) recorder.updateMarkerSnapshot(marker.sessionId, marker.id) { o ->
+                        onPc?.let { o.put("watching_obs", it) }; onPhone?.let { o.put("watching_phone", it) }
+                    }
+                    DiagLog.add("climax", "what he was watching", "obs" to (onPc?.toString() ?: "not recording"), "phone" to (onPhone?.toString() ?: "nothing or no access"))
+                }
                 if (waitForYes) {
                     arousal.offerClimax(timestampMs, "You said: “${note.take(60)}”", marker.id)
                     _response.value = arousal.current()

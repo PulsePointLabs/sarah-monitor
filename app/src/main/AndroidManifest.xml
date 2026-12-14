@@ -144,6 +144,16 @@
             android:name=".core.MonitorService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|microphone" />
+        <!-- 0.71.1: lets the app see which media is playing at a climax mark (Notification access). Reads no notifications. -->
+        <service
+            android:name=".core.NowPlayingListener"
+            android:exported="true"
+            android:label="Sarah: what's playing at climax"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <service
             android:name=".overlay.OverlayTile"
             android:exported="true"

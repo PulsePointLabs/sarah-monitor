@@ -1074,6 +1074,10 @@ private fun EventsCard(
                 val said = remember(m) { procedureChips(m) }
                 if (said.first.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) { said.first.forEach { MetricChip(it) } }
                 said.second?.let { Text("Sarah: $it", color = MonitorColors.rmssd, fontSize = 13.sp, lineHeight = 18.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic) }
+                // 0.71.1: what he was watching at a climax (OBS on the PC, media on the phone).
+                remember(m.snapshot) { com.pulsepointlabs.sarahmonitor.core.ClimaxWatch.lines(m.snapshot) }.forEach {
+                    Text(it, color = EpisodePink, fontSize = 12.sp, fontWeight = FontWeight.Bold, lineHeight = 16.sp)
+                }
                 com.pulsepointlabs.sarahmonitor.session.CheckIn.of(m).label?.let { Text("Check-in: $it", color = com.pulsepointlabs.sarahmonitor.ui.StressColor, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                 if (metrics.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) { metrics.forEach { MetricChip(it) } }
                 if (!expanded) EventSpark(d, m.timestampMs, 120_000L, color, Modifier.fillMaxWidth().height(36.dp))
