@@ -42,6 +42,10 @@
     <uses-permission android:name="android.permission.health.READ_BONE_MASS" />
     <uses-permission android:name="android.permission.health.READ_BODY_WATER_MASS" />
     <uses-permission android:name="android.permission.health.READ_BASAL_METABOLIC_RATE" />
+    <!-- 0.73: his heart rate, HRV and breathing go into Health Connect so apps he allows (ChatGPT, Claude) can read them. -->
+    <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.WRITE_HEART_RATE_VARIABILITY" />
+    <uses-permission android:name="android.permission.health.WRITE_RESPIRATORY_RATE" />
 
     <application
         android:networkSecurityConfig="@xml/network_security_config"

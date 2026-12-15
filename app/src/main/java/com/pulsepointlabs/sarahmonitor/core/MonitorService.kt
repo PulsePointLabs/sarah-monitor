@@ -73,6 +73,8 @@ class MonitorService : Service() {
         }
         // Glucose meters such as the OneTouch Verio Reflect sync to their own app; when that app shares to
         // Health Connect, new readings are picked up here every 2 minutes (BP from Omron Connect likewise).
+        // 0.73: his heart rate, HRV and breathing go into Health Connect for the apps he lets read it.
+        com.pulsepointlabs.sarahmonitor.health.HealthShare.start(this, scope, MonitorHub.recorder.dao)
         scope.launch {
             val health = HealthConnectImporter(this@MonitorService)
             while (isActive) {

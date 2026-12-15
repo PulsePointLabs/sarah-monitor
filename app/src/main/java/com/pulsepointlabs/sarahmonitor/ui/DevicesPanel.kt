@@ -56,7 +56,7 @@ fun SensorsScreen(
 /** Every device's section (shown in Settings as dropdowns). */
 fun deviceSections(onHealthConnectImport: () -> Unit, onCsvImport: () -> Unit, onMessage: (String) -> Unit): List<PageSection> =
         listOf(
-            PageSection(7) { H10Section() },
+            PageSection(8) { H10Section(onHealthConnectImport) },
             PageSection(10) { CivetSection(onMessage) },
             PageSection(6) { OmronSection() },
             PageSection(10) { com.pulsepointlabs.sarahmonitor.emg.EmgSection() },
@@ -124,7 +124,7 @@ private fun DeviceList(devices: List<BleDevice>, onPick: (BleDevice) -> Unit) {
 }
 
 @Composable
-private fun H10Section() {
+private fun H10Section(onHealthConnect: () -> Unit) {
     val client = MonitorHub.h10
     val state by client.state.collectAsState()
     val devices by client.devices.collectAsState()
@@ -138,6 +138,10 @@ private fun H10Section() {
             PanelButton("Forget") { client.disconnect(); client.forget() }
         }
         DeviceList(devices) { client.connect(it.address) }
+        // 0.73: whether his heart rate, HRV and breathing are reaching Health Connect (for ChatGPT, Claude and the rest).
+        val shared by com.pulsepointlabs.sarahmonitor.health.HealthShare.status.collectAsState()
+        Text(shared, color = MonitorColors.label, fontSize = 13.sp)
+        if (shared.startsWith("Not shared")) Buttons { PanelButton("Health Connect", onHealthConnect) }
     }
 }
 

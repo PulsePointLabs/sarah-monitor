@@ -135,8 +135,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private val healthPermissionLauncher = registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
+        val shared = granted.containsAll(com.pulsepointlabs.sarahmonitor.health.HealthShare.writePermissions)
         if (granted.containsAll(healthImporter.permissions)) importHealthConnect()
-        else toast("Health Connect access wasn't granted.")
+        else if (!shared) toast("Health Connect access wasn't granted.")
+        if (shared) toast("Heart rate, HRV and breathing will be shared to Health Connect within 5 minutes.")
     }
 
     private var pendingCsv: String? = null
@@ -372,8 +374,11 @@ class MainActivity : ComponentActivity() {
             return
         }
         kotlinx.coroutines.MainScope().launch {
-            if (healthImporter.hasPermissions()) importHealthConnect()
-            else healthPermissionLauncher.launch(healthImporter.requestPermissions)
+            // 0.73: also asks to write heart rate, HRV and breathing when that isn't allowed yet.
+            val wanted = healthImporter.requestPermissions + com.pulsepointlabs.sarahmonitor.health.HealthShare.writePermissions
+            val granted = androidx.health.connect.client.HealthConnectClient.getOrCreate(this@MainActivity).permissionController.getGrantedPermissions()
+            if (granted.containsAll(healthImporter.permissions + com.pulsepointlabs.sarahmonitor.health.HealthShare.writePermissions)) importHealthConnect()
+            else healthPermissionLauncher.launch(wanted)
         }
     }
 
