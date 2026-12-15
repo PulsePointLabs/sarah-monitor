@@ -106,7 +106,7 @@ class Alerts(private val dir: File, private val log: (String) -> Unit) {
             "<body style='font-family:system-ui;background:#0b0f14;color:#e6eef5;padding:32px'><h2>This alert has ended.</h2>" +
             "<p>Alert pages stop working after 72 hours, or as soon as he answers before anyone was texted.</p></body>"
 
-        private val STATUSES = setOf("asking", "texted", "ok", "ended")
+        private val STATUSES = setOf("asking", "texted", "ok", "ended", "practice")
 
         /** Only the fields the page shows, of the right types and sizes. Everything else the phone sent is dropped. */
         fun clean(o: JSONObject): JSONObject {

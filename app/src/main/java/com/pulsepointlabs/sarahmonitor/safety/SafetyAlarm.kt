@@ -185,12 +185,13 @@ object SafetyAlarm {
         job = scope.launch {
             notifyAsking(inc)
             launch { fetchLocation()?.let { l -> update { it.copy(location = l) } } }
-            if (!practice) launch { publishPage(inc.id)?.let { url -> update { it.copy(pageUrl = url) } } }
+            // 0.75.1: a practice run publishes a real page too (marked practice), so the link shows in what would be sent.
+            launch { publishPage(inc.id)?.let { url -> update { it.copy(pageUrl = url) } } }
             // 0.75: Sarah's note for whoever helps him; the page picks it up as soon as it's written.
             launch {
                 writeNote(e)?.let { n ->
                     if (_state.value?.id == inc.id) update { it.copy(sarahNote = n) }
-                    if (!practice) pushPage(inc.id)
+                    pushPage(inc.id)
                 }
             }
             vibrate(true)
@@ -271,7 +272,7 @@ object SafetyAlarm {
         DiagLog.add("safety", "sending", "why" to why, "practice" to inc.practice)
         // A few more seconds for the location and the page link, if they aren't in yet.
         val wantLoc = locationAllowed()
-        val wantPage = !inc.practice && com.pulsepointlabs.sarahmonitor.home.HomeBase.paired
+        val wantPage = com.pulsepointlabs.sarahmonitor.home.HomeBase.paired
         withTimeoutOrNull(6_000L) { while ((wantLoc && _state.value?.location == null) || (wantPage && _state.value?.pageUrl == null)) delay(250) }
         val cur = _state.value ?: return
         val text = alertText(cur, why)
@@ -332,9 +333,17 @@ object SafetyAlarm {
     /** The intro text, sent by hand from the settings so his people know what a real one looks like. */
     fun sendTest(): String {
         val n = SafetySettings.name.value
-        val text = "Test from $n's Sarah Monitor: you're set up as a safety contact. If the monitor detects a hard fall or a dangerous heart rhythm and $n doesn't answer, you'll get a text with the location and a live link. No action needed."
         val contacts = SafetySettings.contacts.value
-        contacts.forEachIndexed { i, c -> sms("test", 200 + i, c, text) }
+        val head = "Test from $n's Sarah Monitor: you're set up as a safety contact. If $n falls or has a dangerous heart rhythm and doesn't answer, you'll get a text with the street address, a map link and a live page. No action needed."
+        // 0.75.1: the test carries a real sample page (marked as a test), so they see the live page they'd get.
+        scope.launch {
+            val id = token()
+            val url = runCatching { com.pulsepointlabs.sarahmonitor.home.HomeBase.putAlert(id, packet(test = true)) }.getOrNull()
+            val text = head + (url?.let { " Sample of the live page: $it" } ?: "")
+            contacts.forEachIndexed { i, c -> sms("test", 200 + i, c, text) }
+            DiagLog.add("safety", "test page", "link" to (url != null))
+        }
+        val text = head
         addLog("Test text", "Sent to ${contacts.joinToString(", ") { it.name }}")
         DiagLog.add("safety", "test text", "to" to contacts.size)
         return text
@@ -417,13 +426,14 @@ object SafetyAlarm {
      * and strap status (15 minutes before through now), posture and movement words, and symptom labels from what he
      * said to Sarah in the 3 hours before. Never a session, a note, a marker, pelvic or other sensor data, or his words.
      */
-    private fun packet(): JSONObject {
-        val inc = _state.value
+    private fun packet(test: Boolean = false): JSONObject {
+        val inc = if (test) null else _state.value
         val e = inc?.event
         val now = System.currentTimeMillis()
         val from = (e?.atMs ?: now) - 15 * 60_000L
         val loc = inc?.location ?: lastLoc
         val status = when {
+            test || inc?.practice == true -> "practice"
             inc == null -> "ended"
             inc.okAt != null -> "ok"
             inc.phase == Phase.Asking -> "asking"
@@ -434,7 +444,7 @@ object SafetyAlarm {
         }.getOrDefault(emptyList())
         return JSONObject()
             .put("name", SafetySettings.name.value)
-            .put("kind", e?.kind?.title ?: "Safety alert")
+            .put("kind", e?.kind?.title ?: if (test) "Test of the safety alert" else "Safety alert")
             .put("evidence", e?.evidence ?: "")
             .put("detectedAt", e?.atMs ?: now)
             .put("status", status)

@@ -50,6 +50,10 @@ class AlertsTest {
         assertTrue(Alerts.clean(packet()).isNull("sarahNote"))
     }
 
+    @Test fun practicePagesAreMarkedPractice() {
+        assertEquals("practice", Alerts.clean(packet().put("status", "practice")).getString("status"))
+    }
+
     @Test fun addressIsKeptPlain() {
         val p = packet(); p.getJSONObject("location").put("address", "100 Main St, Kilmarnock, VA 22482")
         assertEquals("100 Main St, Kilmarnock, VA 22482", Alerts.clean(p).getJSONObject("location").getString("address"))

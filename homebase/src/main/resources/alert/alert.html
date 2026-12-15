@@ -97,8 +97,8 @@
   function render(a) {
     var name = a.name || 'He';
     var b = $('banner');
-    b.className = 'banner ' + (a.status === 'ok' ? 'ok' : a.status === 'asking' ? 'asking' : 'texted');
-    set('state', a.status === 'ok' ? 'He answered' : a.status === 'asking' ? 'Checking on him' : 'No answer');
+    b.className = 'banner ' + (a.status === 'ok' || a.status === 'practice' ? 'ok' : a.status === 'asking' ? 'asking' : 'texted');
+    set('state', a.status === 'practice' ? 'Practice: he is fine' : a.status === 'ok' ? 'He answered' : a.status === 'asking' ? 'Checking on him' : 'No answer');
     set('title', a.status === 'ok' ? name + ' says he’s okay' : a.kind);
     var when = a.kind + ' at ' + t(a.detectedAt) + '.';
     if (a.status === 'texted') when += ' ' + name + ' didn’t answer the monitor’s spoken check' + (a.textedAt ? ' (texted ' + t(a.textedAt) + ').' : '.');
