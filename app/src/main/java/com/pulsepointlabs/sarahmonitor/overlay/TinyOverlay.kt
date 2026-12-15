@@ -79,6 +79,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlin.math.max
 import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.nativeCanvas
 
 /*
  * Every floating overlay, at every size, is one tile with the same four pieces (see TileLayout): a name bar (the
@@ -128,6 +129,8 @@ private class Live(
     val word: StateWord? = null,
     val chips: Map<String, ChipValue> = emptyMap(),
     val series: List<Double> = emptyList(),
+    /** 0.75.2: how much time the trend line covers, written on its grid (null: no time label). */
+    val span: String? = "2 min",
     val band: ((Double) -> Color)? = null,
     val phases: List<TimelinePoint>? = null,
     val ecg: Boolean = false
@@ -216,7 +219,8 @@ fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
 
         // The big reading: the number right-aligned in its widest value's room (so it doesn't shuffle as digits
         // change) with its arrows after it, or, for Phase, the word.
-        Row(Modifier.place(plan.hero), verticalAlignment = Alignment.CenterVertically) {
+        // 0.75.2: centered in its box (it sat at the left edge with empty room to its right).
+        Row(Modifier.place(plan.hero), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
             val glow = Shadow(valueColor.copy(alpha = 0.55f), Offset.Zero, 18f)
             if (read.shape.heroIsWord) {
                 val text = TileLayout.pickWord(read.value, read.short, plan.heroSize, plan.hero.w, measure)
@@ -349,6 +353,24 @@ private fun TrendStrip(read: Live, color: Color, modifier: Modifier) {
             // Room for the end dot at the top and the right.
             val top = 3.dp.toPx()
             val usable = size.height - top - 1.dp.toPx()
+            // 0.75.2: a grid you can read: faint lines at the high, middle and low, quarter marks across the time,
+            // the time it covers at the left and the high and low values at the right (on a strip tall enough).
+            if (size.height >= 26.dp.toPx()) {
+                val grid = Color.White.copy(alpha = 0.08f)
+                val stroke = 1.dp.toPx()
+                listOf(top, top + usable / 2, top + usable).forEach { y -> drawLine(grid, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), stroke) }
+                (1..3).forEach { q -> val x = size.width * q / 4f; drawLine(grid, androidx.compose.ui.geometry.Offset(x, top), androidx.compose.ui.geometry.Offset(x, top + usable), stroke) }
+                val px = (size.height * 0.2f).coerceIn(10.dp.toPx(), 16.dp.toPx())
+                val paint = android.graphics.Paint().apply { isAntiAlias = true; textSize = px; this.setColor(android.graphics.Color.argb(200, 205, 218, 232)) }
+                val nc = drawContext.canvas.nativeCanvas
+                read.span?.let { nc.drawText(it, 3.dp.toPx(), top + px, paint) }
+                fun f(x: Double) = if (hi < 10) "%.1f".format(x) else x.roundToInt().toString()
+                if (hi - lo >= 1e-6 && usable >= 2.6f * px) {
+                    paint.textAlign = android.graphics.Paint.Align.RIGHT
+                    nc.drawText(f(hi), size.width - 16.dp.toPx(), top + px, paint)
+                    nc.drawText(f(lo), size.width - 16.dp.toPx(), top + usable - 2.dp.toPx(), paint)
+                }
+            }
             fun yOf(x: Double) = top + usable - ((x - lo) / span).toFloat() * usable
             drawSmoothTrend(v, 0f, size.width - 3.dp.toPx(), ::yOf, color, read.band, lo, hi, fill = true)
         }
@@ -563,7 +585,7 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
                     "Vs first" to ChipValue(history.firstOrNull()?.takeIf { history.size >= 2 && last != null }?.let { f -> "%+d".format(last!!.systolic - f.systolic) } ?: "--"),
                     "Readings" to ChipValue("${inSession.size}")
                 ),
-                series = history.map { it.systolic.toDouble() }, band = { v -> bpColor(v.safeInt(), 70) }
+                series = history.map { it.systolic.toDouble() }, span = if (inSession.size >= 2) "session" else "24 h", band = { v -> bpColor(v.safeInt(), 70) }
             )
         }
         OverlayKind.Pelvic -> {
@@ -626,7 +648,7 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
                     "Builds" to ChipValue("${r.nearClimaxBuilds}", if (r.nearClimaxBuilds > 0) MonitorColors.pnn50 else null),
                     "Strokes" to ChipValue(r.strokesPerMin?.takeIf { r.stroking == true }?.let { "${it.roundToInt()}" } ?: "--")
                 ),
-                series = r.timeline.takeLast(120).map { it.approach.toDouble() },
+                series = r.timeline.takeLast(120).map { it.approach.toDouble() }, span = null,
                 band = { v -> levelColor(StateWords.nearClimax(v.safeInt())!!.level) }
             )
         }

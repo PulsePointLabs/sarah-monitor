@@ -138,7 +138,7 @@ class MainActivity : ComponentActivity() {
         val shared = granted.containsAll(com.pulsepointlabs.sarahmonitor.health.HealthShare.writePermissions)
         if (granted.containsAll(healthImporter.permissions)) importHealthConnect()
         else if (!shared) toast("Health Connect access wasn't granted.")
-        if (shared) toast("Heart rate, HRV and breathing will be shared to Health Connect within 5 minutes.")
+        if (shared) { com.pulsepointlabs.sarahmonitor.health.HealthShare.kick(); toast("Sharing heart rate, HRV and breathing to Health Connect now.") }
     }
 
     private var pendingCsv: String? = null
@@ -338,6 +338,24 @@ class MainActivity : ComponentActivity() {
         // While on screen, let the service (re)claim microphone use for voice notes from the floating panel.
         MonitorService.start(this)
         syncPip()
+        askHealthShareOnce()
+    }
+
+    /**
+     * 0.75.2: the write access for heart rate, HRV and breathing was only asked for from the Health Connect button,
+     * so on a phone that had read access already it never came up and nothing was shared. Now it's asked for on its
+     * own, once per version, whenever Health Connect is on the phone and the write access is missing.
+     */
+    private fun askHealthShareOnce() {
+        val prefs = getSharedPreferences("sarahmonitor_health_share", MODE_PRIVATE)
+        val v = runCatching { packageManager.getPackageInfo(packageName, 0).longVersionCode }.getOrDefault(0L)
+        if (prefs.getLong("asked_version", -1L) == v || !healthImporter.available()) return
+        kotlinx.coroutines.MainScope().launch {
+            val granted = runCatching { androidx.health.connect.client.HealthConnectClient.getOrCreate(this@MainActivity).permissionController.getGrantedPermissions() }.getOrNull() ?: return@launch
+            prefs.edit().putLong("asked_version", v).apply()
+            if (granted.containsAll(com.pulsepointlabs.sarahmonitor.health.HealthShare.writePermissions)) { com.pulsepointlabs.sarahmonitor.health.HealthShare.kick(); return@launch }
+            runCatching { healthPermissionLauncher.launch(com.pulsepointlabs.sarahmonitor.health.HealthShare.writePermissions + healthImporter.requestPermissions) }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

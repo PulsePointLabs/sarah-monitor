@@ -16,6 +16,7 @@ import com.pulsepointlabs.sarahmonitor.session.SessionDao
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -49,6 +50,9 @@ object HealthShare {
     val status: StateFlow<String> = _status
 
     private var started = false
+    /** 0.75.2: bumped when access is granted, so sharing starts right away instead of at the next 5-minute pass. */
+    private val wake = MutableStateFlow(0)
+    fun kick() { wake.value++ }
 
     fun start(context: Context, scope: CoroutineScope, dao: SessionDao) {
         if (started) return
@@ -58,7 +62,8 @@ object HealthShare {
             delay(20_000L)
             while (isActive) {
                 runCatching { pass(app, dao) }.onFailure { _status.value = "Health Connect: couldn't write (${it.javaClass.simpleName}); trying again in 5 min" }
-                delay(PASS_MS)
+                val seen = wake.value
+                kotlinx.coroutines.withTimeoutOrNull(PASS_MS) { wake.first { it != seen } }
             }
         }
     }

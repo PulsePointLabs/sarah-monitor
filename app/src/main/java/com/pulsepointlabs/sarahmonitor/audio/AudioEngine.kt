@@ -124,7 +124,9 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         contact = s.contact
         scheduler.onHeart(s.heartRate, rr.map { it.rawIntervalMs }, AudioSettings.followRhythm.value)
         handler.post { updateBeepLoop() }
-        dispatch(alerts.onHeart(t, s.heartRate, s.rmssdMs, s.load.score, s.contact, rr.any { HrvCalculator.isEctopic(it) }))
+        dispatch(alerts.onHeart(t, s.heartRate, s.rmssdMs, s.load.score, s.contact, false))
+        // 0.75.2: extra beats named (PVC, PAC, couplet, run), from the ECG shape and the pause after each.
+        com.pulsepointlabs.sarahmonitor.hrv.EctopyWatch.onHeart(t, s.contact, rr).forEach { dispatch(alerts.onEctopy(it)) }
     }
 
     fun onPelvic(t: Long, p: PelvicSnapshot) = dispatch(alerts.onPelvic(t, p.holding, p.holdSeconds, p.pulseCount, p.lastPulse))

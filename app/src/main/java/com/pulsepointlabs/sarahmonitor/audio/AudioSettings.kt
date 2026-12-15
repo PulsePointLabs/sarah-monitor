@@ -22,7 +22,7 @@ enum class AlertKind(val label: String, val detail: String, val defaultMode: Ale
     HrShift("Sustained HR change", "Last 45 s held 12+ bpm away from the 2 minutes before (SarahVS)", AlertMode.Tone, 10 * 60_000L),
     HrvDrop("HRV drop", "RMSSD at or below 60% of this session's median for a minute", AlertMode.Off, 10 * 60_000L),
     HighLoad("High load", "Load 58+ for a minute (82+ is high)", AlertMode.Voice, 10 * 60_000L),
-    IrregularBeat("Irregular beat", "Premature/ectopic beat in the H10's RR intervals", AlertMode.Off, 5 * 60_000L),
+    IrregularBeat("Extra beats (PACs, PVCs, runs)", "Names each one from the ECG shape and the pause after it; runs, couplets and bigeminy always come through. Quiet while the strap shifts or is off your skin.", AlertMode.Off, 5 * 60_000L),
     LongHold("Long pelvic hold", "A hold reaches the set length", AlertMode.Off, 60_000L),
     StrongContraction("Strong contraction", "Peak at least twice this session's typical (min 22 mmHg)", AlertMode.Off, 60_000L),
     ContractionBurst("Contraction burst", "4+ quick contractions, each within 3 s of the last", AlertMode.Off, 2 * 60_000L),

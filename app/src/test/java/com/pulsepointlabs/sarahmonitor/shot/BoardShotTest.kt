@@ -151,7 +151,7 @@ class BoardShotTest {
         feed(); feedHistory(); feedResponse()
         val kinds = listOf(com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.Stress, com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.HeartRate,
             com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.Hrv, com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.Respiration, com.pulsepointlabs.sarahmonitor.overlay.OverlayKind.Pelvic)
-        listOf(150 to 95, 190 to 115, 230 to 150, 280 to 180, 340 to 220, 420 to 260).forEach { (w, h) ->
+        listOf(150 to 95, 190 to 115, 230 to 150, 280 to 180, 340 to 220, 420 to 260, 330 to 120, 460 to 140, 220 to 240).forEach { (w, h) ->
             val perRow = maxOf(1, 1100 / (w + 8)); val rows = (kinds.size + perRow - 1) / perRow
             shot("sweep-${w}x$h", 1112, rows * (h + 8) + 12) {
                 androidx.compose.runtime.CompositionLocalProvider(com.pulsepointlabs.sarahmonitor.ui.LocalOverlayMode provides true, com.pulsepointlabs.sarahmonitor.ui.LocalCardActions provides null) {

@@ -209,7 +209,24 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                 if (load < 45) latched -= AlertKind.HighLoad
             }
         }
-        if (ectopic) fire(out, AlertKind.IrregularBeat, t, FlagSeverity.Info, "Irregular beat on the heart strap.", "Irregular beat")
+        return out
+    }
+
+    /**
+     * 0.75.2: a named extra beat (PVC, PAC, couplet, run, bigeminy). Single beats keep the alert's cooldown; couplets,
+     * runs and patterns always come through.
+     */
+    @Synchronized
+    fun onEctopy(e: com.pulsepointlabs.sarahmonitor.hrv.EctopyDetector.Event): List<LiveAlert> {
+        val out = mutableListOf<LiveAlert>()
+
+        val severity = when (e.pattern) {
+            com.pulsepointlabs.sarahmonitor.hrv.EctopyDetector.Pattern.Run -> FlagSeverity.High
+            com.pulsepointlabs.sarahmonitor.hrv.EctopyDetector.Pattern.Couplet, com.pulsepointlabs.sarahmonitor.hrv.EctopyDetector.Pattern.Bigeminy, com.pulsepointlabs.sarahmonitor.hrv.EctopyDetector.Pattern.Trigeminy -> FlagSeverity.Notable
+            com.pulsepointlabs.sarahmonitor.hrv.EctopyDetector.Pattern.Single -> FlagSeverity.Info
+        }
+        if (e.pattern != com.pulsepointlabs.sarahmonitor.hrv.EctopyDetector.Pattern.Single) lastFired.remove(AlertKind.IrregularBeat)
+        fire(out, AlertKind.IrregularBeat, e.t, severity, e.spoken(), e.short())
         return out
     }
 

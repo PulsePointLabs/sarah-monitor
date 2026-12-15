@@ -19,7 +19,9 @@ sourceSets {
                 // 0.73: the safety watch is replayed over every recording on the PC (no false alarms on real data).
                 "com/pulsepointlabs/sarahmonitor/safety/SafetyDetect.kt",
                 // 0.75: the alert page's privacy screen runs on the home base too.
-                "com/pulsepointlabs/sarahmonitor/safety/SafetyNote.kt"
+                "com/pulsepointlabs/sarahmonitor/safety/SafetyNote.kt",
+                // 0.75.2: the ectopy detector is replayed over real recordings on the PC.
+                "com/pulsepointlabs/sarahmonitor/hrv/Ectopy.kt"
             )
         }
     }

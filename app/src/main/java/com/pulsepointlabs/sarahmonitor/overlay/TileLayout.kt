@@ -125,6 +125,10 @@ object TileLayout {
     const val TREND_SLIM = 0.55f
     /** The least height a trend keeps when a row of readings takes some of it (or 13% of the overlay, if more). */
     const val TREND_MIN = 14f
+    /** The smallest a reading's line gets (its text about 8.5 dp) before readings start dropping out. */
+    const val MIN_CHIP_H = 14f
+    /** How much a dp of reading height counts against a dp of the big number when sharing the room. */
+    const val CHIP_WEIGHT = 2.5f
 
     private fun planWith(w: Float, h: Float, shape: TileShape, measure: (String, Float, TileFont) -> Float, trendScale: Float): TilePlan {
         val s = scale(w, h)
@@ -170,11 +174,13 @@ object TileLayout {
 
         // Chips: one line each, a little bigger on a big overlay.
         val cs = min(s, 1.8f)
-        val chipH = 15f * cs
-        val chipLabel = 9f * cs
-        val chipValue = 10.5f * cs
-        val chipPadX = 4f * min(s, 1.6f)
-        val needs = shape.chips.map { measure(it.label, chipLabel, TileFont.Plain) + measure(it.template, chipValue, it.valueFont) + 3 * chipPadX + 2f }
+        var chipH = 15f * cs
+        var chipLabel = 9f * cs
+        var chipValue = 10.5f * cs
+        var chipPadX = 4f * min(s, 1.6f)
+        var needs = shape.chips.map { measure(it.label, chipLabel, TileFont.Plain) + measure(it.template, chipValue, it.valueFont) + 3 * chipPadX + 2f }
+        // 0.75.2: a reading's width at chip height 1 dp (it grows in proportion with its height).
+        val needPerH = shape.chips.map { (measure(it.label, 9f, TileFont.Plain) + measure(it.template, 10.5f, it.valueFont) + 12f) / 15f }
 
         // The big reading: its width per dp of font size, from its widest value.
         val heroFont = if (shape.heroIsWord) TileFont.HeroWord else TileFont.Hero
@@ -194,6 +200,48 @@ object TileLayout {
         val floorPx = max(MIN_HERO, alone * (if (small) 0.8f else HERO_KEEP))
         val maxRows = floor((bodyH + CHIP_GAP) / (chipH + CHIP_GAP)).toInt().coerceAtLeast(0)
         var best = Arrangement(heroW = innerW, px = alone, chips = emptyList(), side = false, cols = 1, colW = 0f, rows = 0)
+        // 0.75.2: every reading, always. He resizes and wants the same readings at every size, the number and the
+        // readings growing together into the room (readings no bigger than half the number), not a giant number
+        // beside tiny chips. Readings drop out only on a tile too small to show them all at a readable size.
+        val all = shape.chips.indices.toList()
+        var bestScore = -1f
+        var bestH = 0f
+        if (all.isNotEmpty()) {
+            var hTry = min(15f * s * 1.4f, 48f)
+            while (hTry >= MIN_CHIP_H) {
+                val colNeed = all.maxOf { needPerH[it] } * hTry + 2f
+                val n = all.size
+                for (cols in 1..3) {
+                    val rows = ceil(n / cols.toFloat()).toInt()
+                    val blockH = rows * hTry + (rows - 1) * CHIP_GAP
+                    if (blockH > bodyH) continue
+                    val heroW = innerW - cols * colNeed - (cols - 1) * COL_GAP - SIDE_GAP
+                    if (heroW <= 0f) continue
+                    val px = heroPx(heroW, bodyH)
+                    if (px < MIN_HERO || hTry > px * 0.5f) continue
+                    val score = px + CHIP_WEIGHT * hTry
+                    if (score > bestScore) { bestScore = score; bestH = hTry; best = Arrangement(heroW, px, all, side = true, cols = cols, colW = colNeed, rows = rows) }
+                }
+                for (cols in 1..4) {
+                    val usedCols = min(cols, n)
+                    val cellW = (innerW - (usedCols - 1) * COL_GAP) / usedCols
+                    if (cellW < colNeed) continue
+                    val rows = ceil(n / usedCols.toFloat()).toInt()
+                    val heroBox = bodyH - rows * hTry - (rows - 1) * CHIP_GAP - CHIP_GAP
+                    if (heroBox <= 0f) continue
+                    val px = min(heroBox / lineK, innerW / (em + arrowEm))
+                    if (px < MIN_HERO || hTry > px * 0.5f) continue
+                    val score = px + CHIP_WEIGHT * hTry
+                    if (score > bestScore) { bestScore = score; bestH = hTry; best = Arrangement(innerW, px, all, side = false, cols = usedCols, colW = cellW, rows = rows) }
+                }
+                hTry -= 1f
+            }
+        }
+        if (bestScore > 0f) {
+            val k = bestH / 15f
+            chipH = bestH; chipLabel = 9f * k; chipValue = 10.5f * k; chipPadX = 4f * k
+            needs = all.map { needPerH[it] * bestH + 2f }
+        }
         fun consider(a: Arrangement) {
             if (a.chips.isEmpty() || a.px < floorPx) return
             val better = when {
@@ -204,7 +252,7 @@ object TileLayout {
             if (better) best = a
         }
         // A reading too wide for the room is skipped (the next one may fit); otherwise they keep their order.
-        val widths = needs.distinct().sorted()
+        val widths = if (bestScore > 0f) emptyList() else needs.distinct().sorted()
         for (limit in widths) {
             val ok = needs.indices.filter { needs[it] <= limit }
             if (limit <= innerW * 0.6f) for (rows in 1..maxRows) for (cols in 1..3) {

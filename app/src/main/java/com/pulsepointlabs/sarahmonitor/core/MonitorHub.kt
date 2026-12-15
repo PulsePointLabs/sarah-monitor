@@ -617,6 +617,7 @@ object MonitorHub {
                 batch.lastOrNull()?.let { arousal.onChest(it.timestampMs, bodyMotion.breath) }
                 _motion.value = bodyMotion.motion
                 com.pulsepointlabs.sarahmonitor.safety.SafetyWatch.onAcc(batch, bodyMotion.motion)
+                com.pulsepointlabs.sarahmonitor.hrv.EctopyWatch.onActivity(bodyMotion.motion?.activity?.label)
                 _chest.value = bodyMotion.breath
                 heartEngine.setMovement(bodyMotion.motion?.activity?.label)
             }
@@ -625,6 +626,7 @@ object MonitorHub {
             h10.ecgBatches.collect { batch ->
                 recorder.onEcg(batch)
                 com.pulsepointlabs.sarahmonitor.safety.SafetyWatch.onEcg(batch)
+                com.pulsepointlabs.sarahmonitor.hrv.EctopyWatch.onEcg(batch.map { it.timestampMs to it.microvolts })
                 batch.forEach { edr.add(it.timestampMs, it.microvolts) }
                 batch.lastOrNull()?.let { arousal.onBreath(it.timestampMs, edr.latest) }
             }
