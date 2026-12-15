@@ -418,6 +418,20 @@ object HomeBase {
         f.exists().also { if (it) prefs?.let { p -> p.edit().putStringSet("photos_sent", HashSet(p.getStringSet("photos_sent", emptySet()).orEmpty() + name)).apply() } }
     }
 
+    /** 0.73: quick calls for a safety alert: it must never hold up the texts. */
+    private val alertHttp = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).writeTimeout(8, TimeUnit.SECONDS).build()
+
+    /** 0.73: create or update a safety alert's live page on the home base; returns the link his contacts open. */
+    suspend fun putAlert(id: String, packet: JSONObject): String? = withContext(Dispatchers.IO) {
+        if (!paired) return@withContext null
+        JSONObject(call(Request.Builder().url(base() + "/v1/alerts/$id").put(packet.toString().toRequestBody(JSON)), alertHttp)).optString("url").ifBlank { null }
+    }
+
+    /** 0.73: he answered before anyone was texted: the page comes down. */
+    suspend fun deleteAlert(id: String) = withContext(Dispatchers.IO) {
+        if (paired) call(Request.Builder().url(base() + "/v1/alerts/$id").delete(), alertHttp)
+    }
+
     private fun auth(b: Request.Builder) = b.header("Authorization", "Bearer ${token.orEmpty()}")
 
     private fun call(b: Request.Builder, client: OkHttpClient = http): String = client.newCall(auth(b).build()).execute().use { r ->

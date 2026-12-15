@@ -8,7 +8,9 @@
     2. Copies it to <DataDir>\app, and a Java runtime to <DataDir>\runtime (so an Android Studio update can't break it).
     3. Adds a Task Scheduler task "Sarah home base" that starts it hidden when you sign in (restarts it if it stops).
     4. Starts it now, listening on 127.0.0.1:<Port> only.
-    5. Asks Tailscale to serve it on your tailnet over HTTPS (tailnet only, never Funnel, nothing else changed).
+    5. Asks Tailscale to serve it on your tailnet over HTTPS (tailnet only, nothing else changed).
+    6. 0.73: puts ONLY the safety alert pages on the internet (Tailscale Funnel, HTTPS port 10000 to 127.0.0.1:8463).
+       That listener answers /a/<random link> and nothing else of the home base; links end 72 hours after an alert.
   Your data in <DataDir> is never touched by an update.
 #>
 param(
@@ -63,8 +65,11 @@ if (-not $ok) { throw "The home base didn't start. Look at $DataDir\logs\homebas
 
 Write-Host "Putting it on your tailnet (HTTPS port $Port, tailnet only)..."
 & $Tailscale serve --bg --https=$Port "http://127.0.0.1:$Port" | Out-Null
+Write-Host "Opening the safety alert pages to the internet (Funnel, HTTPS port 10000, alert links only)..."
+& $Tailscale funnel --bg --https=10000 "http://127.0.0.1:8463" | Out-Null
 $name = (& $Tailscale status --json | ConvertFrom-Json).Self.DNSName.TrimEnd('.')
 Write-Host ""
 Write-Host "Sarah home base $($r.version) is running."
 Write-Host "  Page:  https://${name}:$Port/"
 Write-Host "  Data:  $DataDir"
+Write-Host "  Alert pages (public, link only):  https://${name}:10000/a/..."

@@ -306,6 +306,7 @@ object MonitorHub {
         com.pulsepointlabs.sarahmonitor.home.HomeBase.load(app, scope)
         com.pulsepointlabs.sarahmonitor.response.SarahPersonality.load(app)
         com.pulsepointlabs.sarahmonitor.gear.GearCatalog.load(app)
+        com.pulsepointlabs.sarahmonitor.safety.SafetyAlarm.init(app)
         handsFree = com.pulsepointlabs.sarahmonitor.session.HandsFree(
             app, scope,
             mark = { at, e, raw, heardBy ->
@@ -545,6 +546,8 @@ object MonitorHub {
         scope.launch {
             h10.readings.collect { reading ->
                 val snapshot = heartEngine.add(reading)
+                // 0.73: the safety watch sees every packet, recording or not.
+                com.pulsepointlabs.sarahmonitor.safety.SafetyWatch.onHeart(reading, heartEngine.lastRr)
                 trendRecorder.addHeart(reading.timestampMs, snapshot)
                 _heart.value = snapshot
                 audio.onHeart(snapshot, heartEngine.lastRr)
@@ -613,6 +616,7 @@ object MonitorHub {
                 }
                 batch.lastOrNull()?.let { arousal.onChest(it.timestampMs, bodyMotion.breath) }
                 _motion.value = bodyMotion.motion
+                com.pulsepointlabs.sarahmonitor.safety.SafetyWatch.onAcc(batch, bodyMotion.motion)
                 _chest.value = bodyMotion.breath
                 heartEngine.setMovement(bodyMotion.motion?.activity?.label)
             }
@@ -620,6 +624,7 @@ object MonitorHub {
         scope.launch {
             h10.ecgBatches.collect { batch ->
                 recorder.onEcg(batch)
+                com.pulsepointlabs.sarahmonitor.safety.SafetyWatch.onEcg(batch)
                 batch.forEach { edr.add(it.timestampMs, it.microvolts) }
                 batch.lastOrNull()?.let { arousal.onBreath(it.timestampMs, edr.latest) }
             }

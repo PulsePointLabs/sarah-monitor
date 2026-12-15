@@ -17,7 +17,7 @@ import java.util.concurrent.Executors
  *  /api/...  the web pages (JSON)
  *  /         the web pages
  */
-class Server(val archive: Archive, val devices: Devices, val brain: Brain, val version: String, private val log: (String) -> Unit) {
+class Server(val archive: Archive, val devices: Devices, val brain: Brain, val version: String, private val log: (String) -> Unit, val alerts: Alerts? = null) {
     @Volatile var lastSync: JSONObject? = null; private set
 
     fun start(port: Int): HttpServer {
@@ -120,6 +120,12 @@ class Server(val archive: Archive, val devices: Devices, val brain: Brain, val v
                 if (!k.startsWith("sk-")) return send(ex, 400, JSONObject().put("error", "not an Anthropic key"))
                 brain.setKey(k); send(ex, 200, JSONObject().put("ok", true))
             }
+            // 0.73: a safety alert's live page (see Alerts): created and updated by the phone, served on its own port.
+            p.size == 2 && p[0] == "alerts" && method == "PUT" -> {
+                val a = alerts ?: return send(ex, 503, JSONObject().put("error", "alerts off"))
+                send(ex, 200, JSONObject().put("url", a.put(p[1], json(ex), ex.requestHeaders.getFirst("Host"))))
+            }
+            p.size == 2 && p[0] == "alerts" && method == "DELETE" -> send(ex, 200, JSONObject().put("deleted", alerts?.delete(p[1]) ?: false))
             p == listOf("sarah", "chat") && method == "POST" -> {
                 val b = json(ex)
                 val model = b.optString("model", "claude-opus-5-5")

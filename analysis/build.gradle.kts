@@ -15,7 +15,9 @@ sourceSets {
                 "com/pulsepointlabs/sarahmonitor/core/ReadingTrend.kt",
                 // 0.71.1: the PC judges pressure quality by the phone's own rule (audit finding 2).
                 "com/pulsepointlabs/sarahmonitor/core/PressureQuality.kt",
-                "com/pulsepointlabs/sarahmonitor/hrv/Hrv.kt"
+                "com/pulsepointlabs/sarahmonitor/hrv/Hrv.kt",
+                // 0.73: the safety watch is replayed over every recording on the PC (no false alarms on real data).
+                "com/pulsepointlabs/sarahmonitor/safety/SafetyDetect.kt"
             )
         }
     }

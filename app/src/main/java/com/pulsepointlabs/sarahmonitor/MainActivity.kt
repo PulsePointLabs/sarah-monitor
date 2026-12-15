@@ -194,10 +194,23 @@ class MainActivity : ComponentActivity() {
                     // 0.62: only while Android really has the window small; "active" outlived a closed window before
                     // (DeX), which left the app stuck showing two cards with no way back.
                     if (pip && isInPictureInPictureMode) com.pulsepointlabs.sarahmonitor.ui.PipContent()
+                    // 0.73: the safety check covers everything while it's open, even over the lock screen.
+                    val safety by com.pulsepointlabs.sarahmonitor.safety.SafetyAlarm.state.collectAsState()
+                    androidx.compose.runtime.LaunchedEffect(safety != null) { showOverLock(safety != null) }
+                    if (!isInPictureInPictureMode) com.pulsepointlabs.sarahmonitor.safety.SafetyCheckOverlay()
                 }
             }
         }
         handleSharedExport(intent)
+    }
+
+    /** 0.73: while a safety check is open the app lights the screen and shows over the lock screen. */
+    private fun showOverLock(on: Boolean) {
+        if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(on); setTurnScreenOn(on) }
+        else @Suppress("DEPRECATION") {
+            val f = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (on) window.addFlags(f) else window.clearFlags(f)
+        }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {

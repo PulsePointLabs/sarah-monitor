@@ -58,6 +58,7 @@ enum class SettingsPage(val label: String, val short: String, val blurb: String,
     Overlays("Overlays", "Overlays", "Readings floating over other apps", MonitorColors.pelvic, androidx.compose.material.icons.Icons.Default.Layers),
     Sound("Sound & alerts", "Sound", "Heartbeat beep, alarms, which alerts", MonitorColors.warn, androidx.compose.material.icons.Icons.Default.NotificationsActive),
     Devices("Devices", "Devices", "H10, CIVET, Omron, EMG, Howl, glucose", MonitorColors.hr, androidx.compose.material.icons.Icons.Default.Bluetooth),
+    Safety("Safety", "Safety", "Fall and heart alerts, who gets a text", Color(0xFFFF4D5E), androidx.compose.material.icons.Icons.Default.HealthAndSafety),
     Recording("Recording & keys", "Recording", "Dictation, OBS, API keys", MonitorColors.sdnn, androidx.compose.material.icons.Icons.Default.Videocam),
     Home("Home base", "Home base", "Your PC: every session kept, Sarah's long memory", MonitorColors.good, androidx.compose.material.icons.Icons.Default.Computer)
 }
@@ -92,6 +93,18 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
             SettingsPage.Devices -> deviceSections(onHealthConnect, onCsvImport, onMessage).zip(listOf("Polar H10", "CIVET", "Omron cuff", "EMG", "Glucose"))
                 .map { (sec, name) -> SettingsTab(name) { sec.content() } } +
                 SettingsTab("Howl e-stim") { com.pulsepointlabs.sarahmonitor.howl.HowlSettingsSection() }
+            SettingsPage.Safety -> listOf(
+                SettingsTab("Safety watch") {
+                    com.pulsepointlabs.sarahmonitor.safety.SafetyWatchSection()
+                    com.pulsepointlabs.sarahmonitor.safety.SafetyPeopleSection()
+                    com.pulsepointlabs.sarahmonitor.safety.SafetyPermissionsSection()
+                },
+                SettingsTab("How it checks") {
+                    com.pulsepointlabs.sarahmonitor.safety.SafetyCheckSection()
+                    com.pulsepointlabs.sarahmonitor.safety.SafetyRulesSection()
+                },
+                SettingsTab("Recent checks") { com.pulsepointlabs.sarahmonitor.safety.SafetyHistorySection() }
+            )
             SettingsPage.Recording -> listOf(
                 SettingsTab("Dictation") { VoiceSection(onMessage) },
                 SettingsTab("OBS") { ObsSection() },

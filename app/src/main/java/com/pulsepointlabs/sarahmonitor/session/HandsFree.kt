@@ -426,6 +426,9 @@ class HandsFree(
     private var restart: Job? = null
     /** Lets media go again if a note somehow never finishes. */
     private var holdWatchdog: Job? = null
+    /** 0.73: the safety check asked if he's okay: for [ms], whatever he says is heard as the answer. */
+    fun listenForSafety(ms: Long) = ears.listenForAnswer(ms)
+
     private val ears = LocalEars(
         context, scope,
         // 0.71: each note keeps its own words (a shared "last note's words" could be swapped for the next note's
@@ -685,6 +688,8 @@ class HandsFree(
             }
             // The cloud transcript is better; the offline one keeps it working without a network.
             val text = heard ?: offline
+            // 0.73: the safety check is asking "are you okay?": his answer goes there first, wake word or not.
+            if (com.pulsepointlabs.sarahmonitor.safety.SafetyAlarm.heard(text, at)) { endCue(); ListenState.off(); _status.value = _status.value.copy(message = idleMessage()); return }
             // Answering Sarah's question: the whole thing is the answer (no wake word to strip).
             val answering = pending?.takeIf { System.currentTimeMillis() - it.second < 30_000L }
             // Always listening: what he said is the note even without her name.

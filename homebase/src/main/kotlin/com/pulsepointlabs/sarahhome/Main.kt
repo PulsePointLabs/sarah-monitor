@@ -22,8 +22,14 @@ fun main(args: Array<String>) {
         runCatching { if (logFile.length() > 5_000_000L) logFile.renameTo(File(logFile.parentFile, "homebase.old.log")); logFile.appendText(line + "\n") }
     }
     val archive = Archive(root)
-    val server = Server(archive, Devices(File(archive.configDir, "devices.json")), Brain(archive, File(archive.configDir, "anthropic.key")), version, log)
+    // 0.73: safety alert pages, on their own listener (Tailscale Funnel puts only that one on the internet).
+    val alerts = Alerts(File(root, "alerts"), log)
+    val server = Server(archive, Devices(File(archive.configDir, "devices.json")), Brain(archive, File(archive.configDir, "anthropic.key")), version, log, alerts)
     server.start(port)
+    runCatching { alerts.startPublic(arg("--alert-port")?.toIntOrNull() ?: Alerts.LOCAL_PORT) }
+        .onSuccess { log("safety alert pages on 127.0.0.1:${Alerts.LOCAL_PORT} (alert links only)") }
+        .onFailure { log("safety alert pages couldn't start: ${it.message?.take(120)}") }
+    Thread { while (true) { runCatching { alerts.sweep() }; Thread.sleep(3_600_000L) } }.apply { isDaemon = true }.start()
     log("Sarah home base $version on 127.0.0.1:$port, data in ${root.absolutePath}, ${archive.ids().size} sessions")
     // Sessions worked out by an older version are worked out again in the background with today's methods.
     Thread {
