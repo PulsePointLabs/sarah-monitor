@@ -126,7 +126,7 @@ object TileLayout {
     /** The least height a trend keeps when a row of readings takes some of it (or 13% of the overlay, if more). */
     const val TREND_MIN = 14f
     /** The smallest a reading's line gets (its text about 8.5 dp) before readings start dropping out. */
-    const val MIN_CHIP_H = 14f
+    const val MIN_CHIP_H = 13f
     /** How much a dp of reading height counts against a dp of the big number when sharing the room. */
     const val CHIP_WEIGHT = 2.5f
 
@@ -175,12 +175,12 @@ object TileLayout {
         // Chips: one line each, a little bigger on a big overlay.
         val cs = min(s, 1.8f)
         var chipH = 15f * cs
-        var chipLabel = 9f * cs
-        var chipValue = 10.5f * cs
+        var chipLabel = 10.5f * cs
+        var chipValue = 12f * cs
         var chipPadX = 4f * min(s, 1.6f)
         var needs = shape.chips.map { measure(it.label, chipLabel, TileFont.Plain) + measure(it.template, chipValue, it.valueFont) + 3 * chipPadX + 2f }
         // 0.75.2: a reading's width at chip height 1 dp (it grows in proportion with its height).
-        val needPerH = shape.chips.map { (measure(it.label, 9f, TileFont.Plain) + measure(it.template, 10.5f, it.valueFont) + 12f) / 15f }
+        val needPerH = shape.chips.map { (measure(it.label, 10.5f, TileFont.Plain) + measure(it.template, 12f, it.valueFont) + 12f) / 15f }
 
         // The big reading: its width per dp of font size, from its widest value.
         val heroFont = if (shape.heroIsWord) TileFont.HeroWord else TileFont.Hero
@@ -215,31 +215,38 @@ object TileLayout {
                     val rows = ceil(n / cols.toFloat()).toInt()
                     val blockH = rows * hTry + (rows - 1) * CHIP_GAP
                     if (blockH > bodyH) continue
-                    val heroW = innerW - cols * colNeed - (cols - 1) * COL_GAP - SIDE_GAP
+                    val ws = (0 until cols).map { c -> all.filterIndexed { i, _ -> i / rows == c }.maxOfOrNull { needPerH[it] * hTry + 2f } ?: 0f }
+                    val heroW = innerW - ws.sum() - (cols - 1) * COL_GAP - SIDE_GAP
                     if (heroW <= 0f) continue
                     val px = heroPx(heroW, bodyH)
-                    if (px < MIN_HERO || hTry > px * 0.5f) continue
-                    val score = px + CHIP_WEIGHT * hTry
-                    if (score > bestScore) { bestScore = score; bestH = hTry; best = Arrangement(heroW, px, all, side = true, cols = cols, colW = colNeed, rows = rows) }
+                    if (px < MIN_HERO || hTry > px * 0.8f) continue
+                    // A hole in the grid (one reading left alone in its column) counts against the layout.
+                    val score = px + CHIP_WEIGHT * hTry - (cols * rows - n) * hTry * 1.5f
+                    if (score > bestScore) { bestScore = score; bestH = hTry; best = Arrangement(heroW, px, all, side = true, cols = cols, colW = colNeed, rows = rows, colWs = ws) }
                 }
                 for (cols in 1..4) {
                     val usedCols = min(cols, n)
                     val cellW = (innerW - (usedCols - 1) * COL_GAP) / usedCols
-                    if (cellW < colNeed) continue
+                    val need = (0 until usedCols).map { c -> all.filterIndexed { i, _ -> i % usedCols == c }.maxOf { needPerH[it] * hTry + 2f } }
+                    val free = innerW - (usedCols - 1) * COL_GAP - need.sum()
+                    if (free < 0f) continue
+                    // Each column gets what it needs, and the spare width is shared out evenly.
+                    val ws = need.map { it + free / usedCols }
                     val rows = ceil(n / usedCols.toFloat()).toInt()
                     val heroBox = bodyH - rows * hTry - (rows - 1) * CHIP_GAP - CHIP_GAP
                     if (heroBox <= 0f) continue
                     val px = min(heroBox / lineK, innerW / (em + arrowEm))
-                    if (px < MIN_HERO || hTry > px * 0.5f) continue
-                    val score = px + CHIP_WEIGHT * hTry
-                    if (score > bestScore) { bestScore = score; bestH = hTry; best = Arrangement(innerW, px, all, side = false, cols = usedCols, colW = cellW, rows = rows) }
+                    if (px < MIN_HERO || hTry > px * 0.8f) continue
+                    // A reading alone on its row ("a whole line by itself") counts against the layout.
+                    val score = px + CHIP_WEIGHT * hTry - (usedCols * rows - n) * hTry * 1.5f
+                    if (score > bestScore) { bestScore = score; bestH = hTry; best = Arrangement(innerW, px, all, side = false, cols = usedCols, colW = cellW, rows = rows, colWs = ws) }
                 }
                 hTry -= 1f
             }
         }
         if (bestScore > 0f) {
             val k = bestH / 15f
-            chipH = bestH; chipLabel = 9f * k; chipValue = 10.5f * k; chipPadX = 4f * k
+            chipH = bestH; chipLabel = 10.5f * k; chipValue = 12f * k; chipPadX = 3.5f * k
             needs = all.map { needPerH[it] * bestH + 2f }
         }
         fun consider(a: Arrangement) {
@@ -288,13 +295,17 @@ object TileLayout {
             best.chips.forEachIndexed { i, chip ->
                 val col = i / best.rows
                 val row = i % best.rows
-                chipBoxes += PlacedChip(chip, TileBox(chipX + col * (best.colW + COL_GAP), bodyTop + (used - blockH) / 2f + row * (chipH + CHIP_GAP), best.colW, chipH))
+                val cx = if (best.colWs.isNotEmpty()) chipX + best.colWs.take(col).sum() + col * COL_GAP else chipX + col * (best.colW + COL_GAP)
+                val cw = best.colWs.getOrNull(col) ?: best.colW
+                chipBoxes += PlacedChip(chip, TileBox(cx, bodyTop + (used - blockH) / 2f + row * (chipH + CHIP_GAP), cw, chipH))
             }
         } else if (best.chips.isNotEmpty()) {
             heroH = heroSize * lineK
             val cellW = (innerW - (best.cols - 1) * COL_GAP) / best.cols
             best.chips.forEachIndexed { i, chip ->
-                chipBoxes += PlacedChip(chip, TileBox(x0 + (i % best.cols) * (cellW + COL_GAP), bodyTop + heroH + CHIP_GAP + (i / best.cols) * (chipH + CHIP_GAP), cellW, chipH))
+                val c = i % best.cols
+                val cx = if (best.colWs.isNotEmpty()) x0 + best.colWs.take(c).sum() + c * COL_GAP else x0 + c * (cellW + COL_GAP)
+                chipBoxes += PlacedChip(chip, TileBox(cx, bodyTop + heroH + CHIP_GAP + (i / best.cols) * (chipH + CHIP_GAP), best.colWs.getOrNull(c) ?: cellW, chipH))
             }
             used = heroH + CHIP_GAP + best.rows * chipH + (best.rows - 1) * CHIP_GAP
         } else {
@@ -336,7 +347,8 @@ object TileLayout {
         )
     }
 
-    private data class Arrangement(val heroW: Float, val px: Float, val chips: List<Int>, val side: Boolean, val cols: Int, val colW: Float, val rows: Int)
+    /** [colWs]: 0.76.1, each column's own width (its widest reading), so one wide reading (Moving) doesn't make every column wide. */
+    private data class Arrangement(val heroW: Float, val px: Float, val chips: List<Int>, val side: Boolean, val cols: Int, val colW: Float, val rows: Int, val colWs: List<Float> = emptyList())
 
     /** The full word when it fits the hero box at [size], else its short form ("Approaching climax" → "Approaching"). */
     fun pickWord(full: String, short: String?, size: Float, boxW: Float, measure: (String, Float, TileFont) -> Float): String =

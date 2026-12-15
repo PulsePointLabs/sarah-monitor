@@ -209,12 +209,8 @@ fun TinyOverlay(kind: OverlayKind, modifier: Modifier = Modifier) {
             Box(Modifier.size(TileLayout.BAR_W.dp, (plan.head.h * 0.9f).dp).background(id, RoundedCornerShape(2.dp)))
             Spacer(Modifier.width(plan.gap.dp))
             Text(read.shape.name, color = id, style = style(TileFont.Name, plan.nameSize), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
-            if (plan.showUnit && read.unit.isNotBlank()) {
-                Spacer(Modifier.width(plan.gap.dp))
-                Text(read.unit, color = MonitorColors.label, style = style(TileFont.Plain, plan.unitSize), maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
-            }
-            Spacer(Modifier.weight(1f))
-            if (plan.showWord) read.word?.let { WordChip(it, style(TileFont.Word, plan.wordSize), plan.wordPadX, alpha) }
+            // 0.76.1: just the name. The unit ("0–100", "bpm") and the state word ("Calm") were clutter he asked to lose;
+            // the number's color and arrows already say how it's doing.
         }
 
         // The big reading: the number right-aligned in its widest value's room (so it doesn't shuffle as digits
@@ -355,12 +351,12 @@ private fun TrendStrip(read: Live, color: Color, modifier: Modifier) {
             val usable = size.height - top - 1.dp.toPx()
             // 0.75.2: a grid you can read: faint lines at the high, middle and low, quarter marks across the time,
             // the time it covers at the left and the high and low values at the right (on a strip tall enough).
-            if (size.height >= 26.dp.toPx()) {
+            if (size.height >= 14.dp.toPx()) {
                 val grid = Color.White.copy(alpha = 0.08f)
                 val stroke = 1.dp.toPx()
                 listOf(top, top + usable / 2, top + usable).forEach { y -> drawLine(grid, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), stroke) }
                 (1..3).forEach { q -> val x = size.width * q / 4f; drawLine(grid, androidx.compose.ui.geometry.Offset(x, top), androidx.compose.ui.geometry.Offset(x, top + usable), stroke) }
-                val px = (size.height * 0.2f).coerceIn(10.dp.toPx(), 16.dp.toPx())
+                val px = (size.height * 0.24f).coerceIn(8.dp.toPx(), 15.dp.toPx())
                 val paint = android.graphics.Paint().apply { isAntiAlias = true; textSize = px; this.setColor(android.graphics.Color.argb(200, 205, 218, 232)) }
                 val nc = drawContext.canvas.nativeCanvas
                 read.span?.let { nc.drawText(it, 3.dp.toPx(), top + px, paint) }
