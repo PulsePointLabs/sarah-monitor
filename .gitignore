@@ -11,3 +11,4 @@ captures/
 *.keystore
 keystore.properties
 play-release/
+*.signers.txt
