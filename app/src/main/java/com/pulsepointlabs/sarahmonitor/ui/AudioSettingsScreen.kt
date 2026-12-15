@@ -44,16 +44,17 @@ fun ChoiceChip(label: String, selected: Boolean, color: Color = MonitorColors.pe
     Text(
         (if (selected) "✓ " else "") + label,
         color = if (selected) MonitorColors.background else MonitorColors.text,
-        fontSize = 13.sp,
+        fontSize = 14.sp,
         fontWeight = FontWeight.Bold,
         maxLines = 1,
         softWrap = false,
         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         modifier = Modifier
-            .background(if (selected) color else Color.Transparent, RoundedCornerShape(16.dp))
-            .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+            .heightIn(min = 40.dp)
+            .background(if (selected) color else Color.Transparent, RoundedCornerShape(20.dp))
+            .border(1.dp, if (selected) color else color.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     )
 }
 
@@ -144,7 +145,7 @@ fun HeartbeatSoundSection() {
             AudioSettings.setBeepPitch(it.toInt())
         }
         SettingGroup {
-            Text("Play", color = MonitorColors.text, fontSize = 15.sp)
+            SettingHeading("Play")
             ChoiceRow {
                 listOf(1 to "Every beat", 2 to "Every 2nd", 4 to "Every 4th").forEach { (n, label) ->
                     ChoiceChip(label, everyN == n, MonitorColors.hr) { AudioSettings.setBeepEveryN(n) }
@@ -174,7 +175,7 @@ fun AlertsSection() {
         SettingRow("Alerts on") { SettingSwitch(enabled) { AudioSettings.setAlertsEnabled(it) } }
         SettingRow("Only while recording") { SettingSwitch(onlyRec) { AudioSettings.setAlertsOnlyRecording(it) } }
         SettingGroup {
-            Text("Alert tone", color = MonitorColors.text, fontSize = 15.sp)
+            SettingHeading("Alert tone")
             ChoiceRow {
                 AlertTone.entries.forEach { t ->
                     ChoiceChip(t.label, t == tone, MonitorColors.warn) { AudioSettings.setAlertTone(t); MonitorHub.audio.previewTone(t) }
@@ -214,8 +215,9 @@ fun AlertListSection() {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(MonitorColors.panel, RoundedCornerShape(8.dp))
-                    .padding(8.dp),
+                    .background(MonitorColors.background.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -280,7 +282,7 @@ fun SarahVoiceSection() {
             Text("Follows your media volume. Above 100% boosts her over loud audio.", color = MonitorColors.label, fontSize = 13.sp)
         }
         SettingGroup {
-            Text("While she talks", color = MonitorColors.text, fontSize = 15.sp)
+            SettingHeading("While she talks")
             ChoiceRow { com.pulsepointlabs.sarahmonitor.audio.VoiceOverOthers.entries.forEach { v -> ChoiceChip(v.label, v == over, color) { AudioSettings.setVoiceOverOthers(v) } } }
         }
         ChoiceRow { ChoiceChip("▶ Test voice", false, color) { MonitorHub.audio.testVoice() } }

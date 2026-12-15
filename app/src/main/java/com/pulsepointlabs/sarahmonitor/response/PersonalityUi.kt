@@ -75,17 +75,17 @@ fun SarahPersonalitySection() {
         ) { SettingSwitch(emoji) { SarahPersonality.setEmojis(it) } }
         if (on) {
             Group {
-                Text("Tone", color = MonitorColors.text, fontSize = 15.sp)
+                com.pulsepointlabs.sarahmonitor.ui.SettingHeading("Tone")
                 ChoiceRow { SarahPersonality.Tone.entries.forEach { t -> ChoiceChip(t.label, t == tone, Pink) { SarahPersonality.setTone(t) } } }
                 Text(tone.blurb, color = MonitorColors.label, fontSize = 13.sp)
             }
             Group {
-                Text("Detail", color = MonitorColors.text, fontSize = 15.sp)
+                com.pulsepointlabs.sarahmonitor.ui.SettingHeading("Detail")
                 ChoiceRow { SarahPersonality.Detail.entries.forEach { d -> ChoiceChip(d.label, d == detail, Pink) { SarahPersonality.setDetail(d) } } }
                 Text(detail.blurb, color = MonitorColors.label, fontSize = 13.sp)
             }
             Group {
-                Text("Reply length", color = MonitorColors.text, fontSize = 15.sp)
+                com.pulsepointlabs.sarahmonitor.ui.SettingHeading("Reply length")
                 ChoiceRow { SarahPersonality.Length.entries.forEach { l -> ChoiceChip(l.label, l == length, Pink) { SarahPersonality.setLength(l) } } }
                 Text(length.blurb, color = MonitorColors.label, fontSize = 13.sp)
             }
@@ -113,7 +113,7 @@ fun SarahPersonalitySection() {
             }
         }
         Group {
-            Text("Her brain", color = MonitorColors.text, fontSize = 15.sp)
+            com.pulsepointlabs.sarahmonitor.ui.SettingHeading("Her brain")
             ChoiceRow { CoachModel.entries.forEach { m -> ChoiceChip(m.label.substringBefore(" ("), m == model, Pink) { ResponseSettings.setModel(m) } } }
             Text(model.label.substringAfter("(", "Most thoughtful").removeSuffix(")").replaceFirstChar { it.uppercase() }, color = MonitorColors.label, fontSize = 13.sp)
         }

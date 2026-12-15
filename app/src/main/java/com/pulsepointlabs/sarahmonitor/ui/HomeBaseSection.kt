@@ -1,5 +1,6 @@
 package com.pulsepointlabs.sarahmonitor.ui
 
+import androidx.compose.material.icons.filled.*
 import android.content.Intent as AndroidIntent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +46,7 @@ fun HomeBaseSection(onMessage: (String) -> Unit) {
     val brainOn by HomeBase.brainOn.collectAsState()
     val lastBrain by HomeBase.lastBrain.collectAsState()
 
-    SettingsSection("Home base", MonitorColors.good, subtitle = "Your PC keeps every session for good, Sarah's whole memory, and her brain. Recording never waits on it: if the PC is off or Tailscale is down, the phone catches up later.") {
+    SettingsSection("Home base", MonitorColors.good, icon = androidx.compose.material.icons.Icons.Default.Computer, subtitle = "Your PC keeps every session for good, Sarah's whole memory, and her brain. Recording never waits on it: if the PC is off or Tailscale is down, the phone catches up later.") {
         val h = host
         if (h != null) {
             SettingRow("Paired with", h) {}
@@ -81,7 +82,7 @@ fun HomeBaseSection(onMessage: (String) -> Unit) {
             Text(status, color = MonitorColors.label, fontSize = 13.sp)
         }
     }
-    SettingsSection("Sarah on the home base", Color(0xFFFF7AB6)) {
+    SettingsSection("Sarah on the home base", Color(0xFFFF7AB6), icon = androidx.compose.material.icons.Icons.Default.Psychology) {
         SettingRow("Sarah thinks on the PC", "Her chat replies are worked out on the home base, where she can look back over every session and conversation, not just 90 days. If it can't be reached she answers from the phone as before.") {
             SettingSwitch(brainOn) { HomeBase.setBrainOn(it) }
         }

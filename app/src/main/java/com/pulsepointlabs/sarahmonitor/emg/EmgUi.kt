@@ -1,5 +1,6 @@
 package com.pulsepointlabs.sarahmonitor.emg
 
+import androidx.compose.material.icons.filled.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -102,7 +103,8 @@ fun EmgSection() {
     var copied by remember { mutableStateOf(false) }
     com.pulsepointlabs.sarahmonitor.ui.SettingsSection(
         "EMG (MyoWare via Arduino USB)", EmgColor,
-        "Plug the Arduino running Sarah's sketch into the phone's USB-C (OTG adapter) or the DeX dock — no PC or Python needed. MyoWare ENV outputs go to A0 (and A1). ENV is an envelope, not raw EMG."
+        "Plug the Arduino running Sarah's sketch into the phone's USB-C (OTG adapter) or the DeX dock — no PC or Python needed. MyoWare ENV outputs go to A0 (and A1). ENV is an envelope, not raw EMG.",
+        icon = androidx.compose.material.icons.Icons.Default.ElectricBolt
     ) {
         Text(link.label + (detail?.let { " · $it" } ?: "") + if (snap.fresh) " · %.0f Hz".format(snap.sampleHz) else "", color = if (snap.fresh) MonitorColors.good else MonitorColors.warn, fontSize = 13.sp)
         ChoiceRow {

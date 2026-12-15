@@ -53,8 +53,8 @@ import com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings
 
 /** The Settings pages: related things together, one page at a time. */
 enum class SettingsPage(val label: String, val short: String, val blurb: String, val color: Color, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    Quick("Quick controls", "Quick", "The switches you reach for most", MonitorColors.text, androidx.compose.material.icons.Icons.Default.ToggleOn),
-    Sarah("Sarah", "Sarah", "Personality, voice, hands-free, live feedback", Color(0xFFFF7AB6), androidx.compose.material.icons.Icons.Default.RecordVoiceOver),
+    Quick("Quick controls", "Quick", "The switches you reach for most", MonitorColors.pelvic, androidx.compose.material.icons.Icons.Default.ToggleOn),
+    Sarah("Sarah", "Sarah", "Personality, voice, listening, live feedback", Color(0xFFFF7AB6), androidx.compose.material.icons.Icons.Default.RecordVoiceOver),
     Overlays("Overlays", "Overlays", "Readings floating over other apps", MonitorColors.pelvic, androidx.compose.material.icons.Icons.Default.Layers),
     Sound("Sound & alerts", "Sound", "Heartbeat beep, alarms, which alerts", MonitorColors.warn, androidx.compose.material.icons.Icons.Default.NotificationsActive),
     Devices("Devices", "Devices", "H10, CIVET, Omron, EMG, Howl, glucose", MonitorColors.hr, androidx.compose.material.icons.Icons.Default.Bluetooth),
@@ -64,9 +64,11 @@ enum class SettingsPage(val label: String, val short: String, val blurb: String,
 }
 
 /**
- * App settings, one page per topic. Wide windows (DeX, phone landscape) get a side menu with the quick switches
- * under it and the page's sections packed into as many columns as fit, with no gaps; a phone in portrait gets a
- * two-row tab grid and one column. Overlays show as a live preview only on the Overlays page.
+ * 0.74: Settings rebuilt as one consistent system. Every section is a self-contained card: an icon, a title, a line
+ * on what it's for, then its settings in one clean column (a label always sits next to its own switch). Wide windows
+ * (DeX, landscape) get a side menu and the page's cards tiled across the width; a phone in portrait gets the page
+ * tabs and one card at a time. The old layout cut each card's rows into newspaper columns, which stranded labels
+ * away from their switches and left holes, and squeezed the quick switches into the side menu.
  */
 @Composable
 fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, extra: @Composable ColumnScope.() -> Unit = {}, onHealthConnect: () -> Unit = {}, onCsvImport: () -> Unit = {}) {
@@ -78,9 +80,9 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
             SettingsPage.Quick -> listOf(SettingsTab("Quick controls") { QuickControls() })
             SettingsPage.Sarah -> listOf(
                 SettingsTab("Personality") { com.pulsepointlabs.sarahmonitor.response.SarahPersonalitySection() },
-                SettingsTab("Microphone") { MicSection() },
-                SettingsTab("Hands-free") { HandsFreeSection() },
                 SettingsTab("Voice") { SarahVoiceSection() },
+                SettingsTab("Hands-free") { HandsFreeSection() },
+                SettingsTab("Microphone") { MicSection() },
                 SettingsTab("Live feedback") { com.pulsepointlabs.sarahmonitor.response.CoachSettingsSection() },
                 SettingsTab("Stress voice") { StressVoiceSection() }
             )
@@ -97,7 +99,6 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
                 SettingsTab("Safety watch") {
                     com.pulsepointlabs.sarahmonitor.safety.SafetyWatchSection()
                     com.pulsepointlabs.sarahmonitor.safety.SafetyPeopleSection()
-                    com.pulsepointlabs.sarahmonitor.safety.SafetyPermissionsSection()
                 },
                 SettingsTab("How it checks") {
                     com.pulsepointlabs.sarahmonitor.safety.SafetyCheckSection()
@@ -119,29 +120,21 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
         androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
             val wide = maxWidth >= 700.dp
             val shortWindow = maxHeight < 560.dp
-            val tallEnough = maxHeight >= 900.dp
             if (wide) {
-                // Side menu (quick switches underneath) + the page in columns.
-                val shown = if (page == SettingsPage.Quick) SettingsPage.Sarah else page
-                val railW = if (maxWidth >= 1100.dp) 280.dp else 230.dp
-                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                val railW = if (maxWidth >= 1100.dp) 264.dp else 220.dp
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     Column(
                         Modifier.width(railW).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (shortWindow) 2.dp else 4.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        // A short window (phone landscape) gets the compact menu, so every page fits without scrolling.
-                        // 0.58: and on DeX unless the window is tall, so Quick controls show whole under the menu.
-                        val compactRail = shortWindow || !tallEnough
-                        SettingsPage.entries.filter { it != SettingsPage.Quick }.forEach { p -> RailItem(p, p == shown, compactRail) { page = p } }
-                        androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
-                        QuickControls()
+                        SettingsPage.entries.forEach { p -> RailItem(p, p == page, compact = shortWindow) { page = p } }
                     }
-                    PageBody(shown, sections(shown), Modifier.weight(1f).fillMaxHeight())
+                    PageBody(page, sections(page), Modifier.weight(1f).fillMaxHeight(), wide = true, title = !shortWindow)
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
                     TabGrid(page) { page = it }
-                    PageBody(page, sections(page), Modifier.fillMaxWidth().weight(1f), header = false)
+                    PageBody(page, sections(page), Modifier.fillMaxWidth().weight(1f), wide = false)
                 }
             }
         }
@@ -153,32 +146,29 @@ private fun RailItem(p: SettingsPage, selected: Boolean, compact: Boolean = fals
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = if (compact) 40.dp else 60.dp)
-            .background(if (selected) p.color.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(10.dp))
-            .border(1.dp, if (selected) p.color.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(10.dp))
+            .heightIn(min = if (compact) 40.dp else 52.dp)
+            .background(if (selected) p.color.copy(alpha = 0.14f) else Color.Transparent, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 8.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(Modifier.size(if (compact) 28.dp else 34.dp).background(p.color.copy(alpha = 0.18f), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-            androidx.compose.material3.Icon(p.icon, contentDescription = null, tint = p.color, modifier = Modifier.size(20.dp))
+        Box(Modifier.size(if (compact) 28.dp else 32.dp).background(p.color.copy(alpha = if (selected) 0.28f else 0.14f), RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.Icon(p.icon, contentDescription = null, tint = p.color, modifier = Modifier.size(18.dp))
         }
-        Column(Modifier.weight(1f)) {
-            Text(p.label, color = if (selected) p.color else MonitorColors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            if (!compact) Text(p.blurb, color = MonitorColors.label, fontSize = 13.sp, maxLines = 2, lineHeight = 16.sp)
-        }
+        Text(p.label, color = if (selected) MonitorColors.text else MonitorColors.label, fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1, softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (selected) Box(Modifier.size(width = 3.dp, height = 18.dp).background(p.color, RoundedCornerShape(2.dp)))
     }
 }
 
 /** Phone portrait: every page visible at once in even rows (nothing hidden off the side). */
 @Composable
 private fun TabGrid(page: SettingsPage, onPick: (SettingsPage) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Rows of at most three, as even as they come (7 pages: 3, 2, 2), so no page sits alone on a row.
-        val all = SettingsPage.entries
-        val rowCount = (all.size + 2) / 3
-        val rows = (0 until rowCount).map { r -> val from = r * all.size / rowCount; all.subList(from, (r + 1) * all.size / rowCount) }
+    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Rows of at most three, as even as they come (8 pages: 3, 3, 2).
+        val rows = SettingsPage.entries.chunked(3)
         rows.forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEach { p ->
@@ -186,17 +176,17 @@ private fun TabGrid(page: SettingsPage, onPick: (SettingsPage) -> Unit) {
                     Row(
                         Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .background(if (on) p.color.copy(alpha = 0.2f) else MonitorColors.panel, RoundedCornerShape(10.dp))
-                            .border(1.dp, if (on) p.color else MonitorColors.panelBorder, RoundedCornerShape(10.dp))
+                            .heightIn(min = 46.dp)
+                            .background(if (on) p.color.copy(alpha = 0.18f) else MonitorColors.panel, RoundedCornerShape(12.dp))
+                            .border(1.dp, if (on) p.color.copy(alpha = 0.8f) else MonitorColors.panelBorder, RoundedCornerShape(12.dp))
                             .clickable { onPick(p) }
                             .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
-                        androidx.compose.material3.Icon(p.icon, contentDescription = null, tint = p.color, modifier = Modifier.size(20.dp))
+                        androidx.compose.material3.Icon(p.icon, contentDescription = null, tint = p.color, modifier = Modifier.size(18.dp))
                         androidx.compose.foundation.layout.Spacer(Modifier.width(6.dp))
-                        Text(p.short, color = if (on) p.color else MonitorColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        Text(p.short, color = if (on) MonitorColors.text else MonitorColors.label, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -204,43 +194,50 @@ private fun TabGrid(page: SettingsPage, onPick: (SettingsPage) -> Unit) {
     }
 }
 
-/** One section of a page, shown under its own tab. */
+/** One section of a page. */
 class SettingsTab(val title: String, val content: @Composable () -> Unit)
 
-/** How many columns a section's own settings flow into (1 on a phone, up to 3 on DeX). */
+/** Kept for callers that ask; cards always lay their own rows out in one column now. */
 val LocalSectionColumns = androidx.compose.runtime.compositionLocalOf { 1 }
 
 /**
- * One page: its title, a tab per section (when it has more than one), then the chosen section across the full
- * width with its settings flowing into balanced columns, so there are no ragged cards or black holes.
+ * One page. Wide: its title, then every card of the page tiled across the width (as many columns as fit at a
+ * comfortable reading width). Narrow: a tab per card, one card at a time, full width.
  */
 @Composable
-private fun PageBody(p: SettingsPage, tabs: List<SettingsTab>, modifier: Modifier, header: Boolean = true) {
+private fun PageBody(p: SettingsPage, tabs: List<SettingsTab>, modifier: Modifier, wide: Boolean, title: Boolean = true) {
     var tab by androidx.compose.runtime.saveable.rememberSaveable(p.name) { mutableStateOf(0) }
     val current = tabs.getOrNull(tab) ?: tabs.first()
     androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
-        val cols = (maxWidth / 300.dp).toInt().coerceIn(1, 3)
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (header) Column {
-                Text(p.label, color = p.color, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text(p.blurb, color = MonitorColors.label, fontSize = 14.sp)
+        val cols = if (!wide) 1 else (maxWidth / 400.dp).toInt().coerceIn(1, 3)
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // A short window (phone landscape) skips the title: the side menu already shows which page this is.
+            if (wide && title) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box(Modifier.size(44.dp).background(p.color.copy(alpha = 0.16f), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.Icon(p.icon, contentDescription = null, tint = p.color, modifier = Modifier.size(24.dp))
+                }
+                Column {
+                    Text(p.label, color = MonitorColors.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(p.blurb, color = MonitorColors.label, fontSize = 14.sp)
+                }
             }
-            // Tabs wrap onto a second line instead of running off the edge, so every one is visible.
+            // Phone: tabs wrap onto a second line instead of running off the edge, so every one is visible.
             @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-            if (tabs.size > 1) androidx.compose.foundation.layout.FlowRow(
+            if (!wide && tabs.size > 1) androidx.compose.foundation.layout.FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                tabs.forEachIndexed { i, t -> SubTab(t.title, i == tabs.indexOf(current), p.color) { tab = i } }
+                tabs.forEachIndexed { i, t -> SubTab(t.title, t === current, p.color) { tab = i } }
             }
-            androidx.compose.runtime.key(p, current.title) {
+            androidx.compose.runtime.key(p, if (wide) "all" else current.title) {
                 val scroll = rememberScrollState()
                 Box(Modifier.fillMaxWidth().weight(1f)) {
-                    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 24.dp)) {
-                        CompositionLocalProvider(LocalSectionColumns provides cols) { current.content() }
+                    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 28.dp)) {
+                        if (wide) Masonry(cols, Modifier.fillMaxWidth(), gap = 16.dp) { tabs.forEach { it.content() } }
+                        else Column(verticalArrangement = Arrangement.spacedBy(16.dp)) { current.content() }
                     }
-                    // 0.58: when there's more below, say so (it looked cut off).
+                    // When there's more below, say so.
                     if (scroll.canScrollForward) Box(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(44.dp)
                             .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, MonitorColors.background)))
@@ -261,37 +258,32 @@ private fun PageBody(p: SettingsPage, tabs: List<SettingsTab>, modifier: Modifie
 private fun SubTab(label: String, selected: Boolean, color: Color, onClick: () -> Unit) {
     Text(
         label,
-        color = if (selected) MonitorColors.background else MonitorColors.text,
-        fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+        color = if (selected) MonitorColors.background else MonitorColors.label,
+        fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
         modifier = Modifier
-            .heightIn(min = 44.dp)
-            .background(if (selected) color else MonitorColors.panel, RoundedCornerShape(22.dp))
-            .border(1.dp, if (selected) color else MonitorColors.panelBorder, RoundedCornerShape(22.dp))
+            .heightIn(min = 40.dp)
+            .background(if (selected) color else MonitorColors.panel, RoundedCornerShape(20.dp))
+            .border(1.dp, if (selected) color else MonitorColors.panelBorder, RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 11.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     )
 }
 
-/** A label with its control (or a slider with its note), kept together across a column break. */
+/** A label with its control (or a slider with its note), kept together. */
 @Composable
 fun SettingGroup(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
 }
 
 /**
- * A section's settings in [columns] newspaper-style columns: in order, top to bottom then the next column, split
- * where the columns come out most even. Pure layout; nothing is reordered.
+ * A section's settings in [columns] newspaper-style columns. Not used by Settings any more (it split cards apart);
+ * kept for any screen that still wants it.
  */
 @Composable
 fun ColumnFlow(columns: Int, modifier: Modifier = Modifier, gap: androidx.compose.ui.unit.Dp = 8.dp, colGap: androidx.compose.ui.unit.Dp = 28.dp, content: @Composable () -> Unit) {
-    // Where the columns break is decided once and kept while you use the page: a reply appearing or a box growing
-    // must not shuffle settings into another column under your finger. It re-balances only when settings appear or
-    // disappear, or the column count changes.
     val memo = androidx.compose.runtime.remember { arrayOfNulls<Any>(2) }
     androidx.compose.ui.layout.Layout(content, modifier) { measurables, constraints ->
         val g = gap.roundToPx(); val cg = colGap.roundToPx()
-        // A short section (a description, a status line and a few buttons) reads best as one block; splitting it
-        // scattered its few lines across the screen.
         val n = if (measurables.size < 5) 1 else columns.coerceIn(1, measurables.size)
         val fullW = constraints.boundedWidth(360.dp.roundToPx() * n)
         val colW = ((fullW - cg * (n - 1)) / n).coerceAtLeast(0)
@@ -313,13 +305,14 @@ fun ColumnFlow(columns: Int, modifier: Modifier = Modifier, gap: androidx.compos
 
 /**
  * Cards packed into [columns] like bricks: each goes under whichever column is shortest so far, so columns end
- * close together and there are no big black holes (cards keep their reading order left to right, top down).
+ * close together and there are no big black holes.
  */
 @Composable
 fun Masonry(columns: Int, modifier: Modifier = Modifier, gap: androidx.compose.ui.unit.Dp = 12.dp, content: @Composable () -> Unit) {
     androidx.compose.ui.layout.Layout(content, modifier) { measurables, constraints ->
         val g = gap.roundToPx()
-        val n = columns.coerceAtLeast(1)
+        // Never more columns than cards: a page with one card uses the whole width.
+        val n = columns.coerceAtMost(measurables.size).coerceAtLeast(1)
         val fullW = constraints.boundedWidth(360.dp.roundToPx() * n)
         val colW = ((fullW - g * (n - 1)) / n).coerceAtLeast(0)
         val heights = IntArray(n)
@@ -335,9 +328,10 @@ fun Masonry(columns: Int, modifier: Modifier = Modifier, gap: androidx.compose.u
     }
 }
 
-/** On the Settings page, sections fold into a tappable header (closed by default) so the page stays tidy. */
+/** Sections can fold into a tappable header (closed by default) where a screen wants that; Settings keeps them open. */
 val LocalCollapsibleSections = androidx.compose.runtime.compositionLocalOf { false }
 
+/** The one card every setting lives in: same surface, header, spacing and type on every page. */
 @Composable
 fun SettingsSection(
     title: String, color: Color, subtitle: String? = null,
@@ -349,40 +343,41 @@ fun SettingsSection(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(color.copy(alpha = 0.07f), RoundedCornerShape(10.dp))
-            .border(1.dp, color.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = if (collapsible && !open) 4.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .background(MonitorColors.panel, RoundedCornerShape(16.dp))
+            .border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 18.dp, vertical = if (collapsible && !open) 6.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
             Modifier.fillMaxWidth().then(if (collapsible) Modifier.heightIn(min = 44.dp).clickable { open = !open } else Modifier),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (icon != null) {
-                Box(Modifier.size(30.dp).background(color.copy(alpha = 0.16f), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-                    androidx.compose.material3.Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
-                }
+            Box(Modifier.size(34.dp).background(color.copy(alpha = 0.16f), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                if (icon != null) androidx.compose.material3.Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(19.dp))
+                else Box(Modifier.size(10.dp).background(color, CircleShape))
             }
-            Text(title, color = color, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            Text(title, color = MonitorColors.text, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
             if (collapsible) androidx.compose.material3.Icon(
                 if (open) androidx.compose.material.icons.Icons.Default.ExpandLess else androidx.compose.material.icons.Icons.Default.ExpandMore,
                 contentDescription = if (open) "Collapse" else "Expand", tint = MonitorColors.label
             )
         }
         if (open) {
-            if (subtitle != null) Text(subtitle, color = MonitorColors.label, fontSize = 13.sp, lineHeight = 17.sp)
-            val cols = LocalSectionColumns.current
-            if (cols > 1) {
-                // Rows flow into columns across the full width (DeX, landscape); nested cards stay one column.
-                val scope = this
-                CompositionLocalProvider(LocalSectionColumns provides 1) { ColumnFlow(cols, Modifier.fillMaxWidth()) { scope.content() } }
-            } else content()
+            if (subtitle != null) Text(subtitle, color = MonitorColors.label, fontSize = 14.sp, lineHeight = 20.sp)
+            androidx.compose.material3.HorizontalDivider(color = MonitorColors.panelBorder, thickness = 1.dp)
+            CompositionLocalProvider(LocalSectionColumns provides 1) { content() }
         }
     }
 }
 
-/** The switches you reach for most, always open at the top of Settings. */
+/** A small heading inside a card, for a group of rows. */
+@Composable
+fun SettingHeading(text: String) {
+    Text(text.uppercase(), color = MonitorColors.dim, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(top = 4.dp))
+}
+
+/** The switches you reach for most: a tile each, as many across as fit. */
 @Composable
 private fun QuickControls() {
     val context = LocalContext.current
@@ -394,40 +389,67 @@ private fun QuickControls() {
     val relax by com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.relax.collectAsState()
     val coach by com.pulsepointlabs.sarahmonitor.response.ResponseSettings.coachOn.collectAsState()
     val handsFree by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.enabled.collectAsState()
+    val safety by com.pulsepointlabs.sarahmonitor.safety.SafetySettings.enabled.collectAsState()
     val I = androidx.compose.material.icons.Icons.Default
-    CompositionLocalProvider(LocalCollapsibleSections provides false) {
-        SettingsSection("Quick controls", MonitorColors.text, icon = I.ToggleOn) {
-            QuickRow(I.Layers, MonitorColors.pelvic, "Overlays", "On ${profile.label.lowercase()}", overlaysOn) {
-                OverlaySettings.toggle(context); MonitorService.start(context)
+    val pink = Color(0xFFFF7AB6)
+    data class Q(val icon: androidx.compose.ui.graphics.vector.ImageVector, val color: Color, val label: String, val detail: String, val on: Boolean, val set: (Boolean) -> Unit)
+    val tiles = listOf(
+        Q(I.Layers, MonitorColors.pelvic, "Overlays", "Readings float over other apps on the ${profile.label.lowercase()}", overlaysOn) { OverlaySettings.toggle(context); MonitorService.start(context) },
+        Q(I.MonitorHeart, MonitorColors.hr, "Heartbeat beep", "A beep with each beat", beep) { com.pulsepointlabs.sarahmonitor.audio.AudioSettings.setBeepEnabled(it) },
+        Q(I.NotificationsActive, MonitorColors.warn, "Alerts", "High and low heart rate, long holds", alerts) { com.pulsepointlabs.sarahmonitor.audio.AudioSettings.setAlertsEnabled(it) },
+        Q(I.RecordVoiceOver, pink, "Sarah live", "She talks you through sexual sessions", coach) { com.pulsepointlabs.sarahmonitor.response.ResponseSettings.setCoachOn(it) },
+        Q(I.Hearing, MonitorColors.sdnn, "Hands-free Sarah", "Say \"Sarah, …\" to log or ask", handsFree) { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setEnabled(it) },
+        Q(I.Campaign, StressColor, "Stress updates", "Sarah says when stress rises or eases", announce) { com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setAnnounce(it) },
+        Q(I.SelfImprovement, StressColor, "Relaxation cues", "A calm cue when stress stays high", relax) { com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setRelax(it) },
+        Q(I.HealthAndSafety, Color(0xFFFF4D5E), "Safety watch", if (safety) "Watching for falls and dangerous rhythms" else "Set up on the Safety page", safety) {
+            if (!it) com.pulsepointlabs.sarahmonitor.safety.SafetySettings.setEnabled(false)
+            else if (com.pulsepointlabs.sarahmonitor.safety.SafetySettings.contacts.value.isNotEmpty() && com.pulsepointlabs.sarahmonitor.safety.SafetyAlarm.smsAllowed(context)) com.pulsepointlabs.sarahmonitor.safety.SafetySettings.setEnabled(true)
+        }
+    )
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cols = (maxWidth / 300.dp).toInt().coerceIn(1, 4)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            tiles.chunked(cols).forEach { row ->
+                Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { q -> QuickTile(q.icon, q.color, q.label, q.detail, q.on, q.set, Modifier.weight(1f).fillMaxHeight()) }
+                    repeat(cols - row.size) { androidx.compose.foundation.layout.Spacer(Modifier.weight(1f)) }
+                }
             }
-            QuickRow(I.MonitorHeart, MonitorColors.hr, "Heartbeat beep", null, beep) { com.pulsepointlabs.sarahmonitor.audio.AudioSettings.setBeepEnabled(it) }
-            QuickRow(I.NotificationsActive, MonitorColors.warn, "Alerts", null, alerts) { com.pulsepointlabs.sarahmonitor.audio.AudioSettings.setAlertsEnabled(it) }
-            QuickRow(I.Campaign, StressColor, "Stress announcements", null, announce) { com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setAnnounce(it) }
-            QuickRow(I.SelfImprovement, StressColor, "Relaxation coaching", null, relax) { com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setRelax(it) }
-            QuickRow(I.RecordVoiceOver, Color(0xFFFF7AB6), "Sarah live", "Sexual sessions", coach) { com.pulsepointlabs.sarahmonitor.response.ResponseSettings.setCoachOn(it) }
-            QuickRow(I.Hearing, MonitorColors.sdnn, "Hands-free Sarah", "Say \"Sarah, …\" to log an event", handsFree) { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setEnabled(it) }
         }
     }
 }
 
 @Composable
-private fun QuickRow(icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color, label: String, detail: String?, on: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        androidx.compose.material3.Icon(icon, contentDescription = null, tint = if (on) color else MonitorColors.dim, modifier = Modifier.size(22.dp))
-        Column(Modifier.weight(1f)) {
-            Text(label, color = MonitorColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            if (detail != null) Text(detail, color = MonitorColors.label, fontSize = 13.sp)
+private fun QuickTile(icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color, label: String, detail: String, on: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier) {
+    Row(
+        modifier
+            .heightIn(min = 84.dp)
+            .background(if (on) color.copy(alpha = 0.10f) else MonitorColors.panel, RoundedCornerShape(16.dp))
+            .border(1.dp, if (on) color.copy(alpha = 0.55f) else MonitorColors.panelBorder, RoundedCornerShape(16.dp))
+            .clickable { onChange(!on) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(Modifier.size(40.dp).background(color.copy(alpha = if (on) 0.22f else 0.10f), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.Icon(icon, contentDescription = null, tint = if (on) color else MonitorColors.dim, modifier = Modifier.size(22.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, color = MonitorColors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text(detail, color = MonitorColors.label, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         SettingSwitch(on, onChange)
     }
 }
 
+/** A setting's name (and a line on what it does) with its control on the right. */
 @Composable
 fun SettingRow(label: String, detail: String? = null, trailing: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(label, color = MonitorColors.text, fontSize = 15.sp)
-            if (detail != null) Text(detail, color = MonitorColors.label, fontSize = 13.sp)
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, color = MonitorColors.text, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
+            if (detail != null) Text(detail, color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp)
         }
         trailing()
     }
@@ -437,19 +459,26 @@ fun SettingRow(label: String, detail: String? = null, trailing: @Composable () -
 fun SettingSlider(label: String, valueText: String, value: Float, range: ClosedFloatingPointRange<Float>, steps: Int = 0, onChange: (Float) -> Unit) {
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = MonitorColors.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
-            Text(valueText, color = MonitorColors.pelvic, fontSize = 14.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+            Text(label, color = MonitorColors.text, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(valueText, color = MonitorColors.pelvic, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.background(MonitorColors.pelvic.copy(alpha = 0.12f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 3.dp))
         }
         Slider(
             value = value, onValueChange = onChange, valueRange = range, steps = steps,
-            colors = SliderDefaults.colors(thumbColor = MonitorColors.pelvic, activeTrackColor = MonitorColors.pelvic)
+            colors = SliderDefaults.colors(thumbColor = MonitorColors.pelvic, activeTrackColor = MonitorColors.pelvic, inactiveTrackColor = MonitorColors.panelBorder)
         )
     }
 }
 
 @Composable
 fun SettingSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
-    Switch(checked = checked, onCheckedChange = onChange, colors = SwitchDefaults.colors(checkedTrackColor = MonitorColors.pelvic))
+    Switch(
+        checked = checked, onCheckedChange = onChange,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White, checkedTrackColor = MonitorColors.pelvic, checkedBorderColor = MonitorColors.pelvic,
+            uncheckedThumbColor = MonitorColors.label, uncheckedTrackColor = MonitorColors.background, uncheckedBorderColor = MonitorColors.dim
+        )
+    )
 }
 
 private val overlayEditing = mutableStateOf<OverlayProfile?>(null)
@@ -480,7 +509,7 @@ private fun OverlaysSection() {
     val canDraw = OverlaySettings.canDraw(context)
     SettingsSection(
         "Floating overlays", MonitorColors.pelvic, icon = androidx.compose.material.icons.Icons.Default.Layers, subtitle =
-        "Float over other apps: drag to move, drag to the circle to close, corner to resize. Triple-click, 3-finger tap or middle-click a card to shrink it to a small pill (tap the pill to bring it back). Mouse wheel over a card sets its own opacity. The phone and DeX each keep their own set, sizes and spots (portrait and landscape too). Long-press ＋ to show or hide the others. They hide while Sarah Monitor is the active window, except on this page."
+        "Your readings float over other apps. The phone and DeX each keep their own set, sizes and spots."
     ) {
         SettingGroup {
             if (!canDraw) {
@@ -496,7 +525,7 @@ private fun OverlaysSection() {
                 }
             }
             if (canDraw && status.isNotBlank()) Text(status, color = if (status.startsWith("Floating")) MonitorColors.good else MonitorColors.warn, fontSize = 14.sp, lineHeight = 19.sp)
-            Text("Settings for", color = MonitorColors.text, fontSize = 15.sp)
+            SettingHeading("Settings for")
             ChoiceRow {
                 OverlayProfile.entries.forEach { p ->
                     ChoiceChip(p.label + if (p == current) " (this screen)" else "", p == profile) { editing = p }
@@ -509,6 +538,17 @@ private fun OverlaysSection() {
                 }
             }
         }
+        SettingGroup {
+            SettingHeading("Handling them")
+            Text(
+                "Drag to move. Drag to the circle to close. Drag a corner to resize. Triple-click, 3-finger tap or middle-click a card to shrink it to a pill; tap the pill to bring it back. " +
+                    "Mouse wheel over a card sets its own opacity. Long-press ＋ to show or hide the others. They hide while Sarah Monitor is in front, except on this page.",
+                color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp
+            )
+        }
+    }
+    SettingsSection("Which readings float", MonitorColors.pelvic, icon = androidx.compose.material.icons.Icons.Default.Tune,
+        subtitle = "For ${profile.label.lowercase()}. Each switch adds or removes one overlay.") {
         // 0.60: what the less obvious ones actually do, in a line each.
         fun explain(kind: OverlayKind): String? = when (kind) {
             OverlayKind.Phase -> "Where you are in a sexual response: baseline, building, plateau, climax, recovery. Read from heart rate, HRV, breathing and the pelvic sensor."
@@ -523,17 +563,11 @@ private fun OverlaysSection() {
                 MonitorService.start(context)
             }
         }
-        // Each heading stays with its first row across a column break.
-        SettingGroup {
-            Text("Which readings float", color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            kindRow(OverlayKind.entries.first())
-        }
-        OverlayKind.entries.drop(1).forEach { kindRow(it) }
-        SettingGroup {
-            Text("Look", color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            SettingSlider("Opacity (all overlays)", "${(st.opacity * 100).toInt()}%", st.opacity, OverlaySettings.MIN_OPACITY..1f) {
-                OverlaySettings.setOpacity(context, it, profile)
-            }
+        OverlayKind.entries.forEach { kindRow(it) }
+    }
+    SettingsSection("Look", MonitorColors.pelvic, icon = androidx.compose.material.icons.Icons.Default.Opacity) {
+        SettingSlider("Opacity (all overlays)", "${(st.opacity * 100).toInt()}%", st.opacity, OverlaySettings.MIN_OPACITY..1f) {
+            OverlaySettings.setOpacity(context, it, profile)
         }
         OverlayLook(st, profile)
     }

@@ -81,40 +81,145 @@ private fun rememberOnResume(read: () -> Boolean): Boolean {
     return v
 }
 
+/** Live checks of what Safety needs from Android, read fresh each time. */
+private object SafetyNeeds {
+    fun sms(c: android.content.Context) = SafetyAlarm.smsAllowed(c)
+    fun location(c: android.content.Context) = SafetyAlarm.locationAllowed(c)
+    fun background(c: android.content.Context) = SafetyAlarm.backgroundLocationAllowed(c)
+    fun lockScreen(c: android.content.Context) = Build.VERSION.SDK_INT < 34 || c.getSystemService(android.app.NotificationManager::class.java)?.canUseFullScreenIntent() == true
+    /**
+     * Android locks texting for apps installed outside the Play Store ("restricted settings") until he allows it once
+     * in App info. Asking while it's locked only shows "App was denied access to SMS", so this is checked first.
+     */
+    fun smsLocked(c: android.content.Context): Boolean = !sms(c) && runCatching {
+        c.getSystemService(android.app.AppOpsManager::class.java)
+            .unsafeCheckOpNoThrow("android:access_restricted_settings", android.os.Process.myUid(), c.packageName) != android.app.AppOpsManager.MODE_ALLOWED
+    }.getOrDefault(false)
+    fun allReady(c: android.content.Context) = sms(c) && location(c) && background(c) && lockScreen(c)
+}
+
+/** Counts each time the app comes back to the front (from Android's settings screens, for one). */
+@Composable
+private fun rememberResumeCount(): Int {
+    var n by remember { mutableStateOf(0) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycle) {
+        val o = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) n++ }
+        lifecycle.lifecycle.addObserver(o); onDispose { lifecycle.lifecycle.removeObserver(o) }
+    }
+    return n
+}
+
 @Composable
 fun SafetyWatchSection() {
     val context = LocalContext.current
     val enabled by SafetySettings.enabled.collectAsState()
     val contacts by SafetySettings.contacts.collectAsState()
-    val smsOk = rememberOnResume { SafetyAlarm.smsAllowed(context) }
-    var problem by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) { while (true) { delay(2_000L); tick++ } }
-    val smsAsk = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok && contacts.isNotEmpty()) { SafetySettings.setEnabled(true); problem = null }
-        else if (!ok) problem = BLOCKED_HINT
+    // Re-read on every tick and on coming back from Android's screens.
+    val resumed = rememberResumeCount() to tick
+    val sms = remember(resumed) { SafetyNeeds.sms(context) }
+    val loc = remember(resumed) { SafetyNeeds.location(context) }
+    val bg = remember(resumed) { SafetyNeeds.background(context) }
+    val lock = remember(resumed) { SafetyNeeds.lockScreen(context) }
+    val locked = remember(resumed) { SafetyNeeds.smsLocked(context) }
+    val paired = com.pulsepointlabs.sarahmonitor.home.HomeBase.host.collectAsState().value != null
+    var problem by remember { mutableStateOf<String?>(null) }
+    // One button walks through every Android prompt in a row; each step continues when he comes back from it.
+    var walking by remember { mutableStateOf(false) }
+    var tried by remember { mutableStateOf(setOf<String>()) }
+    var turnOnAfter by remember { mutableStateOf(false) }
+    val next = remember { mutableStateOf<() -> Unit>({}) }
+    val runtime = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { next.value() }
+    val single = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { next.value() }
+    val screen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { next.value() }
+    fun appInfo() = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+    next.value = step@{
+        if (!walking) return@step
+        fun once(id: String, go: () -> Unit): Boolean { if (id in tried) return false; tried = tried + id; runCatching(go).onFailure { problem = "Couldn't open Android's screen for that. Use App info, Permissions." }; return true }
+        val c = context
+        when {
+            SafetyNeeds.smsLocked(c) && once("unlock") { screen.launch(appInfo()) } -> Unit
+            (!SafetyNeeds.sms(c) || !SafetyNeeds.location(c)) && once("runtime") {
+                runtime.launch(arrayOf(Manifest.permission.SEND_SMS, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            } -> Unit
+            SafetyNeeds.location(c) && !SafetyNeeds.background(c) && once("background") { single.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) } -> Unit
+            !SafetyNeeds.lockScreen(c) && Build.VERSION.SDK_INT >= 34 && once("lock") {
+                screen.launch(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.fromParts("package", c.packageName, null)))
+            } -> Unit
+            else -> {
+                walking = false
+                tick++
+                problem = when {
+                    SafetyNeeds.smsLocked(c) -> null
+                    !SafetyNeeds.sms(c) -> "Texting is still off. Tap Allow everything again and choose Allow."
+                    !SafetyNeeds.location(c) -> "Location is still off, so texts won't say where you are."
+                    !SafetyNeeds.background(c) -> "Location works with the app open. Pick \"Allow all the time\" so it works with the screen off."
+                    else -> null
+                }
+                if (turnOnAfter && SafetyNeeds.sms(c) && contacts.isNotEmpty()) SafetySettings.setEnabled(true)
+                turnOnAfter = false
+            }
+        }
     }
+    fun allowEverything(thenTurnOn: Boolean) { problem = null; tried = emptySet(); walking = true; turnOnAfter = thenTurnOn; next.value() }
+    val ready = sms && loc && bg && lock
     SettingsSection("Safety watch", SafetyRed, icon = Icons.Default.HealthAndSafety,
         subtitle = "Watches for a hard fall or a heart rhythm that can kill, only while your strap is on with a clean signal. " +
-            "Sarah asks out loud first. Nobody is texted unless you don't answer.") {
-        SettingRow("Watch for falls and dangerous rhythms", status(enabled, contacts.isNotEmpty(), smsOk, tick)) {
+            "Sarah asks out loud first. Nobody is texted unless you don't answer. It never calls 911.") {
+        SettingRow("Watch for falls and dangerous rhythms", status(enabled, contacts.isNotEmpty(), sms, tick)) {
             SettingSwitch(enabled) { on ->
                 when {
                     !on -> SafetySettings.setEnabled(false)
-                    contacts.isEmpty() -> problem = "Add at least one person below first."
-                    !smsOk -> smsAsk.launch(Manifest.permission.SEND_SMS)
+                    contacts.isEmpty() -> problem = "Add at least one person under Who gets a text first."
+                    !ready -> allowEverything(thenTurnOn = true)
                     else -> { SafetySettings.setEnabled(true); problem = null }
                 }
             }
         }
-        problem?.let { Text(it, color = MonitorColors.warn, fontSize = 13.sp) }
+        com.pulsepointlabs.sarahmonitor.ui.SettingHeading("What it needs from your phone")
+        Need("Text your people", "Sends the alert by SMS from this phone", sms)
+        Need("Your location", "Puts a map link in the text", loc)
+        Need("Location with the screen off", "Android calls this \"Allow all the time\"", bg)
+        Need("Check over the lock screen", "The I'm okay button comes up even when the phone is locked", lock)
+        Need("Live page for your people", if (paired) "Texts include a link to your heart rate and location, live" else "Pair the home base to add it (texts still include your location)", paired)
+        if (locked) Column(
+            Modifier.fillMaxWidth().background(MonitorColors.warn.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                .border(1.dp, MonitorColors.warn.copy(alpha = 0.4f), RoundedCornerShape(12.dp)).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("Android locks texting until you allow it once", color = MonitorColors.warn, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text("It does this for any app installed outside the Play Store. In App info, tap the ⋮ at the top right, then Allow restricted settings, then come back here.",
+                color = MonitorColors.text, fontSize = 14.sp, lineHeight = 20.sp)
+        }
+        if (!ready) Button(
+            onClick = { allowEverything(thenTurnOn = false) },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = SafetyRed, contentColor = Color.White)
+        ) { Text(if (locked) "Open App info to unlock texting" else "Allow everything", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+        problem?.let { Text(it, color = MonitorColors.warn, fontSize = 13.sp, lineHeight = 18.sp) }
+    }
+}
+
+/** One thing Safety needs: a green check when it's there. */
+@Composable
+private fun Need(label: String, detail: String, ok: Boolean) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(if (ok) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked, contentDescription = if (ok) "Ready" else "Not yet",
+            tint = if (ok) MonitorColors.good else MonitorColors.dim, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f)) {
+            Text(label, color = if (ok) MonitorColors.text else MonitorColors.label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(detail, color = MonitorColors.label, fontSize = 13.sp, lineHeight = 17.sp)
+        }
     }
 }
 
 private fun status(enabled: Boolean, hasPeople: Boolean, smsOk: Boolean, @Suppress("UNUSED_PARAMETER") tick: Long): String = when {
     !enabled -> "Off"
     !hasPeople -> "On, but nobody to text: add someone below"
-    !smsOk -> "On, but texting is blocked: allow SMS below"
+    !smsOk -> "On, but texting is blocked: tap Allow everything"
     SafetyWatch.watchingNow() -> "Watching: strap on, clean signal"
     System.currentTimeMillis() - SafetyWatch.lastHeartAt < 10_000L -> "Paused: the strap isn't reading your skin"
     else -> "Paused: the strap isn't connected"
@@ -165,7 +270,7 @@ fun SafetyPeopleSection() {
                     .onFailure { note = "No contacts app to pick from." }
             }) { Text("Pick from contacts") }
         }
-        if (contacts.isNotEmpty()) OutlinedButton(onClick = { if (smsOk) askTest = true else note = "Allow SMS (Permissions, below) first." }) { Text("Send them a test text") }
+        if (contacts.isNotEmpty()) OutlinedButton(onClick = { if (smsOk) askTest = true else note = "Allow texting in Safety watch first." }) { Text("Send them a test text") }
         note?.let { Text(it, color = MonitorColors.warn, fontSize = 13.sp) }
     }
     if (askTest) AlertDialog(
@@ -202,50 +307,11 @@ fun SafetyCheckSection() {
     var nameEdit by remember(name) { mutableStateOf(name) }
     SettingsSection("Before anyone is texted", SafetyRed, icon = Icons.Default.RecordVoiceOver,
         subtitle = "Sarah says what she picked up and asks if you're okay. The alarm sounds and the screen shows a big I'm okay button. Say \"I'm okay\" or tap it and nobody is texted. Say \"help\" to send right away.") {
-        SettingRow("Countdown", "$secs seconds to answer") {}
-        Slider(secs.toFloat(), { SafetySettings.setCountdown((it / 5).toInt() * 5) },
-            valueRange = SafetySettings.MIN_COUNTDOWN_S.toFloat()..SafetySettings.MAX_COUNTDOWN_S.toFloat())
+        com.pulsepointlabs.sarahmonitor.ui.SettingSlider("Time to answer", "$secs s", secs.toFloat(),
+            SafetySettings.MIN_COUNTDOWN_S.toFloat()..SafetySettings.MAX_COUNTDOWN_S.toFloat()) { SafetySettings.setCountdown((it / 5).toInt() * 5) }
         OutlinedTextField(nameEdit, { nameEdit = it; SafetySettings.setName(it) }, label = { Text("Your name in the texts") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         SettingRow("Include my location", "From the phone's GPS, as a map link") { SettingSwitch(loc) { SafetySettings.setLocation(it) } }
         OutlinedButton(onClick = { SafetyAlarm.practice() }) { Text("Practice run (nothing is sent)") }
-    }
-}
-
-@Composable
-fun SafetyPermissionsSection() {
-    val context = LocalContext.current
-    val sms = rememberOnResume { SafetyAlarm.smsAllowed(context) }
-    val loc = rememberOnResume { SafetyAlarm.locationAllowed(context) }
-    val bg = rememberOnResume { SafetyAlarm.backgroundLocationAllowed(context) }
-    val full = rememberOnResume { Build.VERSION.SDK_INT < 34 || context.getSystemService(android.app.NotificationManager::class.java)?.canUseFullScreenIntent() == true }
-    val paired = com.pulsepointlabs.sarahmonitor.home.HomeBase.host.collectAsState().value != null
-    var hint by remember { mutableStateOf<String?>(null) }
-    val smsAsk = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!it) hint = BLOCKED_HINT }
-    val locAsk = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r -> if (r.values.none { it }) hint = "Location was refused. Allow it in App info, Permissions, Location." }
-    fun appInfo() = runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    SettingsSection("Permissions", SafetyRed, icon = Icons.Default.Lock) {
-        PermRow("Send texts", "Needed to text your people", sms) { smsAsk.launch(Manifest.permission.SEND_SMS) }
-        PermRow("Location", "So the text says where you are", loc) {
-            locAsk.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-        }
-        PermRow("Location with the app in the background", "Choose \"Allow all the time\" so it works when the screen is off", bg) { appInfo() }
-        PermRow("Show the check over the lock screen", "So the I'm okay button comes up even when the phone is locked", full) {
-            if (Build.VERSION.SDK_INT >= 34) runCatching {
-                context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.fromParts("package", context.packageName, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }.onFailure { appInfo() }
-        }
-        SettingRow("Live page for your people", if (paired) "Ready: texts include a link to your heart rate and location, live" else "Pair the home base to add a live link (texts still include your location)") {
-            Text(if (paired) "●" else "○", color = if (paired) MonitorColors.good else MonitorColors.dim, fontSize = 18.sp)
-        }
-        hint?.let { Text(it, color = MonitorColors.warn, fontSize = 13.sp); TextButton(onClick = { appInfo() }) { Text("Open App info", color = SafetyRed) } }
-    }
-}
-
-@Composable
-private fun PermRow(label: String, detail: String, ok: Boolean, ask: () -> Unit) {
-    SettingRow(label, detail) {
-        if (ok) Text("●", color = MonitorColors.good, fontSize = 18.sp)
-        else TextButton(onClick = ask) { Text("Allow", color = SafetyRed) }
     }
 }
 
@@ -265,7 +331,6 @@ fun SafetyHistorySection() {
     }
 }
 
-private const val BLOCKED_HINT = "Android blocked texting for this app. Open App info, tap the ⋮ menu at the top right, choose \"Allow restricted settings\", then come back and tap Allow again."
 
 /** The full-screen check: over everything, as long as an alert is open. */
 @Composable

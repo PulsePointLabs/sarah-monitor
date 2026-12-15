@@ -61,7 +61,7 @@ fun deviceSections(onHealthConnectImport: () -> Unit, onCsvImport: () -> Unit, o
             PageSection(6) { OmronSection() },
             PageSection(10) { com.pulsepointlabs.sarahmonitor.emg.EmgSection() },
             PageSection(3) {
-                Section("Glucose", MonitorColors.glucose, "OneTouch Verio Reflect: in OneTouch Reveal, share or export your results and pick Sarah Monitor. Health Connect and CSV files work too, and you can add a reading by hand on the Glucose card.") {
+                Section("Glucose", MonitorColors.glucose, "OneTouch Verio Reflect: in OneTouch Reveal, share or export your results and pick Sarah Monitor. Health Connect and CSV files work too, and you can add a reading by hand on the Glucose card.", androidx.compose.material.icons.Icons.Default.WaterDrop) {
                     Buttons {
                         PanelButton("Import CSV", onCsvImport)
                         PanelButton("Health Connect", onHealthConnectImport)
@@ -81,8 +81,8 @@ private fun Buttons(content: @Composable () -> Unit) {
 
 /** A device section: the same tappable dropdown as every other Settings section. */
 @Composable
-private fun Section(title: String, color: Color, subtitle: String? = null, content: @Composable () -> Unit) {
-    SettingsSection(title, color, subtitle) { content() }
+private fun Section(title: String, color: Color, subtitle: String? = null, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, content: @Composable () -> Unit) {
+    SettingsSection(title, color, subtitle, icon) { content() }
 }
 
 @Composable
@@ -129,7 +129,7 @@ private fun H10Section(onHealthConnect: () -> Unit) {
     val state by client.state.collectAsState()
     val devices by client.devices.collectAsState()
     val battery by client.batteryPercent.collectAsState()
-    Section("Polar H10", MonitorColors.hr, "HR, RR, ECG and motion. Remembered and reconnected automatically.") {
+    Section("Polar H10", MonitorColors.hr, "HR, RR, ECG and motion. Remembered and reconnected automatically.", androidx.compose.material.icons.Icons.Default.MonitorHeart) {
         StateText(state, client.rememberedName(), battery)
         Buttons {
             PanelButton("Scan") { client.scan() }
@@ -159,7 +159,8 @@ private fun CivetSection(onMessage: (String) -> Unit) {
     val remembered = client.rememberedAddress() != null
     Section(
         "Civet pelvic pressure sensor", MonitorColors.pelvic,
-        "To pair: make sure no other app (Sarah, DG-LAB) is connected to it, press its power button 5 times until the Bluetooth icon is yellow, then Scan."
+        "To pair: make sure no other app (Sarah, DG-LAB) is connected to it, press its power button 5 times until the Bluetooth icon is yellow, then Scan.",
+        androidx.compose.material.icons.Icons.Default.Sensors
     ) {
         StateText(state, client.rememberedName(), battery)
         error?.takeIf { remembered }?.let { Text(it, color = MonitorColors.warn, fontSize = 13.sp) }
@@ -249,7 +250,7 @@ private fun OmronSection() {
     val client = MonitorHub.omron
     val state by client.state.collectAsState()
     val devices by client.devices.collectAsState()
-    Section("Omron BP cuff", MonitorColors.bp, "To pair: tap Pair / scan, then on the cuff hold the Bluetooth (transfer) button until a flashing \"P\" appears, and pick it below. After that, each reading appears on the dashboard as soon as the cuff finishes.") {
+    Section("Omron BP cuff", MonitorColors.bp, "To pair: tap Pair / scan, then on the cuff hold the Bluetooth (transfer) button until a flashing \"P\" appears, and pick it below. After that, each reading appears on the dashboard as soon as the cuff finishes.", androidx.compose.material.icons.Icons.Default.Bloodtype) {
         StateText(state, client.rememberedName())
         val posture by com.pulsepointlabs.sarahmonitor.core.BpPosition.defaultPosture.collectAsState()
         Text("Your position for new readings (kept until you change it; also on the BP card)", color = MonitorColors.label, fontSize = 13.sp)
@@ -327,7 +328,7 @@ fun HandsFreeSection() {
             Text((if (hfStatus.listening) "● " else "○ ") + hfStatus.message, color = if (hfStatus.listening) MonitorColors.good else MonitorColors.label, fontSize = 13.sp)
             hfStatus.lastLogged?.let { Text("Last: $it", color = MonitorColors.text, fontSize = 13.sp) }
             SettingGroup {
-                Text("Settings by voice", color = MonitorColors.text, fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                SettingHeading("Settings by voice")
                 Text(
                     "\"Sarah, hide the overlays\" · \"show the heart rate overlay\" · \"overlays at 50 percent\" · \"louder\" · \"set your volume to 150\" · " +
                         "\"mute the alerts\" · \"turn the beep off\" · \"set the high heart rate alert to tone\" · \"feedback style minimal\" · \"turn off always listening\". " +
@@ -369,7 +370,7 @@ fun MicSection() {
             Text(using, color = MonitorColors.text, fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
         }
         SettingGroup {
-            Text("What the mic hears of you", color = MonitorColors.text, fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            SettingHeading("What the mic hears of you")
             if (!sounds.active) Text("Starts when Sarah is listening during a recording.", color = MonitorColors.label, fontSize = 13.sp)
             else {
                 val breath = sounds.breathsPerMin?.let { "%.0f/min".format(it) } ?: "--"
@@ -470,7 +471,7 @@ fun ObsSection() {
                 }) { Text(if (urlDraft != url || pwDraft != password) "Save & connect" else "Reconnect") }
             }
             SettingRow("End the session when OBS stops") { SettingSwitch(autoStop) { com.pulsepointlabs.sarahmonitor.core.ObsSettings.setAutoStop(it) } }
-            Text("If OBS starts without a prepared setup, record as", color = MonitorColors.text, fontSize = 14.sp)
+            SettingHeading("If OBS starts on its own, record as")
             ChoiceRow {
                 com.pulsepointlabs.sarahmonitor.session.SessionCategory.entries.filter { it.pickable }.forEach { c ->
                     ChoiceChip(c.label, c == category, pink) { com.pulsepointlabs.sarahmonitor.core.ObsSettings.setCategory(c) }

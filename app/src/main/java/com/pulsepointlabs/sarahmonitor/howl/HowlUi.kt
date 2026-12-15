@@ -1,5 +1,6 @@
 package com.pulsepointlabs.sarahmonitor.howl
 
+import androidx.compose.material.icons.filled.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -282,7 +283,7 @@ fun HowlSettingsSection() {
     val scope = rememberCoroutineScope()
     var testing by remember { mutableStateOf(false) }
     com.pulsepointlabs.sarahmonitor.ui.SettingsSection(
-        "Howl e-stim", HowlColor,
+        "Howl e-stim", HowlColor, icon = androidx.compose.material.icons.Icons.Default.Bolt,
         subtitle = if (s.connected) "Connected · ${s.describe()}" else "In Howl: Settings → Allow remote access. Same Wi-Fi, or this phone (127.0.0.1)."
     ) {
         com.pulsepointlabs.sarahmonitor.ui.SettingRow("Use Howl", "Controls and recording appear only while it's connected") { com.pulsepointlabs.sarahmonitor.ui.SettingSwitch(enabled) { Howl.setEnabled(it) } }
