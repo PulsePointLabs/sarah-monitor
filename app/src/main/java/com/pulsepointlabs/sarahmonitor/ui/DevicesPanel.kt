@@ -287,7 +287,6 @@ fun VoiceSection(onMessage: (String) -> Unit) {
         }
         SettingRow("Dictate through the headset mic", "Switches the headset to call-quality audio while you dictate") { SettingSwitch(headset) { headset = it; VoiceSettings.setPreferHeadsetMic(context, it) } }
         var tidy by remember { mutableStateOf(VoiceSettings.tidyWithClaude(context)) }
-        SettingRow("Tidy punctuation with Claude", "Same words, cleaner punctuation (Anthropic key)") { SettingSwitch(tidy) { tidy = it; VoiceSettings.setTidyWithClaude(context, it) } }
     }
 }
 

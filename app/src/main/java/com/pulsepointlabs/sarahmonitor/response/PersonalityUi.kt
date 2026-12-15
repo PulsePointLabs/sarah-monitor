@@ -92,8 +92,6 @@ fun SarahPersonalitySection() {
             Group {
                 SettingRow("Feminine warmth", "A gentle feminine touch in how she phrases things") { SettingSwitch(warmth) { SarahPersonality.setWarmth(it) } }
                 SettingRow("Anatomically specific", "Sexual sessions: names what's responding, clinically, in the flow") { SettingSwitch(specific) { SarahPersonality.setSpecific(it) } }
-                SettingRow("Follows the session story", "Connects what you just said to earlier in the session") { SettingSwitch(story) { SarahPersonality.setStory(it) } }
-                SettingRow("Written for listening", "Short sentences; numbers and times said like a person") { SettingSwitch(tts) { SarahPersonality.setTts(it) } }
             }
             Group {
                 SettingRow(

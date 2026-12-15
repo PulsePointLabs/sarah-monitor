@@ -256,7 +256,6 @@ fun AnnotatedViewer(photos: List<ViewerPhoto>, start: Int, onClose: () -> Unit) 
                     if (findings.isNotEmpty()) {
                         Text("Sarah's findings", color = ClimaxPink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
                         findings.forEach { f -> LegendRow(f, expanded = true) { lit = if (lit == f.id) null else f.id } }
-                        Text("Circles are approximate: placed by Sarah from the photo.", color = MonitorColors.dim, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
                     }
                 }
             }
@@ -453,7 +452,7 @@ fun NotebookPage(onBack: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text("Sarah adjusts how she works", color = MonitorColors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                if (on) "She writes lessons for herself from how things go and follows them. Each shows in the chat with Undo. She can't change settings, alerts or safety this way."
+                                if (on) "She writes lessons for herself from how things go and follows them. Each shows in the chat with Undo."
                                 else "Off: she follows only the lessons below that you wrote. Her own ideas are kept as flags.",
                                 color = MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp
                             )

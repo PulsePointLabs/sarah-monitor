@@ -124,7 +124,6 @@ fun SafetyWatchSection() {
     val bg = remember(resumed) { SafetyNeeds.background(context) }
     val lock = remember(resumed) { SafetyNeeds.lockScreen(context) }
     val locked = remember(resumed) { SafetyNeeds.smsLocked(context) }
-    val paired = com.pulsepointlabs.sarahmonitor.home.HomeBase.host.collectAsState().value != null
     var problem by remember { mutableStateOf<String?>(null) }
     // One button walks through every Android prompt in a row; each step continues when he comes back from it.
     var walking by remember { mutableStateOf(false) }
@@ -166,8 +165,7 @@ fun SafetyWatchSection() {
     fun allowEverything(thenTurnOn: Boolean) { problem = null; tried = emptySet(); walking = true; turnOnAfter = thenTurnOn; next.value() }
     val ready = sms && loc && bg && lock
     SettingsSection("Safety watch", SafetyRed, icon = Icons.Default.HealthAndSafety,
-        subtitle = "Watches for a hard fall or a heart rhythm that can kill, only while your strap is on with a clean signal. " +
-            "Sarah asks out loud first. Nobody is texted unless you don't answer. It never calls 911.") {
+        subtitle = "Fall down or a bad rhythm: Sarah asks if you're okay. No answer, and your people get a text with your address, a map link and a live page.") {
         SettingRow("Watch for falls and dangerous rhythms", status(enabled, contacts.isNotEmpty(), sms, tick)) {
             SettingSwitch(enabled) { on ->
                 when {
@@ -178,41 +176,15 @@ fun SafetyWatchSection() {
                 }
             }
         }
-        com.pulsepointlabs.sarahmonitor.ui.SettingHeading("What it needs from your phone")
-        Need("Text your people", "Sends the alert by SMS from this phone", sms)
-        Need("Your location", "Puts a map link in the text", loc)
-        Need("Location with the screen off", "Android calls this \"Allow all the time\"", bg)
-        Need("Check over the lock screen", "The I'm okay button comes up even when the phone is locked", lock)
-        Need("Live page for your people", if (paired) "Texts include a link to your heart rate and location, live" else "Pair the home base to add it (texts still include your location)", paired)
-        if (locked) Column(
-            Modifier.fillMaxWidth().background(MonitorColors.warn.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-                .border(1.dp, MonitorColors.warn.copy(alpha = 0.4f), RoundedCornerShape(12.dp)).padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text("Android locks texting until you allow it once", color = MonitorColors.warn, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Text("It does this for any app installed outside the Play Store. In App info, tap the ⋮ at the top right, then Allow restricted settings, then come back here.",
-                color = MonitorColors.text, fontSize = 14.sp, lineHeight = 20.sp)
-        }
+        if (locked) Text("Android locks texting for apps from outside the Play Store. In App info, tap ⋮ at the top right, then Allow restricted settings, and come back.",
+            color = MonitorColors.warn, fontSize = 14.sp, lineHeight = 20.sp)
         if (!ready) Button(
             onClick = { allowEverything(thenTurnOn = false) },
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = SafetyRed, contentColor = Color.White)
-        ) { Text(if (locked) "Open App info to unlock texting" else "Allow everything", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+        ) { Text(if (locked) "Unlock texting" else "Allow everything", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) }
         problem?.let { Text(it, color = MonitorColors.warn, fontSize = 13.sp, lineHeight = 18.sp) }
-    }
-}
-
-/** One thing Safety needs: a green check when it's there. */
-@Composable
-private fun Need(label: String, detail: String, ok: Boolean) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(if (ok) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked, contentDescription = if (ok) "Ready" else "Not yet",
-            tint = if (ok) MonitorColors.good else MonitorColors.dim, modifier = Modifier.size(22.dp))
-        Column(Modifier.weight(1f)) {
-            Text(label, color = if (ok) MonitorColors.text else MonitorColors.label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Text(detail, color = MonitorColors.label, fontSize = 13.sp, lineHeight = 17.sp)
-        }
     }
 }
 
@@ -243,8 +215,7 @@ fun SafetyPeopleSection() {
         }.onFailure { note = "Couldn't read that contact. Type the number instead." }
     }
     SettingsSection("Who gets a text", SafetyRed, icon = Icons.Default.Groups,
-        subtitle = "Each gets what happened, your location from the phone's GPS, and a live link to your heart rate. It never calls 911.") {
-        if (contacts.isEmpty()) Text("Nobody yet.", color = MonitorColors.label, fontSize = 14.sp)
+        subtitle = "What happened, your street address with a map link, and a live page with your heart rate and Sarah's note on how you've been feeling.") {
         contacts.forEach { c ->
             Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -283,35 +254,16 @@ fun SafetyPeopleSection() {
 }
 
 @Composable
-fun SafetyRulesSection() {
-    val kinds by SafetySettings.kinds.collectAsState()
-    SettingsSection("What it watches for", SafetyRed, icon = Icons.Default.MonitorHeart,
-        subtitle = "Each one needs the strap on your skin and a clean signal just before. The heart ones need the strap and a second read of the raw ECG to agree.") {
-        RULES.forEach { (k, detail) -> SettingRow(k.title, detail) { SettingSwitch(k in kinds) { SafetySettings.setKind(k, it) } } }
-    }
-}
-
-private val RULES = listOf(
-    SafetyKind.Fall to "A drop and a hard landing, then lying still afterward with the strap still on you and your heart beating",
-    SafetyKind.NoBeat to "No beats for 8 seconds and the ECG goes flat",
-    SafetyKind.Chaotic to "12 seconds of busy ECG with no real beats while you're lying still (VF)",
-    SafetyKind.VeryFast to "Over 180 a minute for 30 seconds, steady, while you're at rest",
-    SafetyKind.VerySlow to "Under 30 a minute for 20 seconds, at rest, with a strong ECG"
-)
-
-@Composable
 fun SafetyCheckSection() {
     val secs by SafetySettings.countdownSec.collectAsState()
     val name by SafetySettings.name.collectAsState()
-    val loc by SafetySettings.includeLocation.collectAsState()
     var nameEdit by remember(name) { mutableStateOf(name) }
-    SettingsSection("Before anyone is texted", SafetyRed, icon = Icons.Default.RecordVoiceOver,
-        subtitle = "Sarah says what she picked up and asks if you're okay. The alarm sounds and the screen shows a big I'm okay button. Say \"I'm okay\" or tap it and nobody is texted. Say \"help\" to send right away.") {
+    SettingsSection("The check", SafetyRed, icon = Icons.Default.RecordVoiceOver,
+        subtitle = "Say \"I'm okay\" or tap it and nobody is texted. Say \"help\" to send right away.") {
         com.pulsepointlabs.sarahmonitor.ui.SettingSlider("Time to answer", "$secs s", secs.toFloat(),
             SafetySettings.MIN_COUNTDOWN_S.toFloat()..SafetySettings.MAX_COUNTDOWN_S.toFloat()) { SafetySettings.setCountdown((it / 5).toInt() * 5) }
         OutlinedTextField(nameEdit, { nameEdit = it; SafetySettings.setName(it) }, label = { Text("Your name in the texts") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        SettingRow("Include my location", "From the phone's GPS, as a map link") { SettingSwitch(loc) { SafetySettings.setLocation(it) } }
-        OutlinedButton(onClick = { SafetyAlarm.practice() }) { Text("Practice run (nothing is sent)") }
+        OutlinedButton(onClick = { SafetyAlarm.practice() }) { Text("Practice run") }
     }
 }
 
@@ -320,7 +272,7 @@ fun SafetyHistorySection() {
     val log by SafetyAlarm.log.collectAsState()
     val fmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
     SettingsSection("Recent checks", SafetyRed, icon = Icons.Default.History,
-        subtitle = "Every time it asked, texted, or was tested. What it can't do: one chest lead can't tell VT from SVT or catch short runs of beats, and it won't catch a slow slump or a fall out of bed.") {
+        subtitle = "Every check, text and test.") {
         if (log.isEmpty()) Text("Nothing yet.", color = MonitorColors.label, fontSize = 14.sp)
         log.take(12).forEach { e ->
             Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {

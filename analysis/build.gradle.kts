@@ -17,7 +17,9 @@ sourceSets {
                 "com/pulsepointlabs/sarahmonitor/core/PressureQuality.kt",
                 "com/pulsepointlabs/sarahmonitor/hrv/Hrv.kt",
                 // 0.73: the safety watch is replayed over every recording on the PC (no false alarms on real data).
-                "com/pulsepointlabs/sarahmonitor/safety/SafetyDetect.kt"
+                "com/pulsepointlabs/sarahmonitor/safety/SafetyDetect.kt",
+                // 0.75: the alert page's privacy screen runs on the home base too.
+                "com/pulsepointlabs/sarahmonitor/safety/SafetyNote.kt"
             )
         }
     }

@@ -113,13 +113,15 @@ object SafetyWatch {
 object SafetyAlarm {
     enum class Phase { Asking, Sending, Sent, Cancelled, PracticeDone }
     data class Send(val name: String, val ok: Boolean?, val detail: String)
-    data class Loc(val lat: Double, val lon: Double, val accuracyM: Float?, val at: Long) {
+    data class Loc(val lat: Double, val lon: Double, val accuracyM: Float?, val at: Long, val address: String? = null) {
         fun mapsLink() = "https://maps.google.com/?q=%.6f,%.6f".format(Locale.US, lat, lon)
     }
     data class Incident(
         val id: String, val event: SafetyEvent, val practice: Boolean, val startedAt: Long, val endsAt: Long,
         val phase: Phase, val sends: List<Send> = emptyList(), val pageUrl: String? = null, val location: Loc? = null,
-        val outcome: String? = null, val textedAt: Long? = null, val okAt: Long? = null, val messagePreview: String? = null
+        val outcome: String? = null, val textedAt: Long? = null, val okAt: Long? = null, val messagePreview: String? = null,
+        /** 0.75: Sarah's note on symptoms and health around the alert (screened; null when there's nothing to say). */
+        val sarahNote: String? = null
     )
     data class LogEntry(val t: Long, val kind: String, val outcome: String)
 
@@ -159,7 +161,7 @@ object SafetyAlarm {
     /** From the watch. Only acts when it's on, he has someone to text, and that kind is switched on. */
     fun detected(e: SafetyEvent) {
         if (!::app.isInitialized) return
-        val on = SafetySettings.enabled.value && SafetySettings.contacts.value.isNotEmpty() && e.kind in SafetySettings.kinds.value
+        val on = SafetySettings.enabled.value && SafetySettings.contacts.value.isNotEmpty()
         DiagLog.add("safety", "detected", "kind" to e.kind.name, "evidence" to e.evidence, "acting" to on, "busy" to active)
         if (!on) { addLog(e.kind.title, "Detected, but the safety watch is off: nobody was asked or texted"); return }
         if (active) return
@@ -184,6 +186,13 @@ object SafetyAlarm {
             notifyAsking(inc)
             launch { fetchLocation()?.let { l -> update { it.copy(location = l) } } }
             if (!practice) launch { publishPage(inc.id)?.let { url -> update { it.copy(pageUrl = url) } } }
+            // 0.75: Sarah's note for whoever helps him; the page picks it up as soon as it's written.
+            launch {
+                writeNote(e)?.let { n ->
+                    if (_state.value?.id == inc.id) update { it.copy(sarahNote = n) }
+                    if (!practice) pushPage(inc.id)
+                }
+            }
             vibrate(true)
             val names = SafetySettings.contacts.value.joinToString(" and ") { it.name }.ifBlank { "your people" }
             val intro = (if (practice) "This is a practice run. " else "") +
@@ -261,7 +270,7 @@ object SafetyAlarm {
         update { it.copy(phase = Phase.Sending) }
         DiagLog.add("safety", "sending", "why" to why, "practice" to inc.practice)
         // A few more seconds for the location and the page link, if they aren't in yet.
-        val wantLoc = SafetySettings.includeLocation.value && locationAllowed()
+        val wantLoc = locationAllowed()
         val wantPage = !inc.practice && com.pulsepointlabs.sarahmonitor.home.HomeBase.paired
         withTimeoutOrNull(6_000L) { while ((wantLoc && _state.value?.location == null) || (wantPage && _state.value?.pageUrl == null)) delay(250) }
         val cur = _state.value ?: return
@@ -299,16 +308,25 @@ object SafetyAlarm {
         scope.launch { pushPage(inc.id); speak("Okay. I've told them you're alright.") }
     }
 
+    /**
+     * The text: what happened, that he didn't answer, the street address, the live page, then the map link last
+     * (so it's the last thing on screen and one tap away).
+     */
     private fun alertText(inc: Incident, why: String): String {
         val n = SafetySettings.name.value
         val e = inc.event
-        val loc = inc.location?.let { "Location: ${it.mapsLink()}" + (it.accuracyM?.let { a -> " (within ${feet(a)} ft)" } ?: "") + "." }
-            ?: "Location: not available from the phone."
+        val l = inc.location
+        val within = l?.accuracyM?.let { a -> " (within ${feet(a)} ft)" } ?: ""
+        val where = when {
+            l?.address != null -> "$n is at ${l.address}$within."
+            l != null -> "$n's phone is at the map link below$within."
+            else -> "The phone couldn't get a location."
+        }
         val answered = if (why.startsWith("he asked")) "$n asked for help." else "$n didn't answer a spoken check for ${SafetySettings.countdownSec.value} seconds."
-        val live = inc.pageUrl?.let { " Live vitals: $it" } ?: ""
-        val call = if (inc.location != null) "call 911 and give them this location." else "call 911."
-        return "ALERT from $n's heart monitor: ${e.kind.textLine} at ${clock(e.atMs)}. $answered $loc$live " +
-            "This is automatic and did NOT call 911. If you can't reach $n, $call"
+        val call = if (l != null) "If you can't reach $n, call 911 and give them this address." else "If you can't reach $n, call 911."
+        val live = inc.pageUrl?.let { " Live heart rate and what $n told Sarah: $it" } ?: ""
+        val map = l?.let { " Map: ${it.mapsLink()}" } ?: ""
+        return "ALERT from $n's heart monitor: ${e.kind.textLine} at ${clock(e.atMs)}. $answered $where This did NOT call 911. $call$live$map"
     }
 
     /** The intro text, sent by hand from the settings so his people know what a real one looks like. */
@@ -423,12 +441,13 @@ object SafetyAlarm {
             .put("countdownEndsAt", inc?.endsAt ?: JSONObject.NULL)
             .put("textedAt", inc?.textedAt ?: JSONObject.NULL)
             .put("okAt", inc?.okAt ?: JSONObject.NULL)
-            .put("location", loc?.let { JSONObject().put("lat", it.lat).put("lon", it.lon).put("accuracyFt", it.accuracyM?.let { a -> feet(a) } ?: JSONObject.NULL).put("at", it.at).put("maps", it.mapsLink()) } ?: JSONObject.NULL)
+            .put("location", loc?.let { JSONObject().put("lat", it.lat).put("lon", it.lon).put("accuracyFt", it.accuracyM?.let { a -> feet(a) } ?: JSONObject.NULL).put("at", it.at).put("maps", it.mapsLink()).put("address", it.address ?: JSONObject.NULL) } ?: JSONObject.NULL)
             .put("now", JSONObject().put("hr", SafetyWatch.lastHr?.takeIf { SafetyWatch.lastContact == true } ?: JSONObject.NULL)
                 .put("strapOn", SafetyWatch.lastContact == true).put("at", SafetyWatch.lastHeartAt.takeIf { it > 0 } ?: JSONObject.NULL)
                 .put("posture", SafetyWatch.lastPosture ?: JSONObject.NULL).put("movement", SafetyWatch.lastActivity ?: JSONObject.NULL))
             .put("hr", JSONArray(SafetyWatch.heartSeries(from).map { JSONArray().put(it.t).put(it.bpm ?: JSONObject.NULL) }))
             .put("symptoms", JSONArray(symptoms.map { (t, labels) -> JSONObject().put("t", t).put("labels", JSONArray(labels)) }))
+            .put("sarahNote", inc?.sarahNote?.let { SafetyNote.accept(it) } ?: JSONObject.NULL)
             .put("updatedAt", now)
     }
 
@@ -441,7 +460,7 @@ object SafetyAlarm {
 
     @SuppressLint("MissingPermission")
     private suspend fun fetchLocation(): Loc? {
-        if (!SafetySettings.includeLocation.value || !locationAllowed()) return null
+        if (!locationAllowed()) return null
         val lm = app.getSystemService(LocationManager::class.java) ?: return null
         val fresh = withTimeoutOrNull(12_000L) {
             val providers = listOf("fused", LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
@@ -459,8 +478,42 @@ object SafetyAlarm {
             .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time }
             ?.takeIf { System.currentTimeMillis() - it.time < 30 * 60_000L }
         DiagLog.add("safety", "location", "got" to (best != null), "fresh" to (fresh != null), "accuracyM" to best?.accuracy)
-        return best?.let { Loc(it.latitude, it.longitude, if (it.hasAccuracy()) it.accuracy else null, it.time) }.also { if (it != null) lastLoc = it }
+        val loc = best?.let { Loc(it.latitude, it.longitude, if (it.hasAccuracy()) it.accuracy else null, it.time) } ?: return null
+        // 0.75: the street address, so the text says where he is in words (the map link still goes last).
+        val withAddress = loc.copy(address = streetAddress(loc.lat, loc.lon) ?: lastLoc?.takeIf { near(it, loc) }?.address)
+        lastLoc = withAddress
+        return withAddress
     }
+
+    private fun near(a: Loc, b: Loc) = kotlin.math.abs(a.lat - b.lat) < 0.0003 && kotlin.math.abs(a.lon - b.lon) < 0.0003
+
+    /** "123 Main St, Kilmarnock, VA 22482" from the phone's geocoder, or null (no network, nothing found, 5 s). */
+    private suspend fun streetAddress(lat: Double, lon: Double): String? = withTimeoutOrNull(5_000L) {
+        runCatching {
+            if (!android.location.Geocoder.isPresent()) return@runCatching null
+            val g = android.location.Geocoder(app, Locale.US)
+            val a: android.location.Address? = if (Build.VERSION.SDK_INT >= 33) suspendCancellableCoroutine { cont ->
+                g.getFromLocation(lat, lon, 1, object : android.location.Geocoder.GeocodeListener {
+                    override fun onGeocode(list: MutableList<android.location.Address>) { if (cont.isActive) cont.resume(list.firstOrNull()) }
+                    override fun onError(msg: String?) { if (cont.isActive) cont.resume(null) }
+                })
+            } else kotlinx.coroutines.withContext(Dispatchers.IO) { @Suppress("DEPRECATION") g.getFromLocation(lat, lon, 1)?.firstOrNull() }
+            a?.getAddressLine(0)?.removeSuffix(", USA")?.removeSuffix(", United States")?.trim()?.ifBlank { null }
+        }.getOrNull()
+    }.also { DiagLog.add("safety", "address", "got" to (it != null)) }
+
+    /**
+     * Sarah's note: what he told her about symptoms and his health from 3 hours before the alert until now, screened
+     * by [SafetyNote] before and after Claude writes it. Null when there's nothing health-related or no key.
+     */
+    private suspend fun writeNote(e: SafetyEvent): String? = runCatching {
+        val now = System.currentTimeMillis()
+        val said = com.pulsepointlabs.sarahmonitor.response.SarahMemory.between(e.atMs - 3 * 3_600_000L, now).filter { it.who == "ben" }.map { it.t to it.text }
+        val picked = SafetyNote.candidates(said)
+        if (picked.isEmpty()) return@runCatching null
+        val out = com.pulsepointlabs.sarahmonitor.core.ClaudeText.ask(SafetyNote.SYSTEM, SafetyNote.prompt(SafetySettings.name.value, e.kind.title, ::clock, picked), maxTokens = 400)
+        SafetyNote.accept(out).also { DiagLog.add("safety", "note", "lines" to picked.size, "written" to (it != null)) }
+    }.getOrNull()
 
     // ---- sound, voice, notification ----------------------------------------------------------------------
 

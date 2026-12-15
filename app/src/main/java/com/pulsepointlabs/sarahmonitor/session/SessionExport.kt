@@ -77,7 +77,7 @@ object SessionExport {
                         "displacement, shifted rest, or reported by me) is excluded from contraction counts and statistics. " else "") +
                     "Events added " +
                     "after the session are labeled with their source and timing uncertainty; treat them as my recollection, not as " +
-                    "sensor detections. This is for personal insight, not a diagnosis. The attached CSV has one row per second; the " +
+                    "sensor detections. The attached CSV has one row per second; the " +
                     "app's research export has every native sample."
             )
             appendLine()

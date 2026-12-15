@@ -83,9 +83,6 @@ fun HomeBaseSection(onMessage: (String) -> Unit) {
         }
     }
     SettingsSection("Sarah on the home base", Color(0xFFFF7AB6), icon = androidx.compose.material.icons.Icons.Default.Psychology) {
-        SettingRow("Sarah thinks on the PC", "Her chat replies are worked out on the home base, where she can look back over every session and conversation, not just 90 days. If it can't be reached she answers from the phone as before.") {
-            SettingSwitch(brainOn) { HomeBase.setBrainOn(it) }
-        }
         Text("Last reply came from: ${lastBrain ?: "nothing yet this run"}", color = MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         Text("Live coaching and stress check-ins still go straight from the phone (they're short and need to be quick).", color = MonitorColors.label, fontSize = 13.sp)
     }

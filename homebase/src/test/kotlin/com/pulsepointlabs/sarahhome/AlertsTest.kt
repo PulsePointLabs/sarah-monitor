@@ -43,6 +43,18 @@ class AlertsTest {
         assertEquals(listOf("chest pain"), (0 until o.getJSONArray("symptoms").getJSONObject(0).getJSONArray("labels").length()).map { o.getJSONArray("symptoms").getJSONObject(0).getJSONArray("labels").getString(it) })
     }
 
+    @Test fun sarahNoteIsScreenedAgainHere() {
+        val ok = "At 1:10 AM he said his chest felt tight."
+        assertEquals(ok, Alerts.clean(packet().put("sarahNote", ok)).getString("sarahNote"))
+        assertTrue(Alerts.clean(packet().put("sarahNote", "He felt faint during a session.")).isNull("sarahNote"))
+        assertTrue(Alerts.clean(packet()).isNull("sarahNote"))
+    }
+
+    @Test fun addressIsKeptPlain() {
+        val p = packet(); p.getJSONObject("location").put("address", "100 Main St, Kilmarnock, VA 22482")
+        assertEquals("100 Main St, Kilmarnock, VA 22482", Alerts.clean(p).getJSONObject("location").getString("address"))
+    }
+
     @Test fun servesThePageAndItsData() {
         val url = alerts.put(token, packet(), "benm.example.ts.net:8459")
         assertEquals("https://benm.example.ts.net:10000/a/$token", url)

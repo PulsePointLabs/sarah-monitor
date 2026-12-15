@@ -88,8 +88,8 @@ object SarahPersonality {
         length.value = runCatching { Length.valueOf(p.getString("length", null)!!) }.getOrDefault(Length.Natural)
         feminineWarmth.value = p.getBoolean("warmth", true)
         sexualSpecificity.value = p.getBoolean("specific", true)
-        sessionStory.value = p.getBoolean("story", true)
-        ttsFriendly.value = p.getBoolean("tts", true)
+        sessionStory.value = true // 0.75: always on (no switch)
+        ttsFriendly.value = true // 0.75: always on (no switch)
         instructions.value = p.getString("instructions", null) ?: DEFAULT_INSTRUCTIONS
         useInstructions.value = p.getBoolean("use_instructions", true)
         petNames.value = p.getBoolean("pet_names", false)

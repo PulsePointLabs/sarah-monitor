@@ -77,7 +77,8 @@ object HomeBase {
         host.value = p.getString("host", null)
         token = p.getString("token", null)
         scheme = p.getString("scheme", "https") ?: "https"
-        brainOn.value = p.getBoolean("brain", true)
+        // 0.75: always on (no switch); she falls back to the phone by herself when the PC can't be reached.
+        brainOn.value = true
         lastSyncAt.value = p.getLong("last_sync", 0L).takeIf { it > 0 }
         acked.value = p.all.filterKeys { it.startsWith("rev_") }.mapNotNull { (k, v) -> (v as? Int)?.let { k.removePrefix("rev_") to it } }.toMap()
         if (paired) status.value = "Checked in"

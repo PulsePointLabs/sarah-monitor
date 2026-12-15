@@ -156,7 +156,6 @@ fun HeartbeatSoundSection() {
             SettingSwitch(rhythm) { AudioSettings.setFollowRhythm(it) }
         }
         SettingRow("Only while recording") { SettingSwitch(onlyRec) { AudioSettings.setBeepOnlyRecording(it) } }
-        SettingRow("Mute when the strap loses contact") { SettingSwitch(muteContact) { AudioSettings.setMuteOnContactLoss(it) } }
         SettingRow("Dip other audio for each beat", "Music and videos lower briefly under the beep") { SettingSwitch(over) { AudioSettings.setBeepOverOtherAudio(it) } }
     }
 }

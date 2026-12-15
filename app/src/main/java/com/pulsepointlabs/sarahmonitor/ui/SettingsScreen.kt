@@ -99,10 +99,7 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
                 SettingsTab("Safety watch") {
                     com.pulsepointlabs.sarahmonitor.safety.SafetyWatchSection()
                     com.pulsepointlabs.sarahmonitor.safety.SafetyPeopleSection()
-                },
-                SettingsTab("How it checks") {
                     com.pulsepointlabs.sarahmonitor.safety.SafetyCheckSection()
-                    com.pulsepointlabs.sarahmonitor.safety.SafetyRulesSection()
                 },
                 SettingsTab("Recent checks") { com.pulsepointlabs.sarahmonitor.safety.SafetyHistorySection() }
             )

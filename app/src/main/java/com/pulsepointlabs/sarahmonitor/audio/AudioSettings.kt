@@ -99,7 +99,8 @@ object AudioSettings {
         beepEveryN.value = p.getInt("every", 1)
         followRhythm.value = p.getBoolean("rhythm", true)
         beepOnlyRecording.value = p.getBoolean("beep_rec", true)
-        muteOnContactLoss.value = p.getBoolean("mute_contact", true)
+        // 0.75: always on (no switch): a beep with no strap reading is noise.
+        muteOnContactLoss.value = true
         beepOverOtherAudio.value = p.getBoolean("over_audio", false)
         alertsEnabled.value = p.getBoolean("alerts", true)
         alertsOnlyRecording.value = p.getBoolean("alerts_rec", true)

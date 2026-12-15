@@ -46,7 +46,8 @@
 
   <section class="card">
     <h2>Where</h2>
-    <div id="where" class="muted">No location from the phone yet.</div>
+    <div id="address" style="font-size:20px;font-weight:700;margin-bottom:6px;display:none"></div>
+    <div id="where" class="muted">Getting his location…</div>
     <a id="maps" class="btn maps" href="#" target="_blank" rel="noopener noreferrer" style="display:none">Open in Maps</a>
     <a class="btn call" href="tel:911">Call 911</a>
   </section>
@@ -72,14 +73,17 @@
     <div id="evidence"></div>
   </section>
 
+  <section class="card" id="noteCard" style="display:none">
+    <h2>From Sarah: what he told her about how he's been feeling</h2>
+    <p id="note" style="margin:0;line-height:1.5"></p>
+  </section>
+
   <section class="card">
-    <h2>Symptoms mentioned in the 3 hours before</h2>
+    <h2>Symptoms he mentioned in the 3 hours before</h2>
     <div id="symptoms" class="muted">None mentioned.</div>
   </section>
 
-  <p class="foot">This page was opened automatically by a personal heart monitor app. The app did not call 911.
-    If you can't reach him and think he needs help, call 911 and give them the location above.
-    This page updates on its own and stops working 72 hours after the alert.</p>
+  <p class="foot">Updates live.</p>
 </main>
 <script>
 (function () {
@@ -104,7 +108,8 @@
 
     var l = a.location;
     if (l) {
-      set('where', 'Location from his phone’s GPS, ' + ago(l.at) + (l.accuracyFt ? ', within about ' + l.accuracyFt + ' ft.' : '.'));
+      if (l.address) { set('address', l.address); $('address').style.display = 'block'; }
+      set('where', 'From his phone’s GPS, ' + ago(l.at) + (l.accuracyFt ? ', within about ' + l.accuracyFt + ' ft.' : '.'));
       $('maps').href = l.maps; $('maps').style.display = 'block';
     }
 
@@ -119,6 +124,8 @@
     var ev = $('evidence'); ev.textContent = '';
     var p = document.createElement('p'); p.style.margin = '0'; p.textContent = a.kind + ' at ' + t(a.detectedAt) + '.'; ev.appendChild(p);
     if (a.evidence) { var q = document.createElement('p'); q.className = 'muted'; q.style.margin = '6px 0 0'; q.textContent = a.evidence; ev.appendChild(q); }
+
+    if (a.sarahNote) { set('note', a.sarahNote); $('noteCard').style.display = 'block'; } else $('noteCard').style.display = 'none';
 
     var sy = $('symptoms');
     if (a.symptoms && a.symptoms.length) {

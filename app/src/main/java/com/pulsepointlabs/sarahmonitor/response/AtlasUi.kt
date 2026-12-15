@@ -983,7 +983,6 @@ private fun FindingView(f: AnatomyLog.Finding, live: List<AnatomyLog.Finding>, o
                             }
                         }
                     }
-                    Text("Sarah writes from the photo; it isn't a diagnosis. Anything marked watch is worth showing a clinician.", color = MonitorColors.dim, fontSize = 13.sp, lineHeight = 18.sp)
                 }
             }
             if (wide) Row(Modifier.fillMaxSize()) {

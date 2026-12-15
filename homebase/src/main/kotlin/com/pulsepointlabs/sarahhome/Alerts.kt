@@ -122,6 +122,7 @@ class Alerts(private val dir: File, private val log: (String) -> Unit) {
                 if (lat.isNaN() || lon.isNaN() || lat !in -90.0..90.0 || lon !in -180.0..180.0) JSONObject.NULL
                 else JSONObject().put("lat", lat).put("lon", lon).put("accuracyFt", num(l, "accuracyFt")).put("at", num(l, "at"))
                     .put("maps", "https://maps.google.com/?q=%.6f,%.6f".format(java.util.Locale.US, lat, lon))
+                    .put("address", l.optString("address", "").take(160).replace(Regex("[\\p{Cntrl}]"), " ").trim().ifBlank { null } ?: JSONObject.NULL)
             } ?: JSONObject.NULL)
             out.put("now", o.optJSONObject("now")?.let { n ->
                 JSONObject().put("hr", num(n, "hr")).put("strapOn", n.optBoolean("strapOn")).put("at", num(n, "at"))
@@ -144,6 +145,8 @@ class Alerts(private val dir: File, private val log: (String) -> Unit) {
                     if (keep.isNotEmpty()) put(JSONObject().put("t", s.optLong("t")).put("labels", JSONArray(keep)))
                 }
             })
+            // 0.75: Sarah's note, screened again here with the phone's own rules; anything blocked and it's dropped.
+            out.put("sarahNote", com.pulsepointlabs.sarahmonitor.safety.SafetyNote.accept(o.optString("sarahNote", "").take(900).ifBlank { null }) ?: JSONObject.NULL)
             return out
         }
 
