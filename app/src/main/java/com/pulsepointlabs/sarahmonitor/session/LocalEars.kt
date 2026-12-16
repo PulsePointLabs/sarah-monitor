@@ -128,6 +128,8 @@ class LocalEars(
      * recogniser still works, so "Sarah" can still interrupt her.
      */
     private val nameOnlyAllowed: () -> Boolean = { true },
+    /** 0.76.5: her question's answer may be taken now (she's quiet, nothing more to say, her voice has died away). */
+    private val answerAllowed: () -> Boolean = { true },
     /** Always listening (0.45.0): his own close-mic speech starts a note without "Sarah". */
     private val ambient: () -> Boolean = { false },
     /**
@@ -449,7 +451,7 @@ class LocalEars(
                     if (System.currentTimeMillis() > answerUntil) answerUntil = 0
                     // 0.71.1: never while she's talking. Her own voice in the mic (open-ear headphones leak) counted as
                     // his answer and cut her off mid-line, logged as "she heard her name" with nothing heard.
-                    else if (speaking && quietMs == 0 && nameOnlyAllowed()) { answerUntil = 0; answering = true; begin(onsetSample, "", how = "answer to her question") }
+                    else if (speaking && quietMs == 0 && nameOnlyAllowed() && answerAllowed()) { answerUntil = 0; answering = true; begin(onsetSample, "", how = "answer to her question") }
                 }
                 // Between notes, the name-only recogniser listens too: it catches a "Sarah" the full one misheard.
                 val nameOk = nameOnlyAllowed()

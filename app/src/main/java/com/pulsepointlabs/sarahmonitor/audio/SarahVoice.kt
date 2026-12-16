@@ -125,7 +125,8 @@ class SarahVoice(context: Context) {
         // heart rate, load) was fetched from scratch after the tone: 5-17 s of silence after it on Dec 15.
         val text = SpokenText.plain(LiveSlots.now(line)).takeIf { it.isNotBlank() } ?: return
         try {
-            withTimeoutOrNull(PREPARE_MS) { runCatching { wholeClip(text, key) } }
+            // 0.76.5: the first piece (what she says first; a long line is said in pieces).
+            withTimeoutOrNull(PREPARE_MS) { runCatching { wholeClip(SpeechChunks.split(text)[0], key) } }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
     }
 
@@ -178,13 +179,18 @@ class SarahVoice(context: Context) {
         files.drop(MAX_CACHED).forEach { it.delete() }
     }
 
-    private suspend fun playFile(file: File, volume: Float) {
-        requestFocus()
+    private suspend fun playFile(file: File, volume: Float, ownFocus: Boolean = true) {
+        if (ownFocus) requestFocus()
         try {
-            withTimeoutOrNull(60_000L) {
+            // 0.76.5: it used to give up after 60 s whatever the clip's length: every reply longer than a minute was
+            // cut off mid-sentence and the movie came back (Dec 12 and Dec 14, logged as "said"). Now the clip's own
+            // length (plus slack) is the limit; the outer one only catches a player that never reports anything.
+            withTimeoutOrNull(30 * 60_000L) {
                 suspendCancellableCoroutine { cont ->
                     val player = MediaPlayer()
+                    val watchdog = android.os.Handler(android.os.Looper.getMainLooper())
                     fun done() {
+                        watchdog.removeCallbacksAndMessages(null)
                         runCatching { player.release() }
                         if (cont.isActive) cont.resume(Unit)
                     }
@@ -203,12 +209,14 @@ class SarahVoice(context: Context) {
                         player.prepare()
                         player.start()
                         heard()
+                        val ms = player.duration.toLong()
+                        if (ms > 0) watchdog.postDelayed({ runCatching { VoiceLog.add(app, "line", "player never said it was done", "stopped ${ms / 1000 + 15} s in", null) }; done() }, ms + 15_000L)
                     }.onFailure { e -> runCatching { VoiceLog.add(app, "line", "NOT HEARD: the player couldn't start", e.message, null) }; done() }
-                    cont.invokeOnCancellation { runCatching { player.release() } }
+                    cont.invokeOnCancellation { watchdog.removeCallbacksAndMessages(null); runCatching { player.release() } }
                 }
             }
         } finally {
-            abandonFocus()
+            if (ownFocus) abandonFocus()
         }
     }
 
@@ -232,7 +240,9 @@ class SarahVoice(context: Context) {
         if (engine == null || !ttsReady) { runCatching { VoiceLog.add(app, "line", "NOT HEARD: the phone's voice isn't ready", "Android text-to-speech didn't start", null) }; return }
         heard()
         run {
-            withTimeoutOrNull(30_000L) {
+            // 0.76.5: sized to the line (it was 30 s flat: a long reply in the phone's voice was cut off).
+            val words = text.split(Regex("\\s+")).count { it.isNotBlank() }
+            withTimeoutOrNull(30_000L + words * 700L) {
                 suspendCancellableCoroutine { cont ->
                     val id = "sarah-${System.nanoTime()}"
                     cont.invokeOnCancellation { runCatching { engine.stop() } }
@@ -439,13 +449,35 @@ class SarahVoice(context: Context) {
         var problem: String? = null
         if (engine == VoiceEngine.Sarah && key.isNotBlank()) {
             lastPath = "whole line"
-            val clip = runCatching { wholeClip(text, key) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-            clip.getOrNull()?.let {
-                playFile(it, volume)
-                runCatching { VoiceLog.add(app, "line", "said: \"" + text.take(50) + "\"", null, System.currentTimeMillis() - started, "done in") }
+            // 0.76.5: a long reply goes in pieces at sentence ends, the next one made while she says this one.
+            val pieces = SpeechChunks.split(text)
+            var said = 0
+            // One focus for the whole reply: letting go between pieces let the movie blip back up.
+            if (pieces.size > 1) requestFocus()
+            val failed = try { kotlinx.coroutines.coroutineScope {
+                var next = async(Dispatchers.IO) { runCatching { wholeClip(pieces[0], key) } }
+                for (i in pieces.indices) {
+                    val clip = next.await()
+                    if (i + 1 < pieces.size) next = async(Dispatchers.IO) { runCatching { wholeClip(pieces[i + 1], key) } }
+                    val f = clip.getOrNull() ?: run { clip.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }; next.cancel(); return@coroutineScope clip.exceptionOrNull() ?: IllegalStateException("Sarah's voice: no connection") }
+                    playFile(f, volume, ownFocus = pieces.size == 1)
+                    said++
+                }
+                null
+            } } finally { if (pieces.size > 1) abandonFocus() }
+            if (failed == null) {
+                runCatching { VoiceLog.add(app, "line", "said: \"" + text.take(50) + "\"" + if (pieces.size > 1) " (${pieces.size} parts)" else "", null, System.currentTimeMillis() - started, "done in") }
                 return null
             }
-            problem = clip.exceptionOrNull()?.message ?: "Sarah's voice: no connection"
+            problem = failed.message ?: "Sarah's voice: no connection"
+            // What she hadn't said yet goes in the phone's voice (not the whole reply again).
+            if (said > 0) {
+                noteFallback(problem)
+                runCatching { VoiceLog.add(app, "line", "PHONE VOICE for the rest", problem, System.currentTimeMillis() - started) }
+                lastPath = "phone voice"
+                speakAndroid(pieces.drop(said).joinToString(" "), volume)
+                return problem
+            }
             noteFallback(problem)
             runCatching { VoiceLog.add(app, "line", "PHONE VOICE", problem, System.currentTimeMillis() - started) }
         } else if (engine == VoiceEngine.Sarah) problem = "No OpenAI key saved — using the Android voice"

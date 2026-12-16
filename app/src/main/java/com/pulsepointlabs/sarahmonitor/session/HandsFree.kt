@@ -454,6 +454,7 @@ class HandsFree(
             restart = scope.launch { delay(3_000L); sync(wanted) }
         },
         nameOnlyAllowed = { !handling && runCatching { !com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.speaking.value }.getOrDefault(true) },
+        answerAllowed = { runCatching { com.pulsepointlabs.sarahmonitor.core.MonitorHub.audio.quietFor(1_500L) }.getOrDefault(true) },
         // Notes without her name only while recording; between sessions only "Sarah, …" wakes her.
         ambient = { HandsFreeSettings.alwaysListen.value && recordingNow },
         onResume = { carryOn() },

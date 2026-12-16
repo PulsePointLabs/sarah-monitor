@@ -202,10 +202,25 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
     /** Returns null when it was said, else why not (shown where it matters, e.g. the Stress voice page). */
     /** [said] gets the line as she said it (live numbers filled in as she reached them). */
     /** [before] runs inside her turn, right before she speaks (an alert's tone). [maxWaitMs]: how long it may wait for its turn. */
+    /** 0.76.5: lines asked for and not yet done (waiting their turn or being said). */
+    private val pendingLines = java.util.concurrent.atomic.AtomicInteger(0)
+    /** When she last stopped talking. */
+    @Volatile private var quietSince = 0L
+    /** The line she's saying right now (for "tap the reply she's reading to stop her"). */
+    @Volatile var nowSaying: String? = null; private set
+
+    /**
+     * 0.76.5: her question's answer window may open: she isn't talking, has nothing more queued to say, and stopped
+     * at least [tailMs] ago (open-ear headphones leak her last words into the mic). Dec 15 1:35 AM: her next line
+     * started in the gap between two of hers and was taken as his answer, cutting her off at once.
+     */
+    fun quietFor(tailMs: Long): Boolean = !_speaking.value && pendingLines.get() == 0 && System.currentTimeMillis() - quietSince > tailMs
+
     suspend fun say(text: String, urgent: Boolean = false, said: ((String) -> Unit)? = null, maxWaitMs: Long = 20_000L, before: (suspend () -> Unit)? = null, pauseMedia: Boolean = urgent): String? {
         val asked = System.currentTimeMillis()
         com.pulsepointlabs.sarahmonitor.core.DiagLog.add("speech", "asked", "text" to SpokenText.plain(text).take(70), "urgent" to urgent, "pauseMedia" to pauseMedia, "speakingNow" to _speaking.value)
-        val why = sayOnce(text, urgent, said, maxWaitMs, before, asked, pauseMedia)
+        pendingLines.incrementAndGet()
+        val why = try { sayOnce(text, urgent, said, maxWaitMs, before, asked, pauseMedia) } finally { pendingLines.decrementAndGet(); quietSince = System.currentTimeMillis() }
         com.pulsepointlabs.sarahmonitor.core.DiagLog.add("speech", if (why == null) "finished" else "not said", "why" to why, "path" to voice.lastPath, "ms" to (System.currentTimeMillis() - asked), "output" to runCatching { VoiceLog.output(app) }.getOrNull())
         // 0.69.2: a line she meant to say and didn't is written down (it used to vanish: "a lost output of hers").
         if (why != null) runCatching {
@@ -226,6 +241,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
             // Waiting behind her last line: he may have started talking to her again in the meantime.
             if (!urgent) AlertTurn.waitFree(false, maxWaitMs, others, { OtherAudio.now(app) })?.let { return it }
             _speaking.value = true
+            nowSaying = SpokenText.plain(LiveSlots.now(text))
             var cut = false
             try {
                 kotlinx.coroutines.coroutineScope {
@@ -265,6 +281,8 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
                 }
             } finally {
                 talking = null
+                nowSaying = null
+                quietSince = System.currentTimeMillis()
                 _speaking.value = false
             }
             if (cut) return "cut off: $hushWhy"

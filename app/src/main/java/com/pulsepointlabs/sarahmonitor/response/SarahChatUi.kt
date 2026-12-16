@@ -474,10 +474,15 @@ private fun Bubble(
                         if (l.text.isNotBlank() || quoted != null) Column(
                             Modifier.widthIn(max = maxWidth).clip(shape).background(if (mine) HisBubble else HerBubble)
                                 // 0.70.3: tap one of her replies to hear it (tap again while she's reading it to stop).
+                                // 0.76.5: only the reply she's reading stops her. Any tap on any of her bubbles used to cut
+                                // her off mid-sentence (a touch while scrolling to read along was enough), and the movie came back.
                                 .combinedClickable(onClick = {
                                     if (!mine) {
-                                        if (MonitorHub.audio.speaking.value) MonitorHub.audio.hush("you tapped her reply")
-                                        else scope.launch { MonitorHub.audio.say(shownText, urgent = true) }
+                                        val reading = MonitorHub.audio.nowSaying
+                                        if (MonitorHub.audio.speaking.value) {
+                                            val start = com.pulsepointlabs.sarahmonitor.audio.SpokenText.plain(shownText).take(40)
+                                            if (reading != null && start.isNotBlank() && reading.startsWith(start)) MonitorHub.audio.hush("you tapped the reply she was reading")
+                                        } else scope.launch { MonitorHub.audio.say(shownText, urgent = true) }
                                     }
                                 }, onLongClick = { menu = true }),
                         ) {
