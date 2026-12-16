@@ -108,7 +108,13 @@ abstract class JsonListStore<T>(context: Context, fileName: String) {
                 (0 until array.length()).mapNotNull { runCatching { fromJson(array.getJSONObject(it)) }.getOrNull() }
             }
         }.getOrDefault(emptyList()).sortedBy(::timestampOf)
+        // 0.76.4: readings stored before an update get worked out too.
+        val done = runCatching { complete(_items.value) }.getOrDefault(_items.value)
+        if (done != _items.value) { _items.value = done; save(done) }
     }
+
+    /** 0.76.4: what can be worked out for stored readings from the others (body: the scale's own math). */
+    protected open fun complete(items: List<T>): List<T> = items
 
     protected abstract fun toJson(item: T): JSONObject
     protected abstract fun fromJson(json: JSONObject): T
@@ -129,7 +135,8 @@ abstract class JsonListStore<T>(context: Context, fileName: String) {
             val match = incoming.firstOrNull { sameReading(old, it) } ?: return@map old
             fill(old, match).also { if (it != old) changed++ }
         }
-        if (changed > 0) { _items.value = next; save(next) }
+        val done = runCatching { complete(next) }.getOrDefault(next)
+        if (changed > 0 || done != next) { _items.value = done; save(done) }
         return changed
     }
     fun fillFromJson(a: JSONArray): Int = fillFrom((0 until a.length()).mapNotNull { runCatching { fromJson(a.getJSONObject(it)) }.getOrNull() })
@@ -142,7 +149,8 @@ abstract class JsonListStore<T>(context: Context, fileName: String) {
         val fresh = newItems.filter { candidate -> current.none { sameReading(it, candidate) } }
             .distinctBy { timestampOf(it) }
         if (fresh.isEmpty()) return 0
-        val next = (current + fresh).sortedBy(::timestampOf).takeLast(MAX_ITEMS)
+        val sorted = (current + fresh).sortedBy(::timestampOf).takeLast(MAX_ITEMS)
+        val next = runCatching { complete(sorted) }.getOrDefault(sorted)
         _items.value = next
         save(next)
         return fresh.size

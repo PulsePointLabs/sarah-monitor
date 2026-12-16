@@ -50,7 +50,9 @@ data class BodyEntry(
     val bmrKcal: Int? = null,
     val metabolicAge: Int? = null,
     val impedanceOhms: Int? = null,
-    val source: String = ""
+    val source: String = "",
+    /** 0.76.4: the measurements past weight and fat were worked out with the scale's own math, not sent by it. */
+    val worked: Boolean = false
 )
 
 class BodyStore(context: Context) : JsonListStore<BodyEntry>(context, "body_readings.json") {
@@ -61,6 +63,7 @@ class BodyStore(context: Context) : JsonListStore<BodyEntry>(context, "body_read
         item.boneMassKg?.let { put("bone", it) }; item.visceralFat?.let { put("visceral", it) }; item.subcutaneousFatPct?.let { put("subq", it) }
         item.proteinPct?.let { put("protein", it) }; item.bmrKcal?.let { put("bmr", it) }; item.metabolicAge?.let { put("metage", it) }
         item.impedanceOhms?.let { put("ohms", it) }
+        if (item.worked) put("worked", true)
     }
 
     override fun fromJson(json: JSONObject): BodyEntry {
@@ -68,15 +71,25 @@ class BodyStore(context: Context) : JsonListStore<BodyEntry>(context, "body_read
         fun i(k: String) = if (json.has(k)) json.getInt(k) else null
         return BodyEntry(
             json.getLong("t"), json.getDouble("kg"), d("bmi"), d("fat"), d("lean"), d("muscle"), d("skm"), d("water"), d("bone"),
-            i("visceral"), d("subq"), d("protein"), i("bmr"), i("metage"), i("ohms"), json.optString("source", "")
+            i("visceral"), d("subq"), d("protein"), i("bmr"), i("metage"), i("ohms"), json.optString("source", ""),
+            json.optBoolean("worked", false)
         )
     }
 
     override fun timestampOf(item: BodyEntry) = item.timestampMs
     override fun sameReading(a: BodyEntry, b: BodyEntry) = abs(a.weightKg - b.weightKg) < 0.05 && abs(a.timestampMs - b.timestampMs) < 120_000L
 
-    /** 0.76.2: Health Connect only carries weight and body fat; the scale's other measurements fill in when they arrive. */
-    override fun fill(old: BodyEntry, new: BodyEntry) = old.copy(
+    override fun complete(items: List<BodyEntry>) = BodyMath.complete(items)
+
+    /** 0.76.2: Health Connect only carries weight and body fat; the scale's other measurements fill in when they arrive.
+     *  0.76.4: the scale's real numbers replace ones Sarah worked out. */
+    override fun fill(old: BodyEntry, new: BodyEntry) = BodyStoreFillProbe.fill(old, new)
+}
+
+/** The body store's fill-in rule, apart from storage so it can be tested. */
+internal object BodyStoreFillProbe {
+    fun fill(old: BodyEntry, new: BodyEntry) = if (old.worked && !new.worked && new.bodyWaterPct != null)
+        new.copy(timestampMs = old.timestampMs, weightKg = old.weightKg, source = old.source) else old.copy(
         bmi = old.bmi ?: new.bmi, bodyFatPct = old.bodyFatPct ?: new.bodyFatPct, leanMassKg = old.leanMassKg ?: new.leanMassKg,
         muscleMassKg = old.muscleMassKg ?: new.muscleMassKg, skeletalMusclePct = old.skeletalMusclePct ?: new.skeletalMusclePct,
         bodyWaterPct = old.bodyWaterPct ?: new.bodyWaterPct, boneMassKg = old.boneMassKg ?: new.boneMassKg,
