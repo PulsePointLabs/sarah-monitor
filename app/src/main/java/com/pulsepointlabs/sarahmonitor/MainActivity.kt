@@ -278,7 +278,20 @@ class MainActivity : ComponentActivity() {
 
     /** Pulse-ox CSVs (EMAY etc.) go to SpO2; everything else to the glucose importer. */
     private fun importSpO2(text: String, source: String): Boolean {
-        if (com.pulsepointlabs.sarahmonitor.vitals.VitalCsv.classify(text, source) != "spo2") return false
+        val kind = com.pulsepointlabs.sarahmonitor.vitals.VitalCsv.classify(text, source)
+        // 0.76.2: a scale export (VeSync's Download Data) goes into the weigh-ins, filling in every measurement.
+        if (kind == "body") {
+            val r = com.pulsepointlabs.sarahmonitor.vitals.VitalCsv.parseBody(text, "CSV · $source")
+            if (r.error != null) toast(r.error) else {
+                val before = MonitorHub.body.items.value
+                val added = MonitorHub.body.addAll(r.rows)
+                val filled = MonitorHub.body.items.value.count { it !in before } - added
+                toast("Weigh-ins: $added new, ${filled.coerceAtLeast(0)} filled in with every measurement${if (r.skipped > 0) " (${r.skipped} rows skipped)" else ""}.")
+                com.pulsepointlabs.sarahmonitor.health.HealthShare.kick()
+            }
+            return true
+        }
+        if (kind != "spo2") return false
         val r = com.pulsepointlabs.sarahmonitor.vitals.VitalCsv.parseSpO2(text, source)
         if (r.error != null) toast(r.error) else {
             val added = MonitorHub.spo2.addAll(r.rows)
@@ -354,7 +367,7 @@ class MainActivity : ComponentActivity() {
             val granted = runCatching { androidx.health.connect.client.HealthConnectClient.getOrCreate(this@MainActivity).permissionController.getGrantedPermissions() }.getOrNull() ?: return@launch
             prefs.edit().putLong("asked_version", v).apply()
             if (granted.containsAll(com.pulsepointlabs.sarahmonitor.health.HealthShare.writePermissions)) { com.pulsepointlabs.sarahmonitor.health.HealthShare.kick(); return@launch }
-            runCatching { healthPermissionLauncher.launch(com.pulsepointlabs.sarahmonitor.health.HealthShare.writePermissions + healthImporter.requestPermissions) }
+            runCatching { healthPermissionLauncher.launch(com.pulsepointlabs.sarahmonitor.health.HealthShare.writePermissions + com.pulsepointlabs.sarahmonitor.health.HealthShare.recordPermissions + healthImporter.requestPermissions) }
         }
     }
 

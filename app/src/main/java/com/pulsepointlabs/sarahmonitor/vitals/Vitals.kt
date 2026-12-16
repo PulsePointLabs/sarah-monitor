@@ -74,6 +74,16 @@ class BodyStore(context: Context) : JsonListStore<BodyEntry>(context, "body_read
 
     override fun timestampOf(item: BodyEntry) = item.timestampMs
     override fun sameReading(a: BodyEntry, b: BodyEntry) = abs(a.weightKg - b.weightKg) < 0.05 && abs(a.timestampMs - b.timestampMs) < 120_000L
+
+    /** 0.76.2: Health Connect only carries weight and body fat; the scale's other measurements fill in when they arrive. */
+    override fun fill(old: BodyEntry, new: BodyEntry) = old.copy(
+        bmi = old.bmi ?: new.bmi, bodyFatPct = old.bodyFatPct ?: new.bodyFatPct, leanMassKg = old.leanMassKg ?: new.leanMassKg,
+        muscleMassKg = old.muscleMassKg ?: new.muscleMassKg, skeletalMusclePct = old.skeletalMusclePct ?: new.skeletalMusclePct,
+        bodyWaterPct = old.bodyWaterPct ?: new.bodyWaterPct, boneMassKg = old.boneMassKg ?: new.boneMassKg,
+        visceralFat = old.visceralFat ?: new.visceralFat, subcutaneousFatPct = old.subcutaneousFatPct ?: new.subcutaneousFatPct,
+        proteinPct = old.proteinPct ?: new.proteinPct, bmrKcal = old.bmrKcal ?: new.bmrKcal, metabolicAge = old.metabolicAge ?: new.metabolicAge,
+        impedanceOhms = old.impedanceOhms ?: new.impedanceOhms
+    )
 }
 
 /** Height/age/sex for the scale's body-composition math, and the display unit. */
@@ -212,6 +222,52 @@ object VitalCsv {
     private val TIME = listOf("time", "timestamp", "date time", "datetime", "record time")
     private val DATE = listOf("date", "record date", "measurement date")
     private val SPO2 = listOf("spo2", "sp02", "sp o2", "sp 02", "oxygen", "blood oxygen", "oxygen saturation", "o2")
+
+    data class BodyCsvResult(val rows: List<BodyEntry>, val skipped: Int, val error: String? = null)
+
+    /**
+     * 0.76.2: a scale's export with every measurement (VeSync's "Download Data": Time, Weight, BMI, Body Fat,
+     * Fat-Free Body Weight, Subcutaneous Fat, Visceral Fat, Body Water, Muscle Mass, Skeletal Muscles, Bone Mass,
+     * Protein, BMR, Metabolic Age). Masses come in lb or kg as written.
+     */
+    fun parseBody(text: String, source: String, zone: ZoneId = ZoneId.systemDefault()): BodyCsvResult {
+        val lines = text.lines().filter { it.isNotBlank() }
+        val hi = lines.take(20).indexOfFirst { l -> norm(l).let { it.contains("weight") && (it.contains("time") || it.contains("date")) } }
+        if (hi < 0) return BodyCsvResult(emptyList(), 0, "Couldn't find the weigh-in columns in that file.")
+        val delim = listOf(',', '\t', ';').maxBy { parseLine(lines[hi], it).size }
+        val h = parseLine(lines[hi], delim)
+        fun col(vararg names: String) = h.map(::norm).indexOfFirst { c -> names.any { c == it } }.takeIf { it >= 0 } ?: find(h, names.toList())
+        val time = col("time", "date", "date time", "measurement time")
+        val weight = col("weight")
+        val bmi = col("bmi"); val fat = col("body fat"); val lean = col("fat free body weight", "lean body mass", "fat free mass")
+        val subq = col("subcutaneous fat"); val visceral = col("visceral fat"); val water = col("body water")
+        val muscle = col("muscle mass"); val skeletal = col("skeletal muscles", "skeletal muscle"); val bone = col("bone mass")
+        val protein = col("protein"); val bmr = col("bmr"); val metAge = col("metabolic age")
+        if (time < 0 || weight < 0) return BodyCsvResult(emptyList(), lines.size - hi - 1, "Couldn't find time and weight columns.")
+        val formats = listOf("M/d/yyyy, H:mm", "M/d/yyyy H:mm", "yyyy-MM-dd H:mm", "yyyy-MM-dd H:mm:ss", "M/d/yyyy, h:mm a", "M/d/yyyy h:mm a")
+            .map { java.time.format.DateTimeFormatter.ofPattern(it, java.util.Locale.US) }
+        fun stamp(v: String): Long? {
+            val s = v.replace("\t", " ").replace("\"", "").trim()
+            for (f in formats) runCatching { return java.time.LocalDateTime.parse(s, f).atZone(zone).toInstant().toEpochMilli() }
+            return com.pulsepointlabs.sarahmonitor.glucose.GlucoseCsv.parseLocalTimestamp(s, zone)
+        }
+        fun cell(c: List<String>, i: Int) = if (i < 0) null else c.getOrNull(i)
+        fun kg(v: String?): Double? = number(v)?.let { n -> if (v!!.lowercase().contains("kg")) n else n * 0.45359237 }
+        val rows = mutableListOf<BodyEntry>(); var skipped = 0
+        lines.drop(hi + 1).forEach { line ->
+            val c = parseLine(line, delim)
+            val t = cell(c, time)?.let(::stamp)
+            val w = kg(cell(c, weight))
+            if (t == null || w == null || w < 20 || w > 350) { skipped++; return@forEach }
+            fun r1(x: Double?) = x?.let { Math.round(it * 100) / 100.0 }
+            rows += BodyEntry(
+                t, r1(w)!!, number(cell(c, bmi)), number(cell(c, fat)), r1(kg(cell(c, lean))), r1(kg(cell(c, muscle))), number(cell(c, skeletal)),
+                number(cell(c, water)), r1(kg(cell(c, bone))), number(cell(c, visceral))?.toInt(), number(cell(c, subq)), number(cell(c, protein)),
+                number(cell(c, bmr))?.toInt(), number(cell(c, metAge))?.toInt(), null, source
+            )
+        }
+        return if (rows.isEmpty()) BodyCsvResult(emptyList(), skipped, "No weigh-ins found in that file.") else BodyCsvResult(rows, skipped)
+    }
 
     fun parseSpO2(text: String, source: String, zone: ZoneId = ZoneId.systemDefault()): SpO2CsvResult {
         val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }

@@ -7,6 +7,21 @@ import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RespiratoryRateRecord
+import androidx.health.connect.client.records.BasalMetabolicRateRecord
+import androidx.health.connect.client.records.BloodGlucoseRecord
+import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.units.Percentage
+import androidx.health.connect.client.records.BodyWaterMassRecord
+import androidx.health.connect.client.records.BoneMassRecord
+import androidx.health.connect.client.records.LeanBodyMassRecord
+import androidx.health.connect.client.records.MealType
+import androidx.health.connect.client.request.ReadRecordsRequest
+import androidx.health.connect.client.time.TimeRangeFilter
+import androidx.health.connect.client.units.BloodGlucose
+import androidx.health.connect.client.units.Mass
+import androidx.health.connect.client.units.Power
+import com.pulsepointlabs.sarahmonitor.core.MonitorHub
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import com.pulsepointlabs.sarahmonitor.core.ReadingTrend
@@ -38,6 +53,21 @@ object HealthShare {
         HealthPermission.getWritePermission(HeartRateRecord::class),
         HealthPermission.getWritePermission(HeartRateVariabilityRmssdRecord::class),
         HealthPermission.getWritePermission(RespiratoryRateRecord::class)
+    )
+
+    /**
+     * 0.76.2: his meter's readings Sarah has (OneTouch's CSV export; OneTouch itself only sends readings taken after
+     * its sharing was turned on) and the scale's measurements Health Connect was missing (VeSync only sends weight and
+     * body fat): body water, bone mass, lean mass and BMR. Each is optional; whichever is allowed goes in.
+     */
+    val recordPermissions: Set<String> = setOf(
+        HealthPermission.getWritePermission(BloodGlucoseRecord::class),
+        HealthPermission.getWritePermission(BodyWaterMassRecord::class),
+        HealthPermission.getWritePermission(BoneMassRecord::class),
+        HealthPermission.getWritePermission(LeanBodyMassRecord::class),
+        HealthPermission.getWritePermission(BasalMetabolicRateRecord::class),
+        HealthPermission.getWritePermission(WeightRecord::class),
+        HealthPermission.getWritePermission(BodyFatRecord::class)
     )
 
     private const val PASS_MS = 5 * 60_000L
@@ -73,7 +103,9 @@ object HealthShare {
             _status.value = "Health Connect isn't available on this phone"; return
         }
         val client = HealthConnectClient.getOrCreate(context)
-        if (!client.permissionController.getGrantedPermissions().containsAll(writePermissions)) {
+        val granted = client.permissionController.getGrantedPermissions()
+        val recordsWritten = runCatching { records(client, granted) }.getOrDefault(0)
+        if (!granted.containsAll(writePermissions)) {
             _status.value = "Not shared to Health Connect yet: tap Health Connect and allow heart rate, HRV and breathing"; return
         }
         val prefs = context.getSharedPreferences("sarahmonitor_health_share", Context.MODE_PRIVATE)
@@ -81,7 +113,7 @@ object HealthShare {
         val now = System.currentTimeMillis()
         val sessions = dao.allSessions()
         val windows = sessions.map { it.startTimeMs to (it.endTimeMs ?: now) }
-        var written = 0
+        var written = recordsWritten
 
         // Finished recordings, beat level, once each.
         val done = prefs.getStringSet("sessions", emptySet())!!.toMutableSet()
@@ -119,6 +151,51 @@ object HealthShare {
     }
 
     private val strap = Device(Device.TYPE_CHEST_STRAP, "Polar", "H10")
+    private val meter = Device(Device.TYPE_UNKNOWN, "OneTouch", "Verio Reflect")
+    private val scale = Device(Device.TYPE_SCALE, "Etekcity", "Smart Fitness Scale")
+
+    /** Glucose and the scale's extra measurements; fixed client ids, so a re-run updates instead of duplicating. */
+    private suspend fun records(client: HealthConnectClient, granted: Set<String>): Int {
+        val zone = ZoneId.systemDefault()
+        val out = mutableListOf<Record>()
+        if (HealthPermission.getWritePermission(BloodGlucoseRecord::class) in granted) {
+            val mine = MonitorHub.glucose.items.value.filter { !it.source.startsWith("Health Connect") }
+            if (mine.isNotEmpty()) {
+                // Readings another app (OneTouch) already put in are left alone.
+                val theirs = client.readRecords(ReadRecordsRequest(BloodGlucoseRecord::class,
+                    TimeRangeFilter.between(Instant.ofEpochMilli(mine.first().timestampMs - 600_000L), Instant.now()), pageSize = 5000))
+                    .records.filter { it.metadata.dataOrigin.packageName != "com.pulsepointlabs.sarahmonitor" }
+                mine.filter { g -> theirs.none { kotlin.math.abs(it.time.toEpochMilli() - g.timestampMs) < 180_000L && kotlin.math.abs(it.level.inMilligramsPerDeciliter - g.mgDl) < 1.5 } }
+                    .forEach { g ->
+                        val t = Instant.ofEpochMilli(g.timestampMs)
+                        out += BloodGlucoseRecord(time = t, zoneOffset = zone.rules.getOffset(t), metadata = Metadata.manualEntry("sm-glu-${g.timestampMs}", 1L, meter),
+                            level = BloodGlucose.milligramsPerDeciliter(g.mgDl), specimenSource = BloodGlucoseRecord.SPECIMEN_SOURCE_CAPILLARY_BLOOD,
+                            mealType = MealType.MEAL_TYPE_UNKNOWN, relationToMeal = BloodGlucoseRecord.RELATION_TO_MEAL_UNKNOWN)
+                    }
+            }
+        }
+        for (b in MonitorHub.body.items.value) {
+            val t = Instant.ofEpochMilli(b.timestampMs)
+            val off = zone.rules.getOffset(t)
+            fun meta(kind: String) = Metadata.autoRecorded(scale, "sm-$kind-${b.timestampMs}", 1)
+            // Weight and body fat only for weigh-ins Health Connect didn't get from VeSync (its older history).
+            if (!b.source.startsWith("Health Connect")) {
+                if (HealthPermission.getWritePermission(WeightRecord::class) in granted) out += WeightRecord(t, off, Mass.kilograms(b.weightKg), meta("kg"))
+                if (HealthPermission.getWritePermission(BodyFatRecord::class) in granted) b.bodyFatPct?.let { out += BodyFatRecord(t, off, Percentage(it), meta("fat")) }
+            }
+            if (HealthPermission.getWritePermission(BodyWaterMassRecord::class) in granted) b.bodyWaterPct?.let { out += BodyWaterMassRecord(t, off, Mass.kilograms(b.weightKg * it / 100.0), meta("water")) }
+            if (HealthPermission.getWritePermission(BoneMassRecord::class) in granted) b.boneMassKg?.let { out += BoneMassRecord(t, off, Mass.kilograms(it), meta("bone")) }
+            if (HealthPermission.getWritePermission(LeanBodyMassRecord::class) in granted) b.leanMassKg?.let { out += LeanBodyMassRecord(t, off, Mass.kilograms(it), meta("lean")) }
+            if (HealthPermission.getWritePermission(BasalMetabolicRateRecord::class) in granted) b.bmrKcal?.let { out += BasalMetabolicRateRecord(t, off, Power.kilocaloriesPerDay(it.toDouble()), meta("bmr")) }
+        }
+        // Only what changed since the last pass goes in (Health Connect counts every write against its limits).
+        val key = (MonitorHub.glucose.items.value.hashCode() * 31 + MonitorHub.body.items.value.hashCode()) * 31 + granted.hashCode()
+        if (out.isEmpty() || key == lastRecordsKey) return 0
+        out.chunked(BATCH).forEach { client.insertRecords(it) }
+        lastRecordsKey = key
+        return out.size
+    }
+    private var lastRecordsKey = 0
 
     internal fun toRecord(p: HealthPlan.Planned): Record {
         val meta = Metadata.autoRecorded(strap, p.id, p.version)

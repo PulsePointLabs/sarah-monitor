@@ -239,6 +239,18 @@ object HomeBase {
 
     private fun pushRecords() {
         val p = prefs ?: return
+        // 0.76.2: the scale's full measurements (body water, bone, muscle, BMR…) reach the home base from VeSync's own
+        // history; the phone takes them onto the weigh-ins it already has, before sending its copy back.
+        if (System.currentTimeMillis() - p.getLong("body_fill_t", 0L) > 15 * 60_000L) runCatching {
+            val body = com.pulsepointlabs.sarahmonitor.core.MonitorHub.body
+            val kept = JSONObject(get("/v1/records/body_readings.json")).optJSONArray("items") ?: JSONArray()
+            body.fillFromJson(kept)
+            // Weigh-ins from before anything on the phone (VeSync's history from before Health Connect had them) are
+            // added; newer ones aren't, so a reading he deleted on the phone stays deleted.
+            val oldest = body.items.value.firstOrNull()?.timestampMs ?: Long.MAX_VALUE
+            body.mergeJson(JSONArray((0 until kept.length()).map { kept.getJSONObject(it) }.filter { it.optLong("t") < oldest - 600_000L }))
+            p.edit().putLong("body_fill_t", System.currentTimeMillis()).apply()
+        }
         for (name in listOf("bp_readings.json", "glucose_readings.json", "body_readings.json", "spo2_readings.json",
             com.pulsepointlabs.sarahmonitor.response.SarahNotebook.FILE, com.pulsepointlabs.sarahmonitor.response.AnatomyLog.FILE,
             com.pulsepointlabs.sarahmonitor.response.PhotoInfo.FILE)) {

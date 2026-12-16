@@ -115,9 +115,29 @@ abstract class JsonListStore<T>(context: Context, fileName: String) {
     protected abstract fun timestampOf(item: T): Long
     protected abstract fun sameReading(a: T, b: T): Boolean
 
+    /** 0.76.2: a stored reading given what a second copy of it knows (body: the scale's full measurements). */
+    protected open fun fill(old: T, new: T): T = old
+
+    /**
+     * 0.76.2: fills in what stored readings are missing from copies of the same readings; adds nothing new (so a
+     * reading he deleted on the phone doesn't come back from the home base). Returns how many changed.
+     */
+    @Synchronized
+    fun fillFrom(incoming: List<T>): Int {
+        var changed = 0
+        val next = _items.value.map { old ->
+            val match = incoming.firstOrNull { sameReading(old, it) } ?: return@map old
+            fill(old, match).also { if (it != old) changed++ }
+        }
+        if (changed > 0) { _items.value = next; save(next) }
+        return changed
+    }
+    fun fillFromJson(a: JSONArray): Int = fillFrom((0 until a.length()).mapNotNull { runCatching { fromJson(a.getJSONObject(it)) }.getOrNull() })
+
     /** Adds readings that are not already stored; returns how many were new. */
     @Synchronized
     fun addAll(newItems: List<T>): Int {
+        fillFrom(newItems)
         val current = _items.value
         val fresh = newItems.filter { candidate -> current.none { sameReading(it, candidate) } }
             .distinctBy { timestampOf(it) }
