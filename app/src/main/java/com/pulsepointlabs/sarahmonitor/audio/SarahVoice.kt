@@ -120,19 +120,12 @@ class SarahVoice(context: Context) {
     suspend fun prepare(line: String, engine: VoiceEngine) {
         if (engine != VoiceEngine.Sarah) return
         val key = VoiceSettings.apiKey(app).takeIf { it.isNotBlank() } ?: return
-        val text = SpokenText.plain(line).takeIf { it.isNotBlank() } ?: return
-        val parts = LiveSlots.parse(text)
+        // 0.76.3: the clip she'll actually play. Since 0.70.6 every line is said as one whole clip with its numbers
+        // filled in, but this still made the live-number pieces, so a line with numbers (heart rate settled, high
+        // heart rate, load) was fetched from scratch after the tone: 5-17 s of silence after it on Dec 15.
+        val text = SpokenText.plain(LiveSlots.now(line)).takeIf { it.isNotBlank() } ?: return
         try {
-            withTimeoutOrNull(PREPARE_MS) {
-                if (parts.none { it is LiveSlots.Part.Live }) { runCatching { wholeClip(text, key) }; return@withTimeoutOrNull }
-                val all = LivePlan.prefetch(parts) { LiveSlots.live(it) }
-                all.forEach { f -> pcm(f.text, key, if (f.line) cacheDir else numberDir, LivePlan.lane(f)) }
-                // The words, and each number as it reads now: what she needs first.
-                val first = parts.mapIndexedNotNull { i, p ->
-                    (p as? LiveSlots.Part.Live)?.let { s -> LivePlan.candidates(s, LiveSlots.live(LiveSlots.source(s.key))).firstOrNull()?.let { LivePlan.numberClip(it, LivePlan.after(parts, i)) } }
-                }.toSet()
-                all.filter { it.line || it.text in first }.forEach { f -> runCatching { pcm(f.text, key, if (f.line) cacheDir else numberDir, LivePlan.lane(f)).await() } }
-            }
+            withTimeoutOrNull(PREPARE_MS) { runCatching { wholeClip(text, key) } }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
     }
 
@@ -509,6 +502,7 @@ class SarahVoice(context: Context) {
         /** Her MediaHold name while she's speaking with media paused. */
         const val HOLD = "sarah-voice"
         /** How long an alert waits for its clips before the tone (0.69.1). */
-        const val PREPARE_MS = 8_000L
+        /** The tone waits this long for her clip (slow cellular took up to 12 s), so it isn't followed by silence. */
+        const val PREPARE_MS = 15_000L
     }
 }

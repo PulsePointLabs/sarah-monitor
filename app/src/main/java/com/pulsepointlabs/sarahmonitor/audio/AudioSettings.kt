@@ -19,14 +19,14 @@ enum class AlertKind(val label: String, val detail: String, val defaultMode: Ale
     LowHr("Low heart rate", "15 s average below the limit for 30 s", AlertMode.Voice, 3 * 60_000L),
     HrSurge("Heart-rate surge", "Up 25+ bpm within a minute", AlertMode.Voice, 2 * 60_000L),
     HrDrop("Fast heart-rate drop", "Down 15+ bpm within a minute to under this session's rest (a vagal response)", AlertMode.Voice, 3 * 60_000L),
-    HrShift("Sustained HR change", "Last 45 s held 12+ bpm away from the 2 minutes before (SarahVS)", AlertMode.Tone, 10 * 60_000L),
+    HrShift("Sustained HR change", "Last 45 s held 12+ bpm away from the 2 minutes before (SarahVS)", AlertMode.Both, 10 * 60_000L),
     HrvDrop("HRV drop", "RMSSD at or below 60% of this session's median for a minute", AlertMode.Off, 10 * 60_000L),
     HighLoad("High load", "Load 58+ for a minute (82+ is high)", AlertMode.Voice, 10 * 60_000L),
     IrregularBeat("Extra beats (PACs, PVCs, runs)", "Names each one from the ECG shape and the pause after it; runs, couplets and bigeminy always come through. Quiet while the strap shifts or is off your skin.", AlertMode.Off, 5 * 60_000L),
     LongHold("Long pelvic hold", "A hold reaches the set length", AlertMode.Off, 60_000L),
     StrongContraction("Strong contraction", "Peak at least twice this session's typical (min 22 mmHg)", AlertMode.Off, 60_000L),
     ContractionBurst("Contraction burst", "4+ quick contractions, each within 3 s of the last", AlertMode.Off, 2 * 60_000L),
-    SignalLost("Sensor signal lost", "H10 contact or data gone for 10 s, or a sensor disconnects", AlertMode.Tone, 2 * 60_000L),
+    SignalLost("Sensor signal lost", "H10 contact or data gone for 10 s, or a sensor disconnects", AlertMode.Both, 2 * 60_000L),
     HighBp("High blood pressure", "New reading at 140/90 or above", AlertMode.Voice, 0L),
     LowBp("Low blood pressure", "New reading under 90 systolic", AlertMode.Voice, 0L),
     Glucose("Glucose out of range", "New reading below 70 or above 180 mg/dL", AlertMode.Voice, 0L)
@@ -113,6 +113,13 @@ object AudioSettings {
         voiceVolume.value = p.getFloat("voice_volume", 1.3f)
         voiceOverOthers.value = enumOr(p.getString("voice_over", null), VoiceOverOthers.Lower)
         _modes.value = AlertKind.entries.associateWith { enumOr(p.getString("mode_${it.name}", null), it.defaultMode) }
+        // 0.76.3: a tone with nothing after it told him nothing (strap contact lost was a bare beep). Every alert that
+        // had a tone only now says what it's for too, once; he can still set Tone only again on the Sound page.
+        if (!p.getBoolean("tone_speaks_v1", false)) {
+            val e = p.edit()
+            _modes.value = _modes.value.mapValues { (k, m) -> if (m == AlertMode.Tone) AlertMode.Both.also { e.putString("mode_${k.name}", it.name) } else m }
+            e.putBoolean("tone_speaks_v1", true).apply()
+        }
         _vibrate.value = AlertKind.entries.filter { p.getBoolean("vib_${it.name}", false) }.toSet()
         highHrLimit.value = p.getInt("high_hr", 0)
         lowHrLimit.value = p.getInt("low_hr", 45)

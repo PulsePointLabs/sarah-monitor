@@ -173,13 +173,18 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         }
         // 0.69.1: the tone goes inside her turn, right before her voice (it used to play first, then the voice could be
         // dropped while she was busy: a tone and nothing). Her clips are made before the tone, so no gap after it.
+        // 0.76.3: the numbers are read once, here, so the clip made before the tone is the exact one she plays after it.
+        val line = LiveSlots.now(alert.spoken)
+        // Her clip is made first, before the movie pauses and before the tone: tone, then her voice right after it.
+        if (mode.voice) voice.prepare(line, AudioSettings.voiceEngine.value)
         val notSaid = AlertTurn.run(mode, tone) { before ->
-            say(alert.spoken, maxWaitMs = AlertTurn.waitMs(alert.severity == FlagSeverity.High), pauseMedia = true, before = {
-                voice.prepare(alert.spoken, AudioSettings.voiceEngine.value)
+            say(line, maxWaitMs = AlertTurn.waitMs(alert.severity == FlagSeverity.High), pauseMedia = true, before = {
+                voice.prepare(line, AudioSettings.voiceEngine.value) // already made: instant
                 before()
             })
         }
-        if (mode.voice) runCatching {
+        // 0.76.3: tone-only alerts are logged too (they left no trace, so a bare beep couldn't be traced).
+        if (mode.voice || mode.tone) runCatching {
             VoiceLog.add(app, "alert · ${alert.kind.label}", AlertTurn.outcome(mode, notSaid), null, System.currentTimeMillis() - began, "took")
         }
     }
