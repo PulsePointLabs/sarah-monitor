@@ -69,7 +69,7 @@
   let lastEcg = 0, trend = [], now = null, fresh = false, receivedAgo = null, gotHistory = false, failures = 0;
   const ecg = [];               // [phoneMs, µV]
   let play = null, playAt = 0;  // playback clock: phone ms at performance.now() playAt
-  const LAG = 1600, WINDOW = 6000;
+  const LAG = 650, WINDOW = 6000;
 
   function fmt(k, v) {
     if (v == null) return '--';
@@ -112,25 +112,37 @@
   }
   function ago(ms) { const s = Math.max(0, Math.round(ms / 1000)); if (s < 60) return s + ' s'; const m = Math.floor(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
 
+  function apply(d) {
+    failures = 0;
+    fresh = d.fresh; receivedAgo = d.receivedAt ? d.serverNow - d.receivedAt : null; lastMsg = Date.now();
+    if (d.now) now = d.now;
+    if (d.trend) { trend = d.trend; gotHistory = true; }
+    else if (d.now && d.fresh && d.now.at && (!trend.length || d.now.at - trend[trend.length - 1][0] >= 1000)) {
+      trend.push([d.now.at, d.now.hr ?? null, d.now.rmssd ?? null, d.now.stress ?? null, d.now.breaths ?? null]);
+      const cut = d.now.at - 30 * 60000; while (trend.length && trend[0][0] < cut) trend.shift();
+    }
+    for (const p of d.ecg) { if (p[0] > lastEcg) { ecg.push(p); lastEcg = p[0]; } }
+    while (ecg.length && ecg[0][0] < lastEcg - 15000) ecg.shift();
+    render();
+  }
   async function poll() {
     try {
       const r = await fetch(dataUrl + '?since=' + lastEcg + (gotHistory ? '' : '&h=1'), { cache: 'no-store' });
       if (r.status === 404) { failures = 9; $('#state').textContent = 'This link is no longer active'; return; }
-      const d = await r.json();
-      failures = 0;
-      fresh = d.fresh; receivedAgo = d.receivedAt ? d.serverNow - d.receivedAt : null;
-      if (d.now) now = d.now;
-      if (d.trend) { trend = d.trend; gotHistory = true; }
-      else if (d.now && d.fresh && d.now.at && (!trend.length || d.now.at - trend[trend.length - 1][0] >= 1000)) {
-        trend.push([d.now.at, d.now.hr ?? null, d.now.rmssd ?? null, d.now.stress ?? null, d.now.breaths ?? null]);
-        const cut = d.now.at - 30 * 60000; while (trend.length && trend[0][0] < cut) trend.shift();
-      }
-      for (const p of d.ecg) { ecg.push(p); lastEcg = Math.max(lastEcg, p[0]); }
-      while (ecg.length && ecg[0][0] < lastEcg - 15000) ecg.shift();
-    } catch (e) { failures++; }
-    render();
+      apply(await r.json());
+    } catch (e) { failures++; render(); }
   }
-  setInterval(poll, 500); poll();
+  // 0.77.1: a live stream pushes each update the moment it lands; polling is only the fallback.
+  let lastMsg = 0, es = null, polling = null;
+  function startStream() {
+    if (!window.EventSource) return startPolling();
+    es = new EventSource(location.pathname.replace(/\/$/, '') + '/stream');
+    es.onmessage = e => { try { apply(JSON.parse(e.data)); } catch (x) {} };
+  }
+  function startPolling() { if (!polling) { polling = setInterval(poll, 500); poll(); } }
+  startStream();
+  // No stream message for 5 s while data should be flowing: poll as well (and the stream retries by itself).
+  setInterval(() => { if (Date.now() - lastMsg > 5000) { if (!polling) startPolling(); } else if (polling && Date.now() - lastMsg < 1500 && es && es.readyState === 1) { clearInterval(polling); polling = null; } render(); }, 2500);
   setInterval(() => { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }, 1000);
 
   function fit(c) { const r = c.getBoundingClientRect(), d = devicePixelRatio || 1; if (c.width !== Math.round(r.width * d) || c.height !== Math.round(r.height * d)) { c.width = Math.round(r.width * d); c.height = Math.round(r.height * d); } return d; }
@@ -143,7 +155,7 @@
     for (let y = 0; y <= 8; y++) { g.strokeStyle = y % 4 ? '#0b1e17' : '#123526'; g.beginPath(); g.moveTo(0, y * H / 8); g.lineTo(W, y * H / 8); g.stroke(); }
     if (ecg.length > 2) {
       const newest = ecg[ecg.length - 1][0];
-      if (play == null || newest - (play + (ts - playAt)) > 3500 || newest - (play + (ts - playAt)) < 200) { play = newest - LAG; playAt = ts; }
+      if (play == null || newest - (play + (ts - playAt)) > 3500 || newest - (play + (ts - playAt)) < 60) { play = newest - LAG; playAt = ts; }
       const head = play + (ts - playAt), from = head - WINDOW;
       const pts = ecg.filter(p => p[0] >= from && p[0] <= head);
       if (pts.length > 2) {

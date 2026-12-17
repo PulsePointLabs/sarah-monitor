@@ -61,8 +61,9 @@ class Alerts(private val dir: File, val live: Live? = null, private val log: (St
 
     fun startPublic(port: Int): HttpServer {
         val http = HttpServer.create(InetSocketAddress("127.0.0.1", port), 16)
-        http.executor = Executors.newFixedThreadPool(4)
+        http.executor = Executors.newCachedThreadPool()  // 0.77.1: live viewers hold a stream open each
         http.createContext("/") { ex ->
+            if (live != null && ex.requestURI.rawPath.trim('/') == "live/${live.token}/stream") { val l = live; runCatching { stream(ex, l) }; ex.close(); return@createContext }
             runCatching { route(ex) }.onFailure { runCatching { text(ex, 500, "Something went wrong.", "text/plain") } }
             ex.close()
         }
@@ -82,6 +83,20 @@ class Alerts(private val dir: File, val live: Live? = null, private val log: (St
         val page = javaClass.getResourceAsStream("/alert/alert.html")!!.use { String(it.readBytes(), Charsets.UTF_8) }
         // The first look is in the page itself (no wait for the first refresh); JSON is escaped for a <script> block.
         text(ex, 200, page.replace("/*ALERT_DATA*/null", a.toString().replace("</", "<\\/")), "text/html; charset=utf-8")
+    }
+
+    /** 0.77.1: server-sent events for one viewer: the latest numbers now, then every packet as it arrives. */
+    private fun stream(ex: HttpExchange, l: Live) {
+        ex.responseHeaders.apply {
+            add("Content-Type", "text/event-stream; charset=utf-8"); add("Cache-Control", "no-store"); add("X-Accel-Buffering", "no")
+            add("X-Robots-Tag", "noindex, nofollow"); add("X-Content-Type-Options", "nosniff")
+        }
+        ex.sendResponseHeaders(200, 0)
+        val out = ex.responseBody
+        synchronized(out) { out.write(("retry: 1500\ndata: " + l.data(0, true) + "\n\n").toByteArray(Charsets.UTF_8)); out.flush() }
+        if (!l.addStream(out)) return
+        try { while (true) { Thread.sleep(15_000L); synchronized(out) { out.write(": k\n\n".toByteArray()); out.flush() } } }
+        catch (_: Exception) { } finally { l.removeStream(out) }
     }
 
     private fun liveRoute(ex: HttpExchange, parts: List<String>) {

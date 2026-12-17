@@ -12,8 +12,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 0.77.0: the live dashboard link. While it's on and the strap is live, the phone sends the home base one small
- * packet a second (the focus-mode numbers plus the last second of ECG). The home base serves it on its public
+ * 0.77.0: the live dashboard link. While it's on and the strap is live, the phone sends the home base four small
+ * packets a second (0.77.1; the focus-mode numbers plus the newest ECG). The home base serves it on its public
  * Funnel port at a fixed, unguessable link anyone can open: no sign-in, numbers only, nothing else of his.
  */
 object LiveShare {
@@ -74,7 +74,7 @@ object LiveShare {
                     }
                 }
                 // Back off while the PC can't be reached, so a dead link doesn't cost battery.
-                delay(if (fails > 3) 10_000L else 1_000L)
+                delay(if (fails > 3) 10_000L else 250L)
             }
         }
     }

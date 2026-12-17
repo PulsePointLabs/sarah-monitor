@@ -27,8 +27,24 @@ class Live(private val configDir: File) {
     private val trend = ArrayDeque<JSONArray>()      // [t, hr, rmssd, stress, breaths]
     private val ecg = ArrayDeque<LongArray>()         // [t, µV]
 
-    @Synchronized
+    /** 0.77.1: open viewer streams (server-sent events): each packet goes out the moment it lands. */
+    private val streams = java.util.concurrent.CopyOnWriteArrayList<java.io.OutputStream>()
+    fun viewers() = streams.size
+    fun addStream(out: java.io.OutputStream): Boolean { if (streams.size >= MAX_VIEWERS) return false; streams.add(out); return true }
+    fun removeStream(out: java.io.OutputStream) { streams.remove(out) }
+    private fun broadcast(ev: String) {
+        val b = ("data: " + ev + "\n\n").toByteArray(Charsets.UTF_8)
+        for (o in streams) runCatching { synchronized(o) { o.write(b); o.flush() } }.onFailure { streams.remove(o); runCatching { o.close() } }
+    }
+
     fun put(raw: JSONObject) {
+        val before = synchronized(this) { ecg.lastOrNull()?.get(0) ?: 0L }
+        putInner(raw)
+        if (streams.isNotEmpty()) broadcast(data(before, false).toString())
+    }
+
+    @Synchronized
+    private fun putInner(raw: JSONObject) {
         val o = clean(raw)
         val now = System.currentTimeMillis()
         latest = o; receivedAt = now
@@ -65,6 +81,7 @@ class Live(private val configDir: File) {
         const val TREND_MS = 30 * 60_000L
         const val ECG_MS = 12_000L
         const val STALE_MS = 8_000L
+        const val MAX_VIEWERS = 60
         private val POSTURES = setOf("Upright", "Reclined", "On back", "Right side", "Left side", "Face down")
         private val ACTIVITY = setOf("Still", "Light", "Active", "Walking", "Vigorous")
         private val LEVELS = Regex("^[A-Za-z]{1,20}$")

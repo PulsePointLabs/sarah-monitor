@@ -53,6 +53,18 @@ class LiveTest {
             assertEquals(64, JSONObject(d.second).getJSONObject("now").getInt("hr"))
             assertEquals(404, get("/live/AAAAAAAAAAAAAAAAAAAAAA").first)
             assertEquals(404, get("/live").first)
+            // The stream: the current numbers at once, then each new packet the moment it lands.
+            val c = java.net.URI("http://127.0.0.1:18464/live/${live.token}/stream").toURL().openConnection() as java.net.HttpURLConnection
+            val r = c.inputStream.bufferedReader()
+            assertTrue(r.readLine().startsWith("retry"))
+            assertEquals(64, JSONObject(r.readLine().removePrefix("data: ")).getJSONObject("now").getInt("hr"))
+            r.readLine()
+            Thread.sleep(200)
+            val t = System.nanoTime()
+            live.put(JSONObject().put("at", System.currentTimeMillis()).put("hr", 99))
+            assertEquals(99, JSONObject(r.readLine().removePrefix("data: ")).getJSONObject("now").getInt("hr"))
+            assertTrue((System.nanoTime() - t) / 1_000_000 < 500)
+            c.disconnect()
         } finally { http.stop(0) }
     }
 }
