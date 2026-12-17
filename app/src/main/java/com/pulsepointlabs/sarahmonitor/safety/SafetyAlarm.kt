@@ -58,6 +58,7 @@ object SafetyWatch {
     private val lock = Any()
     private val detector = SafetyDetector()
     private var nearSeen = 0
+    private val nearLog = NearMissLog()
 
     data class Point(val t: Long, val bpm: Int?, val contact: Boolean?)
     private val history = ArrayDeque<Point>()
@@ -78,7 +79,7 @@ object SafetyWatch {
             // What came close and why it stood down goes in the problem report, for tuning on his real logs.
             val near = detector.nearMisses
             if (near.size < nearSeen) nearSeen = 0
-            near.drop(nearSeen).forEach { DiagLog.add("safety", "stood down", "what" to it) }
+            near.drop(nearSeen).forEach { m -> nearLog.offer(r.timestampMs, m)?.let { (what, more) -> DiagLog.add("safety", "stood down", "what" to what, "folded" to more) } }
             nearSeen = near.size
             out
         }
@@ -644,5 +645,26 @@ class SafetyActionReceiver : BroadcastReceiver() {
             SafetyAlarm.ACTION_OK -> SafetyAlarm.imOk("notification button")
             SafetyAlarm.ACTION_SEND -> SafetyAlarm.sendNow("he tapped Send help now")
         }
+    }
+}
+
+
+/**
+ * 0.76.6: a run of the same near-miss (Dec 16, 16:06: "chaotic: strap still counted 20 good beats" every second for
+ * minutes) goes in the problem log once, then again at most every 30 s with how many were folded in. A different
+ * kind or reason is logged at once. Pure; unit-tested.
+ */
+class NearMissLog(private val everyMs: Long = 30_000L) {
+    private var lastKey: String? = null
+    private var lastAt = 0L
+    private var folded = 0
+
+    /** What to log for this near-miss, or null to fold it into the last line. Second: how many were folded since. */
+    fun offer(t: Long, what: String): Pair<String, Int?>? {
+        val key = what.substringAfter(' ').substringBefore(':')
+        if (key == lastKey && t - lastAt < everyMs) { folded++; return null }
+        val more = folded.takeIf { it > 0 && key == lastKey }
+        lastKey = key; lastAt = t; folded = 0
+        return what to more
     }
 }

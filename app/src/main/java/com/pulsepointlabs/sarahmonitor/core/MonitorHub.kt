@@ -737,7 +737,11 @@ object MonitorHub {
                 delay(5_000L)
             }
         }
-        DiagnosticsStore.breadcrumb(app, "startup", "Hub ready in ${android.os.SystemClock.elapsedRealtime() - startedInit} ms")
+        val readyMs = android.os.SystemClock.elapsedRealtime() - startedInit
+        DiagnosticsStore.breadcrumb(app, "startup", "Hub ready in $readyMs ms")
+        DiagLog.add("app", "ready", "ms" to readyMs)
+        // 0.76.6: why the last run ended (not responding, low memory, force stop, update...), from Android's own record.
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) { ExitReasons.record(app) }
     }
 
     /** Reconnects every remembered sensor. Safe to call repeatedly (launch, resume, service start). */

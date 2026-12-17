@@ -169,6 +169,7 @@ object HomeBase {
                 pushPhotos()
                 pushStrap()
                 pushCrash()
+                pushExitTraces()
                 pushVoiceLogNow()
                 lastSyncAt.value = System.currentTimeMillis(); p.edit().putLong("last_sync", lastSyncAt.value!!).apply()
                 status.value = when {
@@ -368,6 +369,26 @@ object HomeBase {
         if (p.getString("voice_log", null) == sha) return
         runCatching { call(Request.Builder().url(base() + "/v1/logs/sarah-voice.txt").put(text.toRequestBody(BYTES))) }
             .onSuccess { p.edit().putString("voice_log", sha).apply() }
+    }
+
+    /**
+     * 0.76.6: a "not responding" or native-crash trace from Android's exit record. Kept on the phone (files/exit_traces)
+     * until the home base has it, so one taken before pairing or off the tailnet still arrives on a later sync.
+     */
+    fun pushExitTrace(name: String, text: String) {
+        if (!::app.isInitialized) return
+        runCatching { java.io.File(app.filesDir, "exit_traces").apply { mkdirs() }.resolve(name).writeText(text.take(2_000_000)) }
+        if (paired && ::scope.isInitialized) scope.launch(Dispatchers.IO) { pushExitTraces() }
+    }
+
+    @Synchronized
+    private fun pushExitTraces() {
+        if (!paired) return
+        val dir = java.io.File(app.filesDir, "exit_traces").takeIf { it.isDirectory } ?: return
+        dir.listFiles()?.sortedBy { it.name }?.forEach { f ->
+            runCatching { call(Request.Builder().url(base() + "/v1/logs/" + f.name).put(f.readBytes().toRequestBody(BYTES))) }
+                .onSuccess { f.delete() }
+        }
     }
 
     private fun pushCrash() {

@@ -38,8 +38,10 @@ object DiagLog {
             synchronized(buffer) {
                 buffer.addLast(l)
                 while (buffer.size > KEEP) buffer.removeFirst()
+                pending.addLast(l)
             }
-            save()
+            // A crash is written before Android ends the process; everything else on the writer thread.
+            if (what == "CRASH") writeNow() else writer.execute { writeNow() }
             val problem = what.contains("fail", true) || what.contains("drop", true) || what.contains("error", true) ||
                 what.contains("not ", true) || what.contains("early", true) || what.contains("cut", true)
             push(urgent = problem)
@@ -65,11 +67,39 @@ object DiagLog {
         return synchronized(buffer) { buffer.filter { it.take(19) >= from } }
     }
 
-    private fun save() {
+    /**
+     * 0.76.6: one line appended per event, off the caller's thread. Before this every event rewrote the whole file
+     * (3,000 lines, about 300 KB) on whatever thread logged it: the heart-strap thread, while holding the safety
+     * detector's lock, once a second through a run of near-misses (Dec 16, 16:06). The file is cut back to the last
+     * [KEEP] lines only when it reaches twice that.
+     */
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "diag-log").apply { isDaemon = true } }
+    @Volatile private var fileLines = -1
+    /** Lines in the buffer not yet in the file (guarded by [buffer]). */
+    private val pending = ArrayDeque<String>()
+
+    @Synchronized
+    private fun writeNow() {
         val c = app ?: return
-        val body = text()
-        runCatching { File(c.filesDir, FILE).writeText(body + "\n") }
+        runCatching {
+            val f = File(c.filesDir, FILE)
+            if (fileLines < 0) fileLines = if (f.exists()) f.useLines { it.count() } else 0
+            val (lines, whole) = synchronized(buffer) {
+                val l = pending.toList(); pending.clear()
+                l to if (fileLines + l.size >= KEEP * 2) buffer.toList() else null
+            }
+            if (whole != null) {
+                f.writeText(whole.joinToString("\n") + "\n")
+                fileLines = whole.size
+            } else if (lines.isNotEmpty()) {
+                f.appendText(lines.joinToString("\n") + "\n")
+                fileLines += lines.size
+            }
+        }
     }
+
+    /** Waits for lines already handed to the writer (tests). */
+    fun flush() { runCatching { writer.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS) } }
 
     /** Copies the log to the home base: right away for a problem, else at most every 30 s. */
     private fun push(urgent: Boolean) {
