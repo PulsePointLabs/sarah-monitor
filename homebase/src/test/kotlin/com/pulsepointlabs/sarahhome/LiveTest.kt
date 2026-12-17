@@ -1,0 +1,58 @@
+package com.pulsepointlabs.sarahhome
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+
+class LiveTest {
+    @Test fun onlyKnownNumbersAndWordsGetThrough() {
+        val o = Live.clean(JSONObject().put("at", 5L).put("hr", 72).put("rmssd", 41.5).put("stress", 999).put("posture", "Upright")
+            .put("activity", "<script>").put("note", "private words").put("pelvic", "1.2 mmHg").put("bp", JSONObject().put("sys", 120).put("dia", 80).put("at", 1L)))
+        assertEquals(72, o.getInt("hr"))
+        assertEquals(41.5, o.getDouble("rmssd"), 0.0)
+        assertFalse(o.has("stress"))
+        assertFalse(o.has("activity"))
+        assertFalse(o.has("note"))
+        assertEquals("Upright", o.getString("posture"))
+        assertEquals("1.2 mmHg", o.getString("pelvic"))
+        assertEquals(120, o.getJSONObject("bp").getInt("sys"))
+    }
+
+    @Test fun keepsALinkTokenAndHandsBackEcgAfterSince() {
+        val dir = Files.createTempDirectory("live").toFile()
+        val l = Live(dir)
+        assertTrue(Alerts.TOKEN.matches(l.token))
+        assertEquals(l.token, Live(dir).token)
+        val t0 = System.currentTimeMillis()
+        l.put(JSONObject().put("at", t0).put("hr", 70).put("ecgT0", t0 - 990).put("ecgT1", t0).put("ecg", JSONArray((0 until 100).toList())))
+        val all = l.data(0, history = true)
+        assertTrue(all.getBoolean("fresh"))
+        assertEquals(100, all.getJSONArray("ecg").length())
+        assertEquals(1, all.getJSONArray("trend").length())
+        val later = l.data(t0 - 100, history = false)
+        assertTrue(later.getJSONArray("ecg").length() in 9..11)
+        assertFalse(later.has("trend"))
+    }
+
+    @Test fun publicListenerServesOnlyTheRightLink() {
+        val dir = Files.createTempDirectory("live2").toFile()
+        val live = Live(dir)
+        val alerts = Alerts(java.io.File(dir, "alerts"), live) {}
+        val http = alerts.startPublic(18464)
+        try {
+            live.put(JSONObject().put("at", System.currentTimeMillis()).put("hr", 64))
+            fun get(path: String): Pair<Int, String> = (java.net.URI("http://127.0.0.1:18464$path").toURL().openConnection() as java.net.HttpURLConnection).let { c ->
+                c.responseCode to (runCatching { c.inputStream.readBytes().toString(Charsets.UTF_8) }.getOrDefault(""))
+            }
+            assertEquals(200, get("/live/${live.token}").first)
+            val d = get("/live/${live.token}/data?since=0&h=1")
+            assertEquals(64, JSONObject(d.second).getJSONObject("now").getInt("hr"))
+            assertEquals(404, get("/live/AAAAAAAAAAAAAAAAAAAAAA").first)
+            assertEquals(404, get("/live").first)
+        } finally { http.stop(0) }
+    }
+}

@@ -473,6 +473,17 @@ object HomeBase {
         JSONObject(call(Request.Builder().url(base() + "/v1/alerts/$id").put(packet.toString().toRequestBody(JSON)), alertHttp)).optString("url").ifBlank { null }
     }
 
+    /** 0.77: one second of live numbers for the public dashboard; returns its link. */
+    private val liveHttp = OkHttpClient.Builder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).writeTimeout(4, TimeUnit.SECONDS).build()
+    fun putLive(packet: JSONObject): String? {
+        if (!paired) error("not paired")
+        return JSONObject(call(Request.Builder().url(base() + "/v1/live").put(packet.toString().toRequestBody(JSON)), liveHttp)).optString("url").ifBlank { null }
+    }
+    fun liveLink(): String? {
+        if (!paired) return null
+        return JSONObject(call(Request.Builder().url(base() + "/v1/live").get(), liveHttp)).optString("url").ifBlank { null }
+    }
+
     /** 0.73: he answered before anyone was texted: the page comes down. */
     suspend fun deleteAlert(id: String) = withContext(Dispatchers.IO) {
         if (paired) call(Request.Builder().url(base() + "/v1/alerts/$id").delete(), alertHttp)

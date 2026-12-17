@@ -104,7 +104,7 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
                 SettingsTab("API keys") { ApiKeysSection(onMessage); Column { extra() } },
                 SettingsTab("Sample session") { SampleSessionSection(onMessage) }
             )
-            SettingsPage.Home -> listOf(SettingsTab("Home base") { HomeBaseSection(onMessage) }, SettingsTab("Problem report") { ProblemReportSection(onMessage) })
+            SettingsPage.Home -> listOf(SettingsTab("Home base") { HomeBaseSection(onMessage) }, SettingsTab("Live link") { LiveShareSection(onMessage) }, SettingsTab("Problem report") { ProblemReportSection(onMessage) })
         }
     }
     CompositionLocalProvider(LocalCollapsibleSections provides false) {

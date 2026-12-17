@@ -23,7 +23,7 @@ fun main(args: Array<String>) {
     }
     val archive = Archive(root)
     // 0.73: safety alert pages, on their own listener (Tailscale Funnel puts only that one on the internet).
-    val alerts = Alerts(File(root, "alerts"), log)
+    val alerts = Alerts(File(root, "alerts"), Live(archive.configDir), log)
     val server = Server(archive, Devices(File(archive.configDir, "devices.json")), Brain(archive, File(archive.configDir, "anthropic.key")), version, log, alerts)
     server.start(port)
     runCatching { alerts.startPublic(arg("--alert-port")?.toIntOrNull() ?: Alerts.LOCAL_PORT) }

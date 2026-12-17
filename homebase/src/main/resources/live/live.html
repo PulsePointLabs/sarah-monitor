@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#02060b">
+<title>Sarah Monitor · live</title>
+<style>
+  :root { --bg:#02060b; --panel:#07111a; --border:#16283a; --grid:#0b1e17; --gridMajor:#123526; --label:#8ca3b8; --dim:#5b6e80; --text:#e6eef5;
+          --hr:#34e37e; --ecg:#3cff8f; --rmssd:#ffd43b; --sdnn:#38c8ff; --pnn50:#e38bff; --load:#ff9f43; --pelvic:#55e4ce; --bp:#ff6b8b; --alarm:#ff4d5e; --warn:#ffc53d; --good:#4ade80; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  #app { height: 100vh; height: 100dvh; display: grid; gap: 8px; padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+         grid-template-columns: repeat(4, 1fr); grid-template-rows: auto 1.3fr 1fr 1fr 1.2fr; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; min-width: 0; }
+  .card .l { position: absolute; top: 8px; left: 12px; font-size: clamp(11px, 1.3vw, 15px); letter-spacing: .08em; text-transform: uppercase; color: var(--label); font-weight: 600; }
+  .card .u { font-size: clamp(11px, 1.3vw, 16px); color: var(--label); margin-top: 2px; }
+  .v { font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; font-size: clamp(30px, 6.5vw, 96px); transition: color .5s, text-shadow .5s; }
+  .big .v { font-size: clamp(56px, 13vw, 200px); }
+  .word .v { font-size: clamp(20px, 3.4vw, 52px); }
+  .gone { opacity: .35; }
+  #bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; font-size: clamp(12px, 1.4vw, 16px); color: var(--label); padding: 0 4px; }
+  #bar b { color: var(--text); font-weight: 700; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); display: inline-block; margin-right: 6px; vertical-align: middle; }
+  .dot.on { background: var(--good); box-shadow: 0 0 10px var(--good); animation: pulse 1.4s infinite; }
+  @keyframes pulse { 50% { opacity: .45; } }
+  #bar .sp { flex: 1; }
+  #bar button { background: transparent; color: var(--label); border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; font: inherit; cursor: pointer; }
+  #hr { grid-column: 1; grid-row: 2; }
+  #ecgc { grid-column: 2 / -1; grid-row: 2; }
+  canvas { width: 100%; height: 100%; display: block; }
+  #trendHr { grid-column: 1 / 3; grid-row: 5; } #trendHrv { grid-column: 3 / -1; grid-row: 5; }
+  #trendHr, #trendHrv, #ecgc { align-items: stretch; justify-content: stretch; }
+  #trendHr canvas, #trendHrv canvas, #ecgc canvas { position: absolute; inset: 0; }
+  #wait { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; background: rgba(2,6,11,.82); font-size: clamp(18px, 2.6vw, 30px); color: var(--label); pointer-events: none; }
+  #wait b { color: var(--text); display: block; font-size: 1.3em; margin-bottom: 8px; }
+  @media (orientation: portrait) {
+    #app { grid-template-columns: repeat(2, 1fr); grid-template-rows: auto 1.2fr 1fr repeat(5, .8fr) 1fr 1fr; overflow-y: auto; height: auto; min-height: 100dvh; }
+    html, body { overflow: auto; }
+    #hr { grid-column: 1; grid-row: 2; } #ecgc { grid-column: 1 / -1; grid-row: 3; }
+    #trendHr { grid-column: 1 / -1; grid-row: auto; min-height: 150px; } #trendHrv { grid-column: 1 / -1; grid-row: auto; min-height: 150px; }
+    .card { min-height: 96px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="bar"><span><span class="dot" id="dot"></span><b id="state">Connecting…</b></span><span id="ago"></span><span id="sess"></span><span class="sp"></span><span id="clock"></span><button id="fs" type="button">Full screen</button></div>
+  <div class="card big" id="hr"><span class="l">Heart rate</span><span class="v" style="color:var(--hr)" data-k="hr">--</span><span class="u">bpm</span></div>
+  <div class="card" id="ecgc"><span class="l" style="z-index:1">ECG</span><canvas id="ecg"></canvas></div>
+  <div class="card"><span class="l">RMSSD</span><span class="v" style="color:var(--rmssd)" data-k="rmssd">--</span><span class="u">ms</span></div>
+  <div class="card"><span class="l">SDNN</span><span class="v" style="color:var(--sdnn)" data-k="sdnn">--</span><span class="u">ms</span></div>
+  <div class="card"><span class="l">pNN50</span><span class="v" style="color:var(--pnn50)" data-k="pnn50">--</span><span class="u">%</span></div>
+  <div class="card"><span class="l">Load</span><span class="v" style="color:var(--load)" data-k="load">--</span><span class="u">of 100</span></div>
+  <div class="card"><span class="l">Stress</span><span class="v" data-k="stress">--</span><span class="u" data-k="stressLevel"></span></div>
+  <div class="card"><span class="l">Breathing</span><span class="v" style="color:var(--sdnn)" data-k="breaths">--</span><span class="u">per min</span></div>
+  <div class="card word"><span class="l">Posture</span><span class="v" data-k="posture">--</span><span class="u" data-k="activity"></span></div>
+  <div class="card word" id="extra"><span class="l" id="extraL">Pelvic</span><span class="v" id="extraV" style="color:var(--pelvic)">--</span><span class="u" id="extraU"></span></div>
+  <div class="card" id="trendHr"><span class="l" style="z-index:1">Heart rate · 30 min</span><canvas id="th"></canvas></div>
+  <div class="card" id="trendHrv"><span class="l" style="z-index:1">RMSSD <span style="color:var(--rmssd)">━</span> · Stress <span style="color:var(--load)">━</span> · 30 min</span><canvas id="tv"></canvas></div>
+</div>
+<div id="wait"><div><b>Waiting for live data</b>The numbers show up here the moment his strap is on and the phone is sending.</div></div>
+<script>
+(() => {
+  const $ = s => document.querySelector(s);
+  const dataUrl = location.pathname.replace(/\/$/, '') + '/data';
+  let lastEcg = 0, trend = [], now = null, fresh = false, receivedAgo = null, gotHistory = false, failures = 0;
+  const ecg = [];               // [phoneMs, µV]
+  let play = null, playAt = 0;  // playback clock: phone ms at performance.now() playAt
+  const LAG = 1600, WINDOW = 6000;
+
+  function fmt(k, v) {
+    if (v == null) return '--';
+    if (k === 'rmssd' || k === 'sdnn') return v.toFixed(v < 100 ? 1 : 0);
+    if (k === 'pnn50' || k === 'breaths') return v.toFixed(1);
+    return String(Math.round(v));
+  }
+  function stressColor(s) { return s == null ? 'var(--text)' : s < 35 ? 'var(--good)' : s < 60 ? 'var(--warn)' : 'var(--alarm)'; }
+  function trendOf(idx) {
+    if (trend.length < 10) return 0;
+    const t = trend[trend.length - 1][0];
+    const avg = (a, b) => { const v = trend.filter(p => t - p[0] >= a && t - p[0] <= b && p[idx] != null).map(p => p[idx]); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null; };
+    const r = avg(0, 15000), e = avg(45000, 60000);
+    return r == null || e == null ? 0 : Math.max(-1, Math.min(1, (r - e) / 10));
+  }
+  function glow(el, color, t) { el.style.textShadow = `0 0 ${18 + Math.abs(t) * 24}px ${color}66`; }
+
+  function render() {
+    const n = now || {};
+    document.querySelectorAll('[data-k]').forEach(el => {
+      const k = el.dataset.k, v = n[k];
+      el.textContent = (typeof v === 'string') ? v : (el.classList.contains('u') ? (v ?? '') : fmt(k, v));
+      el.closest('.card').classList.toggle('gone', v == null && el.classList.contains('v'));
+    });
+    const sEl = document.querySelector('[data-k=stress]'); sEl.style.color = stressColor(n.stress);
+    glow(document.querySelector('[data-k=hr]'), '#34e37e', trendOf(1));
+    glow(document.querySelector('[data-k=rmssd]'), '#ffd43b', trendOf(2));
+    // One extra card: pelvic pressure, else EMG, else blood pressure, else contact.
+    let L = 'Strap', V = n.contact === false ? 'Off skin' : n.contact ? 'On skin' : '--', U = '', C = n.contact === false ? 'var(--alarm)' : 'var(--good)';
+    if (n.pelvic) { L = 'Pelvic pressure'; V = n.pelvic; U = 'above rest'; C = 'var(--pelvic)'; }
+    else if (n.emg != null) { L = 'EMG'; V = n.emg + '%'; U = 'of comfortable hold'; C = 'var(--sdnn)'; }
+    else if (n.bp) { L = 'Blood pressure'; V = n.bp.sys + '/' + n.bp.dia; U = 'mmHg · ' + new Date(n.bp.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); C = 'var(--bp)'; }
+    $('#extraL').textContent = L; $('#extraV').textContent = V; $('#extraU').textContent = U; $('#extraV').style.color = C;
+    $('#dot').classList.toggle('on', fresh);
+    $('#state').textContent = fresh ? 'Live' : (failures > 2 ? 'Can’t reach the monitor' : now ? 'Paused' : 'Waiting');
+    $('#ago').textContent = (!fresh && receivedAgo != null && now) ? 'last data ' + ago(receivedAgo) + ' ago' : '';
+    $('#sess').textContent = n.sessionStart ? 'session ' + ago(Date.now() - n.sessionStart) : '';
+    $('#wait').style.display = (now || failures > 2) ? 'none' : 'flex';
+    drawTrends();
+  }
+  function ago(ms) { const s = Math.max(0, Math.round(ms / 1000)); if (s < 60) return s + ' s'; const m = Math.floor(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
+
+  async function poll() {
+    try {
+      const r = await fetch(dataUrl + '?since=' + lastEcg + (gotHistory ? '' : '&h=1'), { cache: 'no-store' });
+      if (r.status === 404) { failures = 9; $('#state').textContent = 'This link is no longer active'; return; }
+      const d = await r.json();
+      failures = 0;
+      fresh = d.fresh; receivedAgo = d.receivedAt ? d.serverNow - d.receivedAt : null;
+      if (d.now) now = d.now;
+      if (d.trend) { trend = d.trend; gotHistory = true; }
+      else if (d.now && d.fresh && d.now.at && (!trend.length || d.now.at - trend[trend.length - 1][0] >= 1000)) {
+        trend.push([d.now.at, d.now.hr ?? null, d.now.rmssd ?? null, d.now.stress ?? null, d.now.breaths ?? null]);
+        const cut = d.now.at - 30 * 60000; while (trend.length && trend[0][0] < cut) trend.shift();
+      }
+      for (const p of d.ecg) { ecg.push(p); lastEcg = Math.max(lastEcg, p[0]); }
+      while (ecg.length && ecg[0][0] < lastEcg - 15000) ecg.shift();
+    } catch (e) { failures++; }
+    render();
+  }
+  setInterval(poll, 500); poll();
+  setInterval(() => { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }, 1000);
+
+  function fit(c) { const r = c.getBoundingClientRect(), d = devicePixelRatio || 1; if (c.width !== Math.round(r.width * d) || c.height !== Math.round(r.height * d)) { c.width = Math.round(r.width * d); c.height = Math.round(r.height * d); } return d; }
+
+  function drawEcg(ts) {
+    const c = $('#ecg'), d = fit(c), g = c.getContext('2d'), W = c.width, H = c.height;
+    g.clearRect(0, 0, W, H);
+    // Grid like the monitor: minor every 0.2 s, major every 1 s.
+    for (let i = 0; i <= WINDOW / 200; i++) { const x = W - i * W * 200 / WINDOW; g.strokeStyle = i % 5 ? '#0b1e17' : '#123526'; g.lineWidth = d; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
+    for (let y = 0; y <= 8; y++) { g.strokeStyle = y % 4 ? '#0b1e17' : '#123526'; g.beginPath(); g.moveTo(0, y * H / 8); g.lineTo(W, y * H / 8); g.stroke(); }
+    if (ecg.length > 2) {
+      const newest = ecg[ecg.length - 1][0];
+      if (play == null || newest - (play + (ts - playAt)) > 3500 || newest - (play + (ts - playAt)) < 200) { play = newest - LAG; playAt = ts; }
+      const head = play + (ts - playAt), from = head - WINDOW;
+      const pts = ecg.filter(p => p[0] >= from && p[0] <= head);
+      if (pts.length > 2) {
+        const vals = pts.map(p => p[1]).sort((a, b) => a - b);
+        const lo = vals[Math.floor(vals.length * .01)], hi = vals[Math.floor(vals.length * .99)], mid = (lo + hi) / 2, span = Math.max(600, hi - lo) * 1.25;
+        g.strokeStyle = '#3cff8f'; g.lineWidth = 2 * d; g.shadowColor = '#3cff8f'; g.shadowBlur = 8 * d; g.lineJoin = 'round';
+        g.beginPath();
+        pts.forEach((p, i) => { const x = (p[0] - from) / WINDOW * W, y = H / 2 - (p[1] - mid) / span * H; i ? g.lineTo(x, y) : g.moveTo(x, y); });
+        g.stroke(); g.shadowBlur = 0;
+      }
+    }
+    requestAnimationFrame(drawEcg);
+  }
+  requestAnimationFrame(drawEcg);
+
+  function line(g, W, H, pts, idx, lo, hi, color, d) {
+    const t1 = trend.length ? trend[trend.length - 1][0] : Date.now(), t0 = t1 - 30 * 60000;
+    g.strokeStyle = color; g.lineWidth = 2 * d; g.beginPath(); let on = false, lastT = 0;
+    for (const p of pts) {
+      if (p[idx] == null) { on = false; continue; }
+      const x = (p[0] - t0) / (t1 - t0) * W, y = H - 6 * d - (p[idx] - lo) / Math.max(1, hi - lo) * (H - 34 * d);
+      if (!on || p[0] - lastT > 20000) g.moveTo(x, y); else g.lineTo(x, y);
+      on = true; lastT = p[0];
+    }
+    g.stroke();
+  }
+  function range(idx, pad) { const v = trend.map(p => p[idx]).filter(x => x != null); if (!v.length) return [0, 1]; return [Math.min(...v) - pad, Math.max(...v) + pad]; }
+  function axis(g, W, H, lo, hi, d) {
+    g.fillStyle = '#5b6e80'; g.font = `${11 * d}px system-ui`; g.strokeStyle = '#13202e'; g.lineWidth = d;
+    for (let i = 0; i <= 3; i++) { const v = lo + (hi - lo) * i / 3, y = H - 6 * d - i / 3 * (H - 34 * d); g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); g.fillText(Math.round(v), W - 30 * d, y - 3 * d); }
+  }
+  function drawTrends() {
+    { const c = $('#th'), d = fit(c), g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height); const [lo, hi] = range(1, 5); axis(g, c.width, c.height, lo, hi, d); line(g, c.width, c.height, trend, 1, lo, hi, '#34e37e', d); }
+    { const c = $('#tv'), d = fit(c), g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height); const [lo, hi] = range(2, 3); axis(g, c.width, c.height, lo, hi, d);
+      line(g, c.width, c.height, trend, 2, lo, hi, '#ffd43b', d); line(g, c.width, c.height, trend, 3, 0, 100, '#ff9f43aa', d); }
+  }
+  addEventListener('resize', drawTrends);
+
+  $('#fs').onclick = () => { const e = document.documentElement; (document.fullscreenElement ? document.exitFullscreen() : (e.requestFullscreen || e.webkitRequestFullscreen).call(e)).catch?.(() => {}); };
+  // Keep the screen on while it's open, where the browser allows it.
+  async function wake() { try { await navigator.wakeLock?.request('screen'); } catch (e) {} }
+  wake(); document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+})();
+</script>
+</body>
+</html>

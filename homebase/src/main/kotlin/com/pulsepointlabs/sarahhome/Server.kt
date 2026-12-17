@@ -125,6 +125,12 @@ class Server(val archive: Archive, val devices: Devices, val brain: Brain, val v
                 val a = alerts ?: return send(ex, 503, JSONObject().put("error", "alerts off"))
                 send(ex, 200, JSONObject().put("url", a.put(p[1], json(ex), ex.requestHeaders.getFirst("Host"))))
             }
+            // 0.77: the public live dashboard (see Live): one packet a second from the phone; GET just hands back the link.
+            p == listOf("live") && (method == "PUT" || method == "GET") -> {
+                val l = alerts?.live ?: return send(ex, 503, JSONObject().put("error", "live off"))
+                if (method == "PUT") l.put(json(ex))
+                send(ex, 200, JSONObject().put("url", alerts.publicBase(ex.requestHeaders.getFirst("Host")) + "/live/" + l.token))
+            }
             p.size == 2 && p[0] == "alerts" && method == "DELETE" -> send(ex, 200, JSONObject().put("deleted", alerts?.delete(p[1]) ?: false))
             p == listOf("sarah", "chat") && method == "POST" -> {
                 val b = json(ex)

@@ -20,7 +20,7 @@ import java.util.concurrent.Executors
  * no sessions, no chats, no photos, no settings. A link can't be guessed (128 random bits), isn't listed anywhere,
  * and stops working 72 hours after the alert. When he answers before anyone is texted, the phone deletes it.
  */
-class Alerts(private val dir: File, private val log: (String) -> Unit) {
+class Alerts(private val dir: File, val live: Live? = null, private val log: (String) -> Unit) {
     init { dir.mkdirs() }
 
     private fun file(token: String): File? = if (TOKEN.matches(token)) File(dir, "$token.json") else null
@@ -50,7 +50,7 @@ class Alerts(private val dir: File, private val log: (String) -> Unit) {
     }
 
     /** config/alerts.json {"publicBase": "https://…"} wins; otherwise this PC's tailnet name on the Funnel port. */
-    private fun publicBase(host: String?): String {
+    fun publicBase(host: String?): String {
         runCatching { JSONObject(File(dir.parentFile, "config/alerts.json").readText()).optString("publicBase") }.getOrNull()
             ?.trimEnd('/')?.takeIf { it.startsWith("https://") }?.let { return it }
         val h = host.orEmpty().substringBefore(':').ifBlank { "localhost" }
@@ -73,6 +73,8 @@ class Alerts(private val dir: File, private val log: (String) -> Unit) {
     private fun route(ex: HttpExchange) {
         if (ex.requestMethod != "GET" && ex.requestMethod != "HEAD") return text(ex, 405, "Not allowed.", "text/plain")
         val parts = ex.requestURI.rawPath.trim('/').split('/')
+        // 0.77: the live dashboard, /live/<token> and /live/<token>/data.
+        if (parts.firstOrNull() == "live") return liveRoute(ex, parts)
         if (parts.size !in 2..3 || parts[0] != "a" || !TOKEN.matches(parts[1]) || (parts.size == 3 && parts[2] != "data")) return text(ex, 404, "Not found.", "text/plain")
         val a = read(parts[1])
         if (parts.size == 3) return if (a == null) text(ex, 410, "{\"ended\":true}", "application/json") else text(ex, 200, a.toString(), "application/json; charset=utf-8")
@@ -80,6 +82,16 @@ class Alerts(private val dir: File, private val log: (String) -> Unit) {
         val page = javaClass.getResourceAsStream("/alert/alert.html")!!.use { String(it.readBytes(), Charsets.UTF_8) }
         // The first look is in the page itself (no wait for the first refresh); JSON is escaped for a <script> block.
         text(ex, 200, page.replace("/*ALERT_DATA*/null", a.toString().replace("</", "<\\/")), "text/html; charset=utf-8")
+    }
+
+    private fun liveRoute(ex: HttpExchange, parts: List<String>) {
+        val l = live ?: return text(ex, 404, "Not found.", "text/plain")
+        if (parts.size !in 2..3 || parts[1] != l.token || (parts.size == 3 && parts[2] != "data")) return text(ex, 404, "Not found.", "text/plain")
+        if (parts.size == 3) {
+            val q = ex.requestURI.rawQuery.orEmpty().split('&').mapNotNull { it.split('=', limit = 2).takeIf { p -> p.size == 2 }?.let { p -> p[0] to p[1] } }.toMap()
+            return text(ex, 200, l.data(q["since"]?.toLongOrNull() ?: 0L, q["h"] == "1").toString(), "application/json; charset=utf-8")
+        }
+        text(ex, 200, javaClass.getResourceAsStream("/live/live.html")!!.use { String(it.readBytes(), Charsets.UTF_8) }, "text/html; charset=utf-8")
     }
 
     private fun text(ex: HttpExchange, code: Int, body: String, type: String) {

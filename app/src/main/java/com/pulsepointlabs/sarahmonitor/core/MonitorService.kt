@@ -75,6 +75,8 @@ class MonitorService : Service() {
         // Health Connect, new readings are picked up here every 2 minutes (BP from Omron Connect likewise).
         // 0.73: his heart rate, HRV and breathing go into Health Connect for the apps he lets read it.
         com.pulsepointlabs.sarahmonitor.health.HealthShare.start(this, scope, MonitorHub.recorder.dao)
+        // 0.77: the public live dashboard (one packet a second to the home base while the strap is live).
+        com.pulsepointlabs.sarahmonitor.home.LiveShare.start(this, scope)
         scope.launch {
             val health = HealthConnectImporter(this@MonitorService)
             while (isActive) {
