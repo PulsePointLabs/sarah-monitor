@@ -149,7 +149,9 @@ object DiagLog {
             "heartbeat beep" to "on=${A.beepEnabled.value} only while recording=${A.beepOnlyRecording.value}",
             "stress voice" to "announce=${StressVoiceSettings.announce.value} coaching=${StressVoiceSettings.relax.value}",
             "call or voice chat now" to (com.pulsepointlabs.sarahmonitor.audio.OtherAudio.busy.value ?: "none"),
-            "recording" to (runCatching { MonitorHub.session.value != null }.getOrDefault(false)).toString()
+            "recording" to (runCatching { MonitorHub.session.value != null }.getOrDefault(false)).toString(),
+            "safety watch" to "on=${com.pulsepointlabs.sarahmonitor.safety.SafetySettings.enabled.value} people=${com.pulsepointlabs.sarahmonitor.safety.SafetySettings.contacts.value.size} watching=${com.pulsepointlabs.sarahmonitor.safety.SafetyWatch.watchingNow()} " +
+                com.pulsepointlabs.sarahmonitor.safety.SafetyNeeds.line(com.pulsepointlabs.sarahmonitor.safety.SafetyNeeds.state(c))
         )
     }.getOrDefault(listOf("settings" to "couldn't read"))
 }

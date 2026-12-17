@@ -389,7 +389,9 @@ class OverlayManager(private val base: Context) {
         val display = OverlayDisplay.targetDisplayId(base)
         OverlaySettings.setProfile(OverlayProfile.forDisplay(display))
         val requested = OverlaySettings.showing.value
-        val hidden = (OverlaySettings.appInFront.value && !OverlaySettings.previewing.value) || OverlaySettings.lent.value
+        // 0.76.7: a safety check on screen clears every overlay (one sat over the "I'm okay" button, Dec 17 test).
+        val safetyUp = com.pulsepointlabs.sarahmonitor.safety.SafetyAlarm.state.value != null
+        val hidden = (OverlaySettings.appInFront.value && !OverlaySettings.previewing.value) || OverlaySettings.lent.value || safetyUp
         // 0.65: the Pelvic and EMG overlays wait for their sensor to be connected and in.
         val waiting = requested.filter { com.pulsepointlabs.sarahmonitor.core.SensorInUse.waiting(it) }
         val enabled = (if (hidden) emptySet() else requested - waiting.toSet()).toList()
@@ -400,6 +402,7 @@ class OverlayManager(private val base: Context) {
             !OverlaySettings.on.value -> "Not floating: overlays are switched off for $screen."
             requested.isEmpty() && OverlaySettings.othersHidden.value -> "Not floating: hidden with a long-press on ＋. Long-press it again."
             requested.isEmpty() -> "Not floating: no readings are picked for $screen."
+            safetyUp -> "Stepped aside while a safety check is on screen."
             OverlaySettings.lent.value -> "Stepped aside while the camera or photo picker is open."
             hidden -> "Hidden while Sarah Monitor is the active window. Click into another app and they're back."
             enabled.isEmpty() -> "Not floating: " + waiting.joinToString(" and ") { it.label } + " waits for its sensor to be connected and in."

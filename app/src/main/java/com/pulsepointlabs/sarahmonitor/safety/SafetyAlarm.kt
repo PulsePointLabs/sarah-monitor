@@ -152,7 +152,12 @@ object SafetyAlarm {
                 description = "A possible fall or dangerous heart rhythm: asks if you're okay before texting your people"
                 setSound(null, null); enableVibration(false); lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
             })
+        SafetyNeeds.logIfChanged(app, "app start")
     }
+
+    /** 0.76.7: the last live page published (a practice run's too), so he can open it and see what his people get. */
+    private val _lastPage = MutableStateFlow<String?>(null)
+    val lastPage: StateFlow<String?> = _lastPage
 
     private fun prefs() = app.getSharedPreferences("sarahmonitor_safety_log", Context.MODE_PRIVATE)
     val active: Boolean get() = _state.value?.phase.let { it == Phase.Asking || it == Phase.Sending }
@@ -185,9 +190,10 @@ object SafetyAlarm {
         job?.cancel()
         job = scope.launch {
             notifyAsking(inc)
+            bringUp()
             launch { fetchLocation()?.let { l -> update { it.copy(location = l) } } }
             // 0.75.1: a practice run publishes a real page too (marked practice), so the link shows in what would be sent.
-            launch { publishPage(inc.id)?.let { url -> update { it.copy(pageUrl = url) } } }
+            launch { publishPage(inc.id)?.let { url -> _lastPage.value = url; update { it.copy(pageUrl = url) } } }
             // 0.75: Sarah's note for whoever helps him; the page picks it up as soon as it's written.
             launch {
                 writeNote(e)?.let { n ->
@@ -227,10 +233,9 @@ object SafetyAlarm {
         if (_state.value?.phase != Phase.Asking) return false
         // Her own prompt leaking into the microphone must never answer for him.
         if (saidAtMs < sarahDoneAt + 400L) { DiagLog.add("safety", "ignored speech during her prompt", "text" to text.take(40)); return false }
-        val t = " " + text.lowercase().replace('’', '\'').replace(Regex("[^a-z' ]"), " ").replace(Regex("\\s+"), " ").trim() + " "
-        return when {
-            HELP.containsMatchIn(t) -> { sendNow("he asked for help (voice)"); true }
-            OK.containsMatchIn(t) -> { imOk("voice"); true }
+        return when (answer(text)) {
+            "help" -> { sendNow("he asked for help (voice)"); true }
+            "ok" -> { imOk("voice"); true }
             else -> false
         }
     }
@@ -245,7 +250,8 @@ object SafetyAlarm {
                 _state.value = inc.copy(phase = if (inc.practice) Phase.PracticeDone else Phase.Cancelled, outcome = outcome, okAt = System.currentTimeMillis())
                 DiagLog.add("safety", "cancelled", "kind" to inc.event.kind.name, "how" to how, "practice" to inc.practice)
                 addLog(inc.event.kind.title + if (inc.practice) " (practice)" else "", outcome)
-                scope.launch { deletePage(inc.id); speak("Okay. Glad you're alright. I didn't text anyone.") }
+                // A practice page stays up (it expires on its own) so he can open it and see what they'd get.
+                scope.launch { if (!inc.practice) { deletePage(inc.id); if (_lastPage.value == inc.pageUrl) _lastPage.value = null }; speak("Okay. Glad you're alright. I didn't text anyone.") }
             }
             Phase.Sent -> allClear(how)
             else -> Unit
@@ -282,7 +288,7 @@ object SafetyAlarm {
             _state.value = cur.copy(phase = Phase.PracticeDone, messagePreview = text,
                 outcome = if (contacts.isEmpty()) "Practice: nobody is on your list yet, so this would have gone to no one. Nothing was sent."
                     else "Practice: this would have gone to ${contacts.joinToString(", ") { it.name }}. Nothing was sent.")
-            addLog("Practice run", "Countdown ran out; nothing was sent")
+            addLog("Practice run", (if (why == "no answer") "Countdown ran out" else "Send help now") + "; nothing was sent")
             cancelNotification()
             speak(if (contacts.isEmpty()) "That was the practice. Nobody's on your list yet, so nothing would have gone out." else "That was the practice. I'd have texted ${contacts.size} ${if (contacts.size == 1) "person" else "people"} just now. Nothing was sent.")
             return
@@ -324,7 +330,7 @@ object SafetyAlarm {
             l != null -> "$n's phone is at the map link below$within."
             else -> "The phone couldn't get a location."
         }
-        val answered = if (why.startsWith("he asked")) "$n asked for help." else "$n didn't answer a spoken check for ${SafetySettings.countdownSec.value} seconds."
+        val answered = if (why.startsWith("he asked") || why.startsWith("he tapped")) "$n asked for help." else "$n didn't answer a spoken check for ${SafetySettings.countdownSec.value} seconds."
         val call = if (l != null) "If you can't reach $n, call 911 and give them this address." else "If you can't reach $n, call 911."
         val live = inc.pageUrl?.let { " Live heart rate and what $n told Sarah: $it" } ?: ""
         val map = l?.let { " Map: ${it.mapsLink()}" } ?: ""
@@ -522,8 +528,17 @@ object SafetyAlarm {
         val said = com.pulsepointlabs.sarahmonitor.response.SarahMemory.between(e.atMs - 3 * 3_600_000L, now).filter { it.who == "ben" }.map { it.t to it.text }
         val picked = SafetyNote.candidates(said)
         if (picked.isEmpty()) return@runCatching null
-        val out = com.pulsepointlabs.sarahmonitor.core.ClaudeText.ask(SafetyNote.SYSTEM, SafetyNote.prompt(SafetySettings.name.value, e.kind.title, ::clock, picked), maxTokens = 400)
-        SafetyNote.accept(out).also { DiagLog.add("safety", "note", "lines" to picked.size, "written" to (it != null)) }
+        val prompt = SafetyNote.prompt(SafetySettings.name.value, e.kind.title, ::clock, picked)
+        // 0.76.7: the home base writes it (the Anthropic key lives on the PC; the phone has none, so every note
+        // before this came back empty: Dec 17 12:29 AM practice, "written=false"). The phone tries only if the PC can't.
+        val pc = runCatching { com.pulsepointlabs.sarahmonitor.home.HomeBase.plainText(SafetyNote.SYSTEM, prompt, 400) }
+        val out = pc.getOrNull() ?: com.pulsepointlabs.sarahmonitor.core.ClaudeText.ask(SafetyNote.SYSTEM, prompt, maxTokens = 400)
+        val why = when {
+            out == null -> "no reply (home base: ${pc.exceptionOrNull()?.message?.take(60) ?: "none"}; phone: ${com.pulsepointlabs.sarahmonitor.core.ClaudeText.lastProblem})"
+            SafetyNote.accept(out) == null -> "written but screened out"
+            else -> null
+        }
+        SafetyNote.accept(out).also { DiagLog.add("safety", "note", "lines" to picked.size, "written" to (it != null), "by" to if (pc.getOrNull() != null) "home base" else "phone", "problem" to why) }
     }.getOrNull()
 
     // ---- sound, voice, notification ----------------------------------------------------------------------
@@ -565,6 +580,18 @@ object SafetyAlarm {
             val pattern = longArrayOf(0, 600, 400, 600, 400, 1200, 800)
             if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(pattern, 0)) else @Suppress("DEPRECATION") v.vibrate(pattern, 0)
         }
+    }
+
+    /**
+     * 0.76.7: the check comes up on screen by itself. The full-screen notification alone depends on a permission
+     * Android can take back (he kept having to turn it on again), and the check was hidden while the app sat in
+     * picture-in-picture. With "Appear on top" allowed, Android lets the app open its screen from the background.
+     */
+    private fun bringUp() {
+        runCatching {
+            app.startActivity(Intent(app, MainActivity::class.java).setAction(ACTION_SHOW)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        }.onFailure { DiagLog.add("safety", "check not brought up", "why" to (it.message?.take(80) ?: it.javaClass.simpleName)) }
     }
 
     private fun openIntent(): PendingIntent = PendingIntent.getActivity(app, 7100,
@@ -626,8 +653,21 @@ object SafetyAlarm {
     private fun clock(ms: Long) = SimpleDateFormat("h:mm a", Locale.US).format(Date(ms))
     private fun feet(m: Float) = Math.round(m * 3.28084f / 10f) * 10
 
+    private val DONT = Regex(" (?:don't|dont|do not) (?:text|send|call|tell) ")
     private val HELP = Regex(" (?:help|send it|send them|send now|text them|call (?:them|someone|911)|not okay|not ok|not fine|not alright|i'm hurt|i am hurt|can't get up|cannot get up) ")
-    private val OK = Regex(" (?:i'm okay|i am okay|i'm ok|im ok|im okay|i'm fine|im fine|i'm good|i'm alright|i'm all right|okay|ok|fine|false alarm|cancel|don't text|don't send|i'm here) ")
+    /**
+     * 0.76.7: only him saying he's okay counts. A bare "okay", "ok" or "fine" used to cancel the check, so a line in
+     * the movie he's watching, or anyone in the room, could call off a real alert.
+     */
+    private val OK = Regex(" (?:i'm okay|i am okay|i'm ok|i am ok|im ok|im okay|i'm fine|i am fine|im fine|i'm good|im good|i'm alright|i'm all right|im alright|i am alright|false alarm|cancel the alert|cancel it|don't text|don't send|do not text|do not send|i'm here) ")
+
+    /** Answer words, for tests. Pure. */
+    fun answer(text: String): String? {
+        // Digits stay: "call 911" lost its 911 here before 0.76.7 and never asked for help.
+        val t = " " + text.lowercase().replace('’', '\'').replace(Regex("[^a-z0-9' ]"), " ").replace(Regex("\\s+"), " ").trim() + " "
+        // "Don't text them" holds "text them": the don't comes first, or it would send the very texts he's stopping.
+        return when { DONT.containsMatchIn(t) -> "ok"; HELP.containsMatchIn(t) -> "help"; OK.containsMatchIn(t) -> "ok"; else -> null }
+    }
 
     const val CHANNEL = "safety_check"
     const val NOTIFICATION_ID = 7100

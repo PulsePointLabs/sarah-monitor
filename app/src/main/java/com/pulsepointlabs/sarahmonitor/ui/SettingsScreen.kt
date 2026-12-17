@@ -95,14 +95,8 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
             SettingsPage.Devices -> deviceSections(onHealthConnect, onCsvImport, onMessage).zip(listOf("Polar H10", "CIVET", "Omron cuff", "EMG", "Glucose"))
                 .map { (sec, name) -> SettingsTab(name) { sec.content() } } +
                 SettingsTab("Howl e-stim") { com.pulsepointlabs.sarahmonitor.howl.HowlSettingsSection() }
-            SettingsPage.Safety -> listOf(
-                SettingsTab("Safety watch") {
-                    com.pulsepointlabs.sarahmonitor.safety.SafetyWatchSection()
-                    com.pulsepointlabs.sarahmonitor.safety.SafetyPeopleSection()
-                    com.pulsepointlabs.sarahmonitor.safety.SafetyCheckSection()
-                },
-                SettingsTab("Recent checks") { com.pulsepointlabs.sarahmonitor.safety.SafetyHistorySection() }
-            )
+            // 0.76.7: one page, one place (the Quick controls switch and the separate Recent checks tab are gone).
+            SettingsPage.Safety -> listOf(SettingsTab("Safety watch") { com.pulsepointlabs.sarahmonitor.safety.SafetyPage() })
             SettingsPage.Recording -> listOf(
                 SettingsTab("Dictation") { VoiceSection(onMessage) },
                 SettingsTab("OBS") { ObsSection() },
@@ -386,7 +380,6 @@ private fun QuickControls() {
     val relax by com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.relax.collectAsState()
     val coach by com.pulsepointlabs.sarahmonitor.response.ResponseSettings.coachOn.collectAsState()
     val handsFree by com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.enabled.collectAsState()
-    val safety by com.pulsepointlabs.sarahmonitor.safety.SafetySettings.enabled.collectAsState()
     val I = androidx.compose.material.icons.Icons.Default
     val pink = Color(0xFFFF7AB6)
     data class Q(val icon: androidx.compose.ui.graphics.vector.ImageVector, val color: Color, val label: String, val detail: String, val on: Boolean, val set: (Boolean) -> Unit)
@@ -397,11 +390,7 @@ private fun QuickControls() {
         Q(I.RecordVoiceOver, pink, "Sarah live", "She talks you through sexual sessions", coach) { com.pulsepointlabs.sarahmonitor.response.ResponseSettings.setCoachOn(it) },
         Q(I.Hearing, MonitorColors.sdnn, "Hands-free Sarah", "Say \"Sarah, …\" to log or ask", handsFree) { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setEnabled(it) },
         Q(I.Campaign, StressColor, "Stress updates", "Sarah says when stress rises or eases", announce) { com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setAnnounce(it) },
-        Q(I.SelfImprovement, StressColor, "Relaxation cues", "A calm cue when stress stays high", relax) { com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setRelax(it) },
-        Q(I.HealthAndSafety, Color(0xFFFF4D5E), "Safety watch", if (safety) "Watching for falls and dangerous rhythms" else "Set up on the Safety page", safety) {
-            if (!it) com.pulsepointlabs.sarahmonitor.safety.SafetySettings.setEnabled(false)
-            else if (com.pulsepointlabs.sarahmonitor.safety.SafetySettings.contacts.value.isNotEmpty() && com.pulsepointlabs.sarahmonitor.safety.SafetyAlarm.smsAllowed(context)) com.pulsepointlabs.sarahmonitor.safety.SafetySettings.setEnabled(true)
-        }
+        Q(I.SelfImprovement, StressColor, "Relaxation cues", "A calm cue when stress stays high", relax) { com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setRelax(it) }
     )
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
         val cols = (maxWidth / 300.dp).toInt().coerceIn(1, 4)

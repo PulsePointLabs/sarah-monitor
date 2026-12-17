@@ -362,7 +362,9 @@ class MainActivity : ComponentActivity() {
     private fun askHealthShareOnce() {
         val prefs = getSharedPreferences("sarahmonitor_health_share", MODE_PRIVATE)
         val v = runCatching { packageManager.getPackageInfo(packageName, 0).longVersionCode }.getOrDefault(0L)
-        if (prefs.getLong("asked_version", -1L) == v || !healthImporter.available()) return
+        // 0.76.7: once ever, not once per version: it came back after every update (Dec 17, "I keep having to toggle
+        // this permission every time I open the app"). Health Connect access stays one tap away on Devices.
+        if (prefs.getLong("asked_version", -1L) != -1L || !healthImporter.available()) return
         kotlinx.coroutines.MainScope().launch {
             val granted = runCatching { androidx.health.connect.client.HealthConnectClient.getOrCreate(this@MainActivity).permissionController.getGrantedPermissions() }.getOrNull() ?: return@launch
             prefs.edit().putLong("asked_version", v).apply()

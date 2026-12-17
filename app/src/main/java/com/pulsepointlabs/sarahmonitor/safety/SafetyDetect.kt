@@ -21,7 +21,8 @@ import kotlin.math.sqrt
  *
  * What it can't do, said plainly: one chest lead can't read QRS shape, so it can't tell VT from SVT, or catch a
  * short run of wide beats. A fast rhythm only counts when it's regular (an irregular one is usually the strap
- * counting T waves twice). It doesn't catch a fall out of bed (no change of posture) or a slow slump to the floor.
+ * counting T waves twice). It doesn't catch a slow slump to the floor (no hit). 0.76.7: a fall from lying or sitting
+ * counts, and so does one where he moves afterward.
  */
 enum class SafetyKind(val title: String, val spoken: String, val textLine: String) {
     Fall("Possible hard fall", "what looked like a hard fall", "possible hard fall"),
@@ -112,35 +113,53 @@ class SafetyDetector(
 
     private class FallCandidate(val impactMs: Long, val dropped: Boolean, val dropMs: Long, val peakMg: Double)
 
-    /** Checked on each heart packet: a candidate impact is judged once the 15 s after it have been seen. */
+    /**
+     * Checked on each heart packet: a candidate impact is judged once the [FALL_OBSERVE_END_MS] after it have been seen
+     * (45 s, so it can see whether he got back up).
+     *
+     * 0.76.7: a hard hit with the strap still on his chest is enough to ask. Dec 16, 1:32 PM: lying still on his
+     * right side, then about 25 s of violent movement with a 2.85 g hit, then lying still again, heart beating and
+     * strap on skin throughout. The 0.73 rule threw it out ("hard jolt while already reclined or lying") because it
+     * only counted a fall that started upright, ended lying, and lay still afterward. That misses a fall out of bed
+     * or off the couch, a fall from sitting, and a fall where he's hurt and moving. Sarah's spoken check is what
+     * keeps a false alarm from texting anyone, so the detector no longer tries to be sure he fell.
+     * It stands down only when: the strap came off (contact lost or no heart rate after: a dropped strap), he was
+     * clearly busy before AND kept going after (a workout, sex, horseplay: hard movement both sides of the hit), or
+     * half a minute later he's upright and moving about (on his feet: 542 h of his recordings had five such bumps).
+     */
     private fun fallCheck(now: Long): SafetyEvent? {
         val c = pendingFall ?: return null
         if (now < c.impactMs + FALL_OBSERVE_END_MS) return null
         pendingFall = null
         fun miss(why: String): SafetyEvent? { nearMiss(c.impactMs, "fall", why); return null }
-        val pre = acc.filter { it.ms in (c.impactMs - 4_000L)..(c.impactMs - 1_500L) }
+        // Before: 40 to 10 s ahead of the hit (a fall's own scramble starts seconds before the impact).
+        val pre = acc.filter { it.ms in (c.impactMs - 40_000L)..(c.impactMs - 10_000L) }
         val post = acc.filter { it.ms in (c.impactMs + FALL_OBSERVE_START_MS)..(c.impactMs + FALL_OBSERVE_END_MS) }
-        if (pre.size < 25 || post.size < 150) return miss("not enough motion data around it")
-        val preIncline = Postures.read(meanVec(pre), back, right).inclineDeg
-        val postRead = Postures.read(meanVec(post), back, right)
-        // A drop with no slam has to start from sitting or standing (it's a fall to the floor, not lying back).
-        if (!c.dropped && preIncline > SLAM_UPRIGHT_MAX_DEG) return miss("hard jolt while already reclined or lying")
-        if (postRead.inclineDeg < FALL_LYING_MIN_DEG) return miss("ended up upright (${postRead.inclineDeg.toInt()}°)")
-        if (postRead.inclineDeg - preIncline < FALL_TURN_MIN_DEG) return miss("posture barely changed")
-        val moving = dynamicMg(post)
-        if (moving > FALL_STILL_MAX_MG) return miss("moving around afterward (${moving.toInt()} mg)")
-        // The strap stayed on him: contact on every packet from 10 s before to the end, and his heart kept beating.
+        val settled = acc.filter { it.ms in (c.impactMs + FALL_SETTLED_FROM_MS)..(c.impactMs + FALL_OBSERVE_END_MS) }
+        if (post.size < 300 || settled.size < 150) return miss("not enough motion data after it")
+        // The strap stayed on him: skin contact on every packet from 10 s before to the end, and it kept reading a
+        // heart rate. (Not the RR filter's verdict: it throws out most beats while he's thrashing, Dec 16 1:32 PM.)
         val around = packets.filter { it.ms in (c.impactMs - 10_000L)..(c.impactMs + FALL_OBSERVE_END_MS) }
-        if (around.size < 15) return miss("heart packets missing around it")
+        if (around.size < 30) return miss("heart packets missing around it")
         if (around.any { it.contact != true }) return miss("strap lost skin contact (dropped or pulled off)")
         val after = packets.filter { it.ms in (c.impactMs + 2_000L)..(c.impactMs + FALL_OBSERVE_END_MS) }
-        val beatsAfter = after.sumOf { p -> p.accepted.count { it } }
-        if (beatsAfter < 8) return miss("no clean heartbeat on the strap afterward")
-        if (!cleanBefore(c.impactMs - 2_000L)) return miss("signal wasn't clean before it")
+        if (after.count { it.bpm in 25..230 } < after.size * 0.8) return miss("no heart rate on the strap afterward (strap off)")
+        val end = Postures.read(meanVec(settled), back, right)
+        val endMoving = dynamicMg(settled)
+        val busyBefore = if (pre.size >= 200) dynamicMg(pre) else 0.0
+        val busyAfter = dynamicMg(post)
+        if (busyBefore > FALL_CARRY_ON_MG && busyAfter > FALL_CARRY_ON_MG && endMoving > FALL_STILL_MAX_MG)
+            return miss("busy before and kept going after (${busyBefore.toInt()} then ${busyAfter.toInt()} mg)")
+        // Where he ended up, half a minute on: back on his feet and moving about is not someone who's down.
+        if (end.inclineDeg < Postures.UPRIGHT_MAX_DEG && endMoving > FALL_STILL_MAX_MG)
+            return miss("back upright and moving afterward (${end.inclineDeg.toInt()}°, ${endMoving.toInt()} mg)")
+        val preRead = acc.filter { it.ms in (c.impactMs - 14_000L)..(c.impactMs - 10_000L) }.takeIf { it.size >= 25 }?.let { Postures.read(meanVec(it), back, right) }
         val hr = after.lastOrNull()?.bpm
-        val how = if (c.dropped) "a ${c.dropMs} ms drop, then an impact" else "a hard impact from upright"
+        val how = if (c.dropped) "a ${c.dropMs} ms drop, then a hit" else "a hard hit"
+        val from = preRead?.let { "${it.posture.label.lowercase()} (${it.inclineDeg.toInt()}°)" } ?: "unknown"
+        val stillness = if (endMoving <= FALL_STILL_MAX_MG) "still" else "moving (${endMoving.toInt()} mg)"
         return SafetyEvent(SafetyKind.Fall, c.impactMs, now, hr,
-            "$how (${"%.1f".format(c.peakMg / 1000)} g or more), trunk from ${preIncline.toInt()}° to ${postRead.inclineDeg.toInt()}° (${postRead.posture.label.lowercase()}), still afterward, strap on with a heartbeat")
+            "$how (${"%.1f".format(c.peakMg / 1000)} g or more), from $from; 30 s later ${end.posture.label.lowercase()} (${end.inclineDeg.toInt()}°) and $stillness; strap on with a heart rate")
     }
 
     // ---- heart ---------------------------------------------------------------------------------------------
@@ -367,10 +386,14 @@ class SafetyDetector(
         const val IMPACT_AFTER_DROP_MS = 1_000L
         const val SLAM_UPRIGHT_MAX_DEG = 35.0
         const val FALL_OBSERVE_START_MS = 3_000L
-        const val FALL_OBSERVE_END_MS = 15_000L
+        const val FALL_OBSERVE_END_MS = 45_000L
+        /** Where he ended up: the last 15 s of the 45 s after the hit. */
+        const val FALL_SETTLED_FROM_MS = 30_000L
         const val FALL_LYING_MIN_DEG = 60.0
         const val FALL_TURN_MIN_DEG = 35.0
         const val FALL_STILL_MAX_MG = 60.0
+        /** Hard, ongoing movement (vigorous effort is 200+ mg in his recordings): busy both sides of a hit = carrying on. */
+        const val FALL_CARRY_ON_MG = 200.0
 
         // Heart.
         const val NO_BEAT_MS = 8_000L
@@ -387,7 +410,7 @@ class SafetyDetector(
         const val FLAT_FRACTION = 0.35
         const val MIN_GOOD_ECG_UV = 300.0
         const val FAST_MS = 30_000L
-        const val FAST_BPM = 180.0
+        const val FAST_BPM = 160.0
         const val REST_MAX_MG = 40.0
         const val SLOW_MS = 20_000L
         const val SLOW_BPM = 30.0

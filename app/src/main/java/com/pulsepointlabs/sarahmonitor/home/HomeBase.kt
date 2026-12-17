@@ -455,6 +455,18 @@ object HomeBase {
     /** 0.73: quick calls for a safety alert: it must never hold up the texts. */
     private val alertHttp = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).writeTimeout(8, TimeUnit.SECONDS).build()
 
+    /**
+     * 0.76.7: one plain Claude call on the PC (no tools, no data of his beyond what's sent). Null when it couldn't
+     * write anything; throws when the home base isn't paired or can't be reached.
+     */
+    suspend fun plainText(system: String, user: String, maxTokens: Long): String? = withContext(Dispatchers.IO) {
+        if (!paired) error("not paired")
+        val body = JSONObject().put("system", system).put("user", user).put("maxTokens", maxTokens)
+        val r = JSONObject(call(Request.Builder().url(base() + "/v1/text").post(body.toString().toRequestBody(JSON)), alertHttpLong))
+        if (r.isNull("text")) error(r.optString("problem").ifBlank { "no text" }.take(80)) else r.getString("text")
+    }
+    private val alertHttpLong = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS).writeTimeout(8, TimeUnit.SECONDS).build()
+
     /** 0.73: create or update a safety alert's live page on the home base; returns the link his contacts open. */
     suspend fun putAlert(id: String, packet: JSONObject): String? = withContext(Dispatchers.IO) {
         if (!paired) return@withContext null

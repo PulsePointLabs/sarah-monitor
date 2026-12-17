@@ -92,7 +92,7 @@ class SafetyDetectorTest {
         val s = Sim()
         s.baseline()
         s.fall { onBack }
-        s.run(20_000L)
+        s.run(50_000L)
         assertEquals(s.d.nearMisses.toString(), listOf(SafetyKind.Fall), s.fired.map { it.kind })
         assertTrue(s.fired.single().evidence.contains("drop"))
     }
@@ -104,7 +104,7 @@ class SafetyDetectorTest {
         s.fall { onBack }
         s.contact = false
         s.beatEveryMs = { null }
-        s.run(30_000L)
+        s.run(60_000L)
         assertTrue(s.fired.isEmpty())
     }
 
@@ -112,17 +112,32 @@ class SafetyDetectorTest {
         val s = Sim()
         s.baseline()
         s.fall { dt -> if (dt < 2_500L) onBack else Triple(-1000 + (sin(dt / 80.0) * 150).toInt(), 0, 0) }
-        s.run(20_000L)
-        assertTrue(s.fired.isEmpty())
+        s.run(50_000L)
+        assertTrue(s.d.nearMisses.toString(), s.fired.isEmpty())
     }
 
-    @Test fun movingAroundOnTheFloorAfterIsNotAnAlert() {
-        // Awake and moving after a stumble: he can call for himself, and he's clearly not out.
+    @Test fun hurtAndMovingOnTheFloorStillAsks() {
+        // 0.76.7: down and moving (hurt, trying to get up) is exactly when he needs the check. Sarah's question is the
+        // false-alarm guard: he answers "I'm okay" and nobody is texted.
         val s = Sim()
         s.baseline()
         s.fall { dt -> Triple((sin(dt / 60.0) * 250).toInt(), (sin(dt / 90.0) * 200).toInt(), 1000) }
-        s.run(20_000L)
-        assertTrue(s.fired.isEmpty())
+        s.run(50_000L)
+        assertEquals(s.d.nearMisses.toString(), listOf(SafetyKind.Fall), s.fired.map { it.kind })
+    }
+
+    @Test fun aHardHitFromLyingFires() {
+        // Dec 16, 1:32 PM shape: lying still on his right side, a hard hit at the strap's ceiling with no free fall,
+        // then lying on his right side again. The 0.73 rule threw this out ("already reclined or lying").
+        val s = Sim()
+        s.accel = { Triple(-280, 980, -150) }
+        s.baseline()
+        val start = s.t
+        s.accel = { now -> val dt = now - start
+            when { dt < 120 -> Triple(-2000, 1900, 2000); dt < 20_000 -> Triple(-870 + (sin(dt / 50.0) * 300).toInt(), 215, 0); else -> Triple(-350, 940, -220) } }
+        s.run(50_000L)
+        assertEquals(s.d.nearMisses.toString(), listOf(SafetyKind.Fall), s.fired.map { it.kind })
+        assertTrue(s.fired.single().evidence, s.fired.single().evidence.contains("right side"))
     }
 
     @Test fun lyingBackHardOnABedFromSittingNeedsTheDrop() {
@@ -131,7 +146,7 @@ class SafetyDetectorTest {
         s.baseline()
         val start = s.t
         s.accel = { now -> val dt = now - start; if (dt < 120) Triple(-1400, 600, 900) else onBack }
-        s.run(20_000L)
+        s.run(50_000L)
         assertTrue(s.fired.isEmpty())
     }
 
@@ -174,6 +189,16 @@ class SafetyDetectorTest {
         s.accel = { onBack }
         s.baseline()
         s.beatEveryMs = { 300 }
+        s.run(35_000L)
+        assertEquals(listOf(SafetyKind.VeryFast), s.fired.map { it.kind })
+    }
+
+    @Test fun aSlowerVtAt170AtRestFires() {
+        // 0.76.7: VT often runs 150 to 200. The 0.73 floor of 180 missed a regular 170 at rest.
+        val s = Sim()
+        s.accel = { onBack }
+        s.baseline()
+        s.beatEveryMs = { 353 }
         s.run(35_000L)
         assertEquals(listOf(SafetyKind.VeryFast), s.fired.map { it.kind })
     }

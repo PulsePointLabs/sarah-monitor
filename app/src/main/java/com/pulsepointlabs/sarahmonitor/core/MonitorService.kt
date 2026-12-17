@@ -55,7 +55,7 @@ class MonitorService : Service() {
         // 0.53: the listening pill (bottom center) while he talks to Sarah by name.
         listening = com.pulsepointlabs.sarahmonitor.overlay.ListeningOverlay(this, scope).also { it.start() }
         scope.launch {
-            combine(OverlaySettings.showing, OverlaySettings.appInFront, OverlaySettings.previewing, OverlaySettings.lent) { _, _, _, _ -> Unit }.collect { overlays.sync() }
+            combine(OverlaySettings.showing, OverlaySettings.appInFront, OverlaySettings.previewing, OverlaySettings.lent, com.pulsepointlabs.sarahmonitor.safety.SafetyAlarm.state) { _, _, _, _, _ -> Unit }.collect { overlays.sync() }
         }
         scope.launch {
             OverlaySettings.on.collect {

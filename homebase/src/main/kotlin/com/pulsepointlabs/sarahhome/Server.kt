@@ -134,6 +134,14 @@ class Server(val archive: Archive, val devices: Devices, val brain: Brain, val v
                 send(ex, 200, JSONObject().put("text", r.text ?: JSONObject.NULL).put("lookedBack", r.lookedBack).put("problem", r.problem ?: JSONObject.NULL)
                     .put("ms", r.timing.totalMs).put("calls", r.timing.callsMs.size).put("timing", r.timing.line(model)))
             }
+            // 0.76.7: one plain Claude call, no tools and none of his data (the safety alert's note: only the screened
+            // sentences the phone sends). The phone has no Anthropic key, so this is where the note gets written.
+            p == listOf("text") && method == "POST" -> {
+                val b = json(ex)
+                val r = brain.plain(b.getString("system"), b.getString("user"), b.optLong("maxTokens", 400L))
+                log("text · ${if (r.text != null) "written" else "no text: ${r.problem?.take(100)}"}")
+                send(ex, 200, JSONObject().put("text", r.text ?: JSONObject.NULL).put("problem", r.problem ?: JSONObject.NULL))
+            }
             else -> send(ex, 404, JSONObject().put("error", "no such call"))
         }
     }

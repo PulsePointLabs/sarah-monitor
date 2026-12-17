@@ -74,6 +74,25 @@ class Brain(private val archive: Archive, private val keyFile: File) {
 
     data class Reply(val text: String?, val lookedBack: Boolean, val problem: String?, val timing: Timing = Timing())
 
+    /** 0.76.7: one call, no tools, quick model: nothing but [system] and [user] reach Claude. */
+    fun plain(system: String, user: String, maxTokens: Long, model: String = "claude-haiku-5-5"): Reply {
+        val k = key()
+        if (k.isBlank()) return Reply(null, false, "no Anthropic key on the home base")
+        return runCatching {
+            val b = MessageCreateParams.builder()
+                .model(model)
+                .maxTokens(maxOf(maxTokens, 1_000L))
+                .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
+                .systemOfBetaTextBlockParams(listOf(BetaTextBlockParam.builder().text(system).build()))
+                .addUserMessage(user)
+                .thinking(BetaThinkingConfigDisabled.builder().build())
+            val response = client(k).beta().messages().create(b.build(), RequestOptions.builder().timeout(Duration.ofSeconds(20)).build())
+            if (response.stopReason().orElse(null) == BetaStopReason.REFUSAL) return@runCatching Reply(null, false, "declined")
+            val text = response.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString("").trim().ifBlank { null }
+            Reply(text, false, if (text == null) "empty reply" else null)
+        }.getOrElse { Reply(null, false, it.message?.take(160) ?: it.javaClass.simpleName) }
+    }
+
     /** One reply: [system] and [user] as the phone built them; she may look back (up to 3 times) before answering. */
     fun chat(system: String, user: String, model: String, maxTokens: Long, now: Long = System.currentTimeMillis()): Reply {
         val k = key()
