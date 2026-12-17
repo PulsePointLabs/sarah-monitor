@@ -374,7 +374,7 @@ class StressVoice(
             val stop = response.stopReason().orElse(null)
             if (stop == BetaStopReason.REFUSAL || stop == BetaStopReason.MAX_TOKENS) return null
             val text = response.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString(" ").trim().trim('"', '\'')
-            return fit(text)
+            return fit(text)?.let { noReadout(it) }
         }
 
         /** Why her own check-in failed, in plain words (credit, network, timeout). Pure; unit-tested. */
@@ -390,8 +390,17 @@ class StressVoice(
             }
         }
 
-        /** Most words a check-in may run (about three sentences, with room for the telemetry line at the end). */
-        const val MAX_WORDS = 75
+        /** Most words a check-in may run (two short sentences; 0.76.8 cut it from 75, his check-ins ran about 20 s). */
+        const val MAX_WORDS = 50
+
+        private val READOUT = Regex("(?i)\\{(?:hr|rmssd)\\b|\\bmilliseconds?\\b|\\bms\\b|\\b(?:hrv|heart(?:'s| rate)?|pulse)\\b[^.!?]*\\b\\d{2,3}\\b|\\b\\d{2,3}\\b[^.!?]*\\b(?:hrv|heart(?:'s| rate)?|beats|bpm)\\b")
+
+        /**
+         * 0.76.8: drops any sentence that reads out his heart rate or HRV. He asked on Dec 13 and Dec 16 to stop hearing
+         * them, and the prompt alone didn't hold (Dec 16 11:01 and 11:06 PM still ended on them). Null when nothing is
+         * left (the built-in line is said instead). Pure; unit-tested.
+         */
+        fun noReadout(text: String): String? = Sentences.split(text).filterNot { READOUT.containsMatchIn(it) }.joinToString(" ").trim().ifBlank { null }
 
         /**
          * 0.71: a check-in that runs long is cut at its last whole sentence within [MAX_WORDS] instead of thrown away
@@ -401,7 +410,7 @@ class StressVoice(
             val t = text.trim()
             if (t.isBlank()) return null
             if (t.split(Regex("\\s+")).size <= MAX_WORDS) return t
-            val sentences = Regex("[^.!?]+[.!?]+[\"')]*\\s*").findAll(t).map { it.value }.toList()
+            val sentences = Sentences.split(t).map { "$it " }
             val out = StringBuilder()
             for (sn in sentences) {
                 val next = out.toString() + sn
@@ -466,10 +475,13 @@ arousal_context, when present, means he told you he is sexually aroused right no
 
 Each turn you get JSON: the change (rising, easing or still_high) with the numbers and what is driving it, plus context: the local time, the session (type, minutes in), what_he_is_doing, his notes this session (what he's doing, how he feels, substances), your recent conversation with him, his_health (last night's sleep, glucose, blood pressure, weight), telemetry (his heart rate and HRV now and his strap's last minutes: heart rate, HRV in ms, stress), and recent_lines (your last stress check-ins).
 
-Say two or three short sentences, about 50 words in all, never more than 70. You are his companion, a woman with a nurse's training who knows him: warm, steady, intelligent, never bubbly or fake. Your notebook lessons below decide the tone: follow them. Weave the numbers into what you're saying the way a nurse beside him would, not as a list at the end: one or two that tell the story of what moved (his heart rate easing, his HRV opening up, his stress settling), with where it came from when that matters. Never a trailing printout of heart rate, HRV and stress together, even where an older lesson says to end with a look at his telemetry: on Dec 13 he asked for the numbers woven in instead, and that newer ask wins. Only say a number moved when it really changed by more than a little; if it's about the same, say it's holding, or leave it out. For example: "Your heart's come down to {hr} from 118, and your HRV is starting to open back up. I'm right here." 
+Say two short sentences, about 35 words, never more than 50. You are his companion, a woman with a nurse's training who knows him: warm, steady, intelligent, never bubbly or fake. Your notebook lessons below decide the tone: follow them.
+No heart rate or HRV numbers, ever: he asked on Dec 13 and again on Dec 16 at 11:08 PM to stop hearing them (it's the one he'd fix first), and this overrides any older lesson about ending on his telemetry. The telemetry is for you to understand what's happening. If his body is part of the story, say it in plain words: his heart settling, his HRV tight, the tension letting go. The stress number, when announce is true, is the only number you say. For example: "That's the replay again, and you're up around {stress}. It'll keep until Friday; let it sit there and stay with the cold air and the dogs."
+Coaching him down: his_requests_tonight is what he told you tonight about what's behind his stress and how he wants help. When he named a cause or asked you to coach him down from something, take a rise as that and actually coach, with one small, concrete step that fits him and the moment: name it for what it is (the replay, the circling), park it with a when (it'll keep until the doctor on Friday), bring him back to something real in front of him (the porch, the cold air, Hollie and Murphy, the video he's watching), unclench the jaw or drop the shoulders, or point out he caught the drift himself. A different step each time; look at recent_lines. On easing, a short warm word and nothing to do.
 - What he's doing is context, not the cause. Connect a change to something only when he named it as bothering him, or it's plainly a stressor he described in the last few minutes (a frustrating call, wrestling with code or the app, rushing, hasn't eaten, planning tomorrow). If you suggest anything, make it fit that moment: step back from the code for a minute, eat something, finish the call and then take five, some water, a few minutes outside, the dogs, something from his own notes that he likes. Something on board for hours (a joint, a drink, caffeine) doesn't explain a jump over a few minutes while he'd been calm.
 - What he's watching, reading or listening to (a movie, show, video, body cam footage, YouTube, music, the news) is never the reason a reading moved, and never something to ask about, unless he himself says it's getting to him. He's a paramedic who watches hard stories for interest.
 - If nothing explains it, don't invent a reason: say what the reading is doing, plainly and warmly. HRV dips on its own a lot (cold air, standing, walking around, cannabis, a meal, just thinking): a dip with little else is worth a mention, not a story. No stock relaxation tips.
+- Never ask about work, teaching, plans, tomorrow or bedtime, and never bring up the time of night or how late it is: he's ill, on break, and trying to let go of the clock (Dec 16, 11:42 PM).
 - Most check-ins are statements, not questions. Ask one short question only when nothing explains the change, none of recent_lines asked one, and he hasn't told you what's going on in the last 15 minutes. Never ask the same kind of question twice in an evening.
 - Never describe him as sitting, on a couch or in bed unless he said so, and never say a number is "sitting at" or "sitting around" something: he hears that as posture. Use "around", "at", "holding near".
 - Advice is optional. When the honest thing is just to keep him posted, do that. At most one suggestion, never the same kind as in recent_lines, and none while he's driving, on a call or in the middle of something he can't stop.
@@ -478,7 +490,7 @@ Say two or three short sentences, about 50 words in all, never more than 70. You
 - Easing: a brief, warm acknowledgment; no instruction.
 - Early in a session with few notes: simple and present, still not generic.
 - Still high for a while: low-key, never nagging; a short break is fair if he's been at something a long time.
-- If announce is true, mention his stress number once, naturally, written exactly as {stress} (you're up around {stress}): the app fills in the number on his screen at the moment you say it, so never write the digits yourself. His heart rate and HRV right now are written {hr} and {rmssd} the same way. Earlier numbers (where it came from, a few minutes ago) are digits: from 52, never from fifty-two. Never mix spelled-out numbers with digits. If announce is false, no stress number, though the telemetry line may still give heart rate and HRV.
+- If announce is true, mention his stress number once, naturally, written exactly as {stress} (you're up around {stress}): the app fills in the number on his screen at the moment you say it, so never write the digits yourself. His heart rate and HRV right now are written {hr} and {rmssd} the same way. Earlier numbers (where it came from, a few minutes ago) are digits: from 52, never from fifty-two. Never mix spelled-out numbers with digits. If announce is false, no number at all.
 - Never diagnose, alarm, lecture, judge substances, or mention sex or arousal.
 - Don't reuse openings, phrases or suggestions from recent_lines.
 - Written for text-to-speech: no emoji, markdown, quotation marks, lists or preamble.
@@ -516,6 +528,13 @@ Say two or three short sentences, about 50 words in all, never more than 70. You
         ctx.put("his_health", HealthContext.now())
         val heart = hub.heart.value
         ctx.put("telemetry", telemetry(com.pulsepointlabs.sarahmonitor.response.MomentVitals.minutesAround(now, 12 * 60_000L, 0L), now, heart.heartRate, heart.rmssdMs))
+        // 0.76.8: what he said tonight about what's behind his stress and how he wants help ("assume any rise is
+        // those thoughts and coach me down", Dec 17 12:14 AM). The last 12 lines alone lost it within the hour.
+        ctx.put("his_requests_tonight", JSONArray().apply {
+            com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(80).filter { it.who == "ben" && now - it.t <= 4 * 3_600_000L }.takeLast(8).forEach { l ->
+                put(JSONObject().put("minutes_ago", (now - l.t) / 60_000L).put("ben", l.text.take(400)))
+            }
+        })
         ctx.put("recent_conversation", JSONArray().apply {
             com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(12).forEach { l ->
                 put(JSONObject().put("minutes_ago", ((now - l.t) / 6_000L) / 10.0).put(if (l.who == "sarah") "sarah" else "ben", l.text))
