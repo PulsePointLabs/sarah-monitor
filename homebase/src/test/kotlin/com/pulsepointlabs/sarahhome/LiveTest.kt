@@ -11,15 +11,30 @@ import java.nio.file.Files
 class LiveTest {
     @Test fun onlyKnownNumbersAndWordsGetThrough() {
         val o = Live.clean(JSONObject().put("at", 5L).put("hr", 72).put("rmssd", 41.5).put("stress", 999).put("posture", "Upright")
-            .put("activity", "<script>").put("note", "private words").put("pelvic", "1.2 mmHg").put("bp", JSONObject().put("sys", 120).put("dia", 80).put("at", 1L)))
+            .put("activity", "<script>").put("note", "private words").put("stressWord", "Calm").put("hrvQuality", "Good")
+            .put("trend", JSONObject().put("hr", 0.4).put("pelvic", 0.9))
+            .put("drivers", JSONArray().put(JSONObject().put("key", "hrv").put("score", 20).put("shown", "13")).put(JSONObject().put("key", "breath").put("score", 70).put("shown", "22"))))
         assertEquals(72, o.getInt("hr"))
         assertEquals(41.5, o.getDouble("rmssd"), 0.0)
         assertFalse(o.has("stress"))
         assertFalse(o.has("activity"))
         assertFalse(o.has("note"))
         assertEquals("Upright", o.getString("posture"))
-        assertEquals("1.2 mmHg", o.getString("pelvic"))
-        assertEquals(120, o.getJSONObject("bp").getInt("sys"))
+        assertEquals("Calm", o.getString("stressWord"))
+        assertEquals(0.4, o.getJSONObject("trend").getDouble("hr"), 0.0)
+        assertFalse(o.getJSONObject("trend").has("pelvic"))
+        assertEquals("22", o.getJSONArray("drivers").getJSONObject(1).getString("shown"))
+    }
+
+    /** Nothing sexual ever reaches the public page, whatever the phone sends. */
+    @Test fun nothingSexualGetsThrough() {
+        val o = Live.clean(JSONObject().put("at", 5L).put("hr", 80).put("pelvic", "4.1 mmHg").put("pelvicKpa", 0.5).put("emg", 40)
+            .put("stressWord", "Aroused").put("phase", "Plateau").put("sessionKind", "Solo").put("approach", 80)
+            .put("drivers", JSONArray().put(JSONObject().put("key", "tension").put("score", 90).put("shown", "80"))))
+        val text = o.toString().lowercase()
+        listOf("pelvic", "emg", "aroused", "plateau", "solo", "approach", "tension", "phase").forEach { assertFalse(it, text.contains(it)) }
+        assertEquals(0, o.getJSONArray("drivers").length())
+        assertEquals(80, o.getInt("hr"))
     }
 
     @Test fun keepsALinkTokenAndHandsBackEcgAfterSince() {

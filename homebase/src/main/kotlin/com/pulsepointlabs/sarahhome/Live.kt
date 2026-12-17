@@ -24,7 +24,7 @@ class Live(private val configDir: File) {
 
     private var latest: JSONObject? = null
     private var receivedAt = 0L
-    private val trend = ArrayDeque<JSONArray>()      // [t, hr, rmssd, stress, breaths]
+    private val trend = ArrayDeque<JSONArray>()      // [t, hr, rmssd, sdnn, pnn50, load, stress]
     private val ecg = ArrayDeque<LongArray>()         // [t, µV]
 
     /** 0.77.1: open viewer streams (server-sent events): each packet goes out the moment it lands. */
@@ -50,8 +50,7 @@ class Live(private val configDir: File) {
         latest = o; receivedAt = now
         val t = o.optLong("at", now)
         if (trend.isEmpty() || t - trend.last().optLong(0) >= 1_000L)
-            trend.addLast(JSONArray().put(t).put(o.opt("hr") ?: JSONObject.NULL).put(o.opt("rmssd") ?: JSONObject.NULL)
-                .put(o.opt("stress") ?: JSONObject.NULL).put(o.opt("breaths") ?: JSONObject.NULL))
+            trend.addLast(JSONArray().put(t).apply { listOf("hr", "rmssd", "sdnn", "pnn50", "load", "stress").forEach { put(o.opt(it) ?: JSONObject.NULL) } })
         while (trend.isNotEmpty() && t - trend.first().optLong(0) > TREND_MS) trend.removeFirst()
         val a = raw.optJSONArray("ecg"); val t0 = raw.optLong("ecgT0"); val t1 = raw.optLong("ecgT1")
         if (a != null && a.length() in 1..600 && t1 >= t0 && t1 - t0 < 10_000L) {
@@ -78,31 +77,52 @@ class Live(private val configDir: File) {
     }
 
     companion object {
-        const val TREND_MS = 30 * 60_000L
+        const val TREND_MS = 60 * 60_000L
         const val ECG_MS = 12_000L
         const val STALE_MS = 8_000L
         const val MAX_VIEWERS = 60
         private val POSTURES = setOf("Upright", "Reclined", "On back", "Right side", "Left side", "Face down")
         private val ACTIVITY = setOf("Still", "Light", "Active", "Walking", "Vigorous")
-        private val LEVELS = Regex("^[A-Za-z]{1,20}$")
+        private val STRESS_WORDS = setOf("Calm", "Mild", "Elevated", "High", "Moving", "Learning")
+        private val QUALITY = setOf("Good", "Fair", "Poor", "Unavailable", "Collecting", "Limited", "Excellent", "Usable")
+        private val LOAD_STATUS = Regex("^(Settled|Mild|Elevated|High|Learning baseline [0-9]{1,3}/[0-9]{1,3} min|Moving · paused|Signal too noisy|Waiting for motion data|Collecting \\(1 min\\))$")
+        private val TREND_KEYS = listOf("hr", "rmssd", "sdnn", "pnn50", "load", "stress")
+        /** Heart, HRV and breathing only: the pelvic-floor driver never leaves the phone. */
+        private val DRIVERS = setOf("hrv", "hr", "breath")
 
+        /**
+         * Only what the focus-mode cards show, by name, type and range. Never anything sexual: pelvic pressure,
+         * EMG, the pelvic-floor stress driver, arousal words and session kinds are not on this list, so they can't
+         * get through even if a phone sent them.
+         */
         fun clean(o: JSONObject): JSONObject {
             val out = JSONObject().put("at", o.optLong("at"))
-            fun num(k: String, lo: Double, hi: Double) {
-                val v = o.opt(k)
-                if (v is Number && v.toDouble().isFinite() && v.toDouble() in lo..hi) out.put(k, v)
+            fun num(k: String, lo: Double, hi: Double, src: JSONObject = o, dst: JSONObject = out) {
+                val v = src.opt(k)
+                if (v is Number && v.toDouble().isFinite() && v.toDouble() in lo..hi) dst.put(k, v)
             }
-            num("hr", 0.0, 300.0); num("rmssd", 0.0, 1000.0); num("sdnn", 0.0, 1000.0); num("pnn50", 0.0, 100.0)
-            num("load", 0.0, 100.0); num("stress", 0.0, 100.0); num("breaths", 0.0, 80.0); num("pelvicKpa", -50.0, 50.0)
-            num("emg", 0.0, 1000.0); num("sessionStart", 0.0, 9e15)
+            num("hr", 0.0, 300.0); num("rr", 200.0, 3000.0); num("avgHr", 0.0, 300.0); num("minHr", 0.0, 300.0); num("maxHr", 0.0, 300.0)
+            num("rmssd", 0.0, 1000.0); num("sdnn", 0.0, 1000.0); num("pnn50", 0.0, 100.0); num("rrCoverage", 0.0, 100.0)
+            num("load", 0.0, 100.0); num("hrLoad", 0.0, 100.0); num("hrvSupp", 0.0, 100.0); num("loadConf", 0.0, 100.0)
+            num("stress", 0.0, 100.0); num("breaths", 0.0, 80.0); num("sessionStart", 0.0, 9e15)
             if (o.has("contact") && !o.isNull("contact")) out.put("contact", o.optBoolean("contact"))
             o.optString("posture").takeIf { it in POSTURES }?.let { out.put("posture", it) }
             o.optString("activity").takeIf { it in ACTIVITY }?.let { out.put("activity", it) }
-            o.optString("stressLevel").takeIf { LEVELS.matches(it) }?.let { out.put("stressLevel", it) }
-            o.optString("pelvic").takeIf { Regex("^-?[0-9.]{1,8} [A-Za-z₂0-9]{1,6}$").matches(it) }?.let { out.put("pelvic", it) }
-            o.optJSONObject("bp")?.let { b ->
-                val s = b.optInt("sys"); val d = b.optInt("dia")
-                if (s in 50..300 && d in 20..200) out.put("bp", JSONObject().put("sys", s).put("dia", d).put("at", b.optLong("at")))
+            o.optString("stressWord").takeIf { it in STRESS_WORDS }?.let { out.put("stressWord", it) }
+            o.optString("hrvQuality").takeIf { it in QUALITY }?.let { out.put("hrvQuality", it) }
+            o.optString("loadStatus").takeIf { LOAD_STATUS.matches(it) }?.let { out.put("loadStatus", it) }
+            o.optJSONObject("trend")?.let { t -> out.put("trend", JSONObject().also { d -> TREND_KEYS.forEach { k -> num(k, -1.0, 1.0, t, d) } }) }
+            o.optJSONArray("drivers")?.let { a ->
+                out.put("drivers", JSONArray().apply {
+                    for (i in 0 until minOf(a.length(), 5)) {
+                        val d = a.optJSONObject(i) ?: continue
+                        val key = d.optString("key").takeIf { it in DRIVERS } ?: continue
+                        val c = JSONObject().put("key", key)
+                        num("score", 0.0, 100.0, d, c)
+                        d.optString("shown").takeIf { Regex("^[0-9.]{1,6}$").matches(it) }?.let { c.put("shown", it) }
+                        put(c)
+                    }
+                })
             }
             return out
         }

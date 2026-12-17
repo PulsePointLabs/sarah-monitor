@@ -84,29 +84,42 @@ object LiveShare {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("url", u).apply()
     }
 
+    /**
+     * 0.77.2: what the focus-mode cards show (HR, ECG, HRV, Load, Stress, trends), in the same words and colors'
+     * inputs. NEVER anything sexual: no pelvic pressure, no EMG, no pelvic-floor driver, no "Aroused", no session
+     * kind, no response phase. The home base drops those again on the way in ([Live.clean] on the PC).
+     */
     private fun packet(now: Long, ecg: List<com.pulsepointlabs.sarahmonitor.ble.EcgSample>): JSONObject {
         val h = MonitorHub.heart.value
         val s = MonitorHub.stress.value
         val m = MonitorHub.motion.value
-        val inUse = MonitorHub.sensorsInUse.value
+        val recent = MonitorHub.recent.value
         val o = JSONObject().put("at", now).put("contact", h.contact ?: JSONObject.NULL)
+        fun r1(v: Double?) = v?.takeIf { it.isFinite() }?.let { Math.round(it * 10) / 10.0 }
         fun put(k: String, v: Number?) { if (v != null && (v !is Double || v.isFinite())) o.put(k, v) }
-        put("hr", h.heartRate)
-        put("rmssd", h.rmssdMs?.let { Math.round(it * 10) / 10.0 })
-        put("sdnn", h.sdnnMs?.let { Math.round(it * 10) / 10.0 })
-        put("pnn50", h.pnn50Percent?.let { Math.round(it * 10) / 10.0 })
-        put("load", h.load.score)
+        put("hr", h.heartRate); put("rr", h.latestRrMs)
+        put("avgHr", r1(h.averageHr)); put("minHr", h.minHr); put("maxHr", h.maxHr)
+        put("rmssd", r1(h.rmssdMs)); put("sdnn", r1(h.sdnnMs)); put("pnn50", r1(h.pnn50Percent))
+        o.put("hrvQuality", h.hrvQuality.take(20)); put("rrCoverage", r1(h.rrCoveragePercent))
+        val load = h.load
+        put("load", load.score); o.put("loadStatus", com.pulsepointlabs.sarahmonitor.ui.loadStatus(load).take(40))
+        put("hrLoad", load.hrLoadPercent); put("hrvSupp", load.hrvSuppressionPercent); put("loadConf", load.confidencePercent)
         put("stress", s.score)
-        s.level?.let { o.put("stressLevel", it.name) }
-        put("breaths", (MonitorHub.chest.value?.perMin ?: s.breathsPerMin)?.let { Math.round(it * 10) / 10.0 })
-        m?.let { o.put("posture", it.posture.label).put("activity", it.activity.label) }
-        if ("civet" in inUse) MonitorHub.pelvic.value.aboveRestKpa?.let {
-            o.put("pelvic", com.pulsepointlabs.sarahmonitor.core.Pressure.withUnit(it)).put("pelvicKpa", Math.round(it * 100) / 100.0)
-        }
-        if ("emg" in inUse) MonitorHub.emg.value.takeIf { it.fresh }?.peakPct?.let { put("emg", Math.round(it).toInt()) }
-        if ("bp" in inUse) MonitorHub.bp.items.value.lastOrNull()?.takeIf { now - it.timestampMs < 3 * 3_600_000L }?.let {
-            o.put("bp", JSONObject().put("sys", it.systolic).put("dia", it.diastolic).put("at", it.timestampMs))
-        }
+        o.put("stressWord", if (s.moving) "Moving" else s.level?.label ?: "Learning")
+        o.put("drivers", JSONArray().apply {
+            com.pulsepointlabs.sarahmonitor.core.StressComponent.slots(s.components, withTension = false).filter { it.key in setOf("hrv", "hr", "breath") }.forEach { c ->
+                put(JSONObject().put("key", c.key).put("score", c.score ?: JSONObject.NULL).put("shown", c.shown?.take(8) ?: JSONObject.NULL))
+            }
+        })
+        put("breaths", r1(MonitorHub.chest.value?.perMin ?: s.breathsPerMin))
+        (s.activity ?: m?.activity)?.let { o.put("activity", it.label) }
+        m?.let { o.put("posture", it.posture.label) }
+        o.put("trend", JSONObject().apply {
+            listOf("hr" to com.pulsepointlabs.sarahmonitor.core.Metric.Hr, "rmssd" to com.pulsepointlabs.sarahmonitor.core.Metric.Rmssd,
+                "sdnn" to com.pulsepointlabs.sarahmonitor.core.Metric.Sdnn, "pnn50" to com.pulsepointlabs.sarahmonitor.core.Metric.Pnn50,
+                "load" to com.pulsepointlabs.sarahmonitor.core.Metric.Load, "stress" to com.pulsepointlabs.sarahmonitor.core.Metric.Stress
+            ).forEach { (k, metric) -> put(k, Math.round(recent.trend(metric, now) * 100) / 100.0) }
+        })
         MonitorHub.session.value?.let { o.put("sessionStart", it.startTimeMs) }
         if (ecg.isNotEmpty()) {
             o.put("ecgT0", ecg.first().timestampMs).put("ecgT1", ecg.last().timestampMs)

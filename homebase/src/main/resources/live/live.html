@@ -8,194 +8,461 @@
 <meta name="theme-color" content="#02060b">
 <title>Sarah Monitor · live</title>
 <style>
-  :root { --bg:#02060b; --panel:#07111a; --border:#16283a; --grid:#0b1e17; --gridMajor:#123526; --label:#8ca3b8; --dim:#5b6e80; --text:#e6eef5;
-          --hr:#34e37e; --ecg:#3cff8f; --rmssd:#ffd43b; --sdnn:#38c8ff; --pnn50:#e38bff; --load:#ff9f43; --pelvic:#55e4ce; --bp:#ff6b8b; --alarm:#ff4d5e; --warn:#ffc53d; --good:#4ade80; }
+  /* The same palette as the app's focus mode (MonitorColors). */
+  :root { --bg:#02060b; --panel:#07111a; --label:#8ca3b8; --dim:#5b6e80; --text:#e6eef5;
+          --hr:#34e37e; --ecg:#3cff8f; --rmssd:#ffd43b; --sdnn:#38c8ff; --pnn50:#e38bff; --load:#ff9f43; --stress:#f59e0b;
+          --alarm:#ff4d5e; --warn:#ffc53d; --good:#4ade80; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
-  #app { height: 100vh; height: 100dvh; display: grid; gap: 8px; padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
-         grid-template-columns: repeat(4, 1fr); grid-template-rows: auto 1.3fr 1fr 1fr 1.2fr; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; min-width: 0; }
-  .card .l { position: absolute; top: 8px; left: 12px; font-size: clamp(11px, 1.3vw, 15px); letter-spacing: .08em; text-transform: uppercase; color: var(--label); font-weight: 600; }
-  .card .u { font-size: clamp(11px, 1.3vw, 16px); color: var(--label); margin-top: 2px; }
-  .v { font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; font-size: clamp(30px, 6.5vw, 96px); transition: color .5s, text-shadow .5s; }
-  .big .v { font-size: clamp(56px, 13vw, 200px); }
-  .word .v { font-size: clamp(20px, 3.4vw, 52px); }
-  .gone { opacity: .35; }
-  #bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; font-size: clamp(12px, 1.4vw, 16px); color: var(--label); padding: 0 4px; }
-  #bar b { color: var(--text); font-weight: 700; }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); display: inline-block; margin-right: 6px; vertical-align: middle; }
-  .dot.on { background: var(--good); box-shadow: 0 0 10px var(--good); animation: pulse 1.4s infinite; }
-  @keyframes pulse { 50% { opacity: .45; } }
-  #bar .sp { flex: 1; }
-  #bar button { background: transparent; color: var(--label); border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; font: inherit; cursor: pointer; }
-  #hr { grid-column: 1; grid-row: 2; }
-  #ecgc { grid-column: 2 / -1; grid-row: 2; }
-  canvas { width: 100%; height: 100%; display: block; }
-  #trendHr { grid-column: 1 / 3; grid-row: 5; } #trendHrv { grid-column: 3 / -1; grid-row: 5; }
-  #trendHr, #trendHrv, #ecgc { align-items: stretch; justify-content: stretch; }
-  #trendHr canvas, #trendHrv canvas, #ecgc canvas { position: absolute; inset: 0; }
-  #wait { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; background: rgba(2,6,11,.82); font-size: clamp(18px, 2.6vw, 30px); color: var(--label); pointer-events: none; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: "Google Sans", "Product Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); gap: 8px; overflow: hidden; }
+
+  /* Top bar, like the app's: name, live state, recording time, posture; clock and full screen on the right. */
+  #top { display: flex; align-items: center; gap: 10px; min-height: 34px; flex-wrap: wrap; }
+  #top .name { font-weight: 700; font-size: 18px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; padding: 3px 10px; font-size: 14px; font-weight: 600; border: 1px solid #ffffff1a; background: #ffffff10; color: var(--label); white-space: nowrap; }
+  .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+  .pill.live { color: var(--good); border-color: #4ade8066; background: #4ade8018; }
+  .pill.live .dot { background: var(--good); box-shadow: 0 0 8px var(--good); animation: blink 1.4s infinite; }
+  .pill.lost { color: var(--warn); border-color: #ffc53d66; background: #ffc53d14; }
+  .pill.lost .dot { background: var(--warn); }
+  .pill.rec { color: #fff; background: #ef4444cc; border-color: #ef4444; }
+  .pill.rec .dot { background: #fff; border-radius: 2px; }
+  @keyframes blink { 50% { opacity: .4; } }
+  #top .sp { flex: 1; }
+  #clock { color: var(--label); font-size: 15px; font-variant-numeric: tabular-nums; }
+  #fs { background: transparent; color: var(--label); border: 1px solid #ffffff22; border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 14px; cursor: pointer; }
+
+  /* The board: left column HR / ECG / trends / Load, right column Stress over HRV (the focus-mode arrangement). */
+  #board { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; }
+  .col { display: flex; flex-direction: column; gap: 8px; min-height: 0; min-width: 0; }
+  #c-hr { flex: 1.05; } #c-ecg { flex: 1; } #c-hrt { flex: 1.1; } #c-hvt { flex: 1.1; } #c-load { flex: 1.05; }
+  #c-stress { flex: 1.75; } #c-hrv { flex: 1.15; }
+
+  .card { --id: var(--label); position: relative; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 6px 10px 8px;
+          border-radius: 10px; border: 1px solid color-mix(in srgb, var(--id) 35%, transparent);
+          background: linear-gradient(to bottom, color-mix(in srgb, var(--id) 10%, var(--panel)), var(--panel)); overflow: hidden; }
+  .title { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+  .title .bar { width: 4px; height: clamp(15px, 1.1vw, 22px); border-radius: 2px; background: var(--id); flex: none; }
+  .title h2 { margin: 0; color: var(--id); font-size: clamp(15px, 1.1vw, 22px); font-weight: 700; white-space: nowrap; }
+  .title .right { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: clamp(13px, .95vw, 19px); font-weight: 700; white-space: nowrap; overflow: hidden; }
+  .unit { color: var(--id); background: color-mix(in srgb, var(--id) 14%, transparent); border-radius: 4px; padding: 1px 6px; font-size: clamp(12px, .85vw, 17px); font-weight: 700; white-space: nowrap; }
+  .big .title h2 { font-size: clamp(18px, 2.6vw, 40px); } .big .title .bar { height: clamp(18px, 2.4vw, 36px); }
+  .big .title .right { font-size: clamp(14px, 2vw, 34px); } .big .title .unit { font-size: clamp(13px, 1.8vw, 30px); }
+
+  /* A big reading: [heart] number [chevrons] [trend line], sized to its box like the app's BigReading. */
+  .reading { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; position: relative; }
+  .reading .num { font-weight: 600; line-height: 1; text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .reading .heart { flex: none; display: flex; align-items: center; justify-content: center; }
+  .reading .heart svg { width: 62%; height: 62%; }
+  .reading .arrows { flex: none; }
+  .reading canvas.spark { flex: none; }
+  .reading.below { flex-direction: column; }
+  .reading .row { display: flex; align-items: center; justify-content: center; }
+  @keyframes beat { 0% { transform: scale(1); } 12% { transform: scale(1.18); } 30% { transform: scale(1); } }
+
+  .chips { display: flex; gap: 6px; flex: none; }
+  .chip { flex: 1; min-width: 0; display: flex; align-items: baseline; justify-content: center; gap: 6px; border-radius: 6px; padding: 3px 6px; font-size: clamp(13px, 1vw, 20px);
+          background: #ffffff1f; border: 1px solid #ffffff1a; white-space: nowrap; }
+  .chip .k { color: #e6eef5bf; } .chip .v { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .chips.tall .chip { flex-direction: column; align-items: center; gap: 0; padding: 6px 4px; font-size: clamp(16px, 2.3vw, 38px); line-height: 1.15; }
+  .chips.tall .chip .k { font-weight: 400; } .chips.tall .chip .v { font-weight: 600; }
+  .status { color: var(--label); font-size: 13px; text-align: center; flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  canvas { display: block; }
+  .plot { flex: 1; min-height: 0; position: relative; }
+  .plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .ecgfoot { position: absolute; left: 10px; bottom: 6px; font: 12px ui-monospace, Consolas, monospace; color: var(--label); }
+  .win { display: flex; gap: 4px; }
+  .win button { background: #ffffff10; color: var(--label); border: 1px solid #ffffff1a; border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 13px; cursor: pointer; }
+  .win button.on { background: #8ca3b84d; color: var(--text); }
+  .legend { display: flex; justify-content: center; gap: 14px; font-size: 13px; color: var(--label); flex: none; }
+  .legend i { display: inline-block; width: 12px; height: 2px; vertical-align: middle; margin-right: 4px; }
+
+  #stressBody { flex: 1; min-height: 0; display: flex; gap: 8px; }
+  #stressBody .reading { flex: 1; }
+  #stressBody .plot { flex: 1.15; }
+  #hrvBody { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .hv { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .hv .lab { text-align: center; font-weight: 700; font-size: clamp(14px, 1.7vw, 28px); }
+  .hv .reading { flex: 1.4; } .hv .plot { flex: 1; }
+
+  .stale .reading .num, .stale .chip .v { opacity: .45; }
+  #wait { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; background: #02060bd9; font-size: clamp(18px, 2.4vw, 28px); color: var(--label); }
   #wait b { color: var(--text); display: block; font-size: 1.3em; margin-bottom: 8px; }
-  @media (orientation: portrait) {
-    #app { grid-template-columns: repeat(2, 1fr); grid-template-rows: auto 1.2fr 1fr repeat(5, .8fr) 1fr 1fr; overflow-y: auto; height: auto; min-height: 100dvh; }
-    html, body { overflow: auto; }
-    #hr { grid-column: 1; grid-row: 2; } #ecgc { grid-column: 1 / -1; grid-row: 3; }
-    #trendHr { grid-column: 1 / -1; grid-row: auto; min-height: 150px; } #trendHrv { grid-column: 1 / -1; grid-row: auto; min-height: 150px; }
-    .card { min-height: 96px; }
+
+  /* Phones and narrow windows: one column that scrolls, the most important cards first. */
+  @media (max-width: 900px), (orientation: portrait) {
+    body { overflow: auto; height: auto; min-height: 100%; }
+    #board { display: flex; flex-direction: column; }
+    .col { display: contents; }
+    #c-hr { order: 1; height: 190px; flex: none; } #c-stress { order: 2; height: 300px; flex: none; } #c-ecg { order: 3; height: 170px; flex: none; }
+    #c-hrv { order: 4; height: 220px; flex: none; } #c-hrt { order: 5; height: 200px; flex: none; } #c-hvt { order: 6; height: 200px; flex: none; } #c-load { order: 7; height: 190px; flex: none; }
+    #stressBody { flex-direction: column; } #stressBody .plot { flex: 1; }
+    .chips.tall .chip { font-size: 16px; }
   }
 </style>
 </head>
 <body>
-<div id="app">
-  <div id="bar"><span><span class="dot" id="dot"></span><b id="state">Connecting…</b></span><span id="ago"></span><span id="sess"></span><span class="sp"></span><span id="clock"></span><button id="fs" type="button">Full screen</button></div>
-  <div class="card big" id="hr"><span class="l">Heart rate</span><span class="v" style="color:var(--hr)" data-k="hr">--</span><span class="u">bpm</span></div>
-  <div class="card" id="ecgc"><span class="l" style="z-index:1">ECG</span><canvas id="ecg"></canvas></div>
-  <div class="card"><span class="l">RMSSD</span><span class="v" style="color:var(--rmssd)" data-k="rmssd">--</span><span class="u">ms</span></div>
-  <div class="card"><span class="l">SDNN</span><span class="v" style="color:var(--sdnn)" data-k="sdnn">--</span><span class="u">ms</span></div>
-  <div class="card"><span class="l">pNN50</span><span class="v" style="color:var(--pnn50)" data-k="pnn50">--</span><span class="u">%</span></div>
-  <div class="card"><span class="l">Load</span><span class="v" style="color:var(--load)" data-k="load">--</span><span class="u">of 100</span></div>
-  <div class="card"><span class="l">Stress</span><span class="v" data-k="stress">--</span><span class="u" data-k="stressLevel"></span></div>
-  <div class="card"><span class="l">Breathing</span><span class="v" style="color:var(--sdnn)" data-k="breaths">--</span><span class="u">per min</span></div>
-  <div class="card word"><span class="l">Posture</span><span class="v" data-k="posture">--</span><span class="u" data-k="activity"></span></div>
-  <div class="card word" id="extra"><span class="l" id="extraL">Pelvic</span><span class="v" id="extraV" style="color:var(--pelvic)">--</span><span class="u" id="extraU"></span></div>
-  <div class="card" id="trendHr"><span class="l" style="z-index:1">Heart rate · 30 min</span><canvas id="th"></canvas></div>
-  <div class="card" id="trendHrv"><span class="l" style="z-index:1">RMSSD <span style="color:var(--rmssd)">━</span> · Stress <span style="color:var(--load)">━</span> · 30 min</span><canvas id="tv"></canvas></div>
-</div>
+<header id="top">
+  <span class="name">Sarah Monitor</span>
+  <span class="pill" id="state"><span class="dot"></span><span id="stateText">Connecting…</span></span>
+  <span class="pill rec" id="rec" hidden><span class="dot"></span><span id="recText"></span></span>
+  <span class="pill" id="pose" hidden></span>
+  <span class="sp"></span>
+  <span id="clock"></span>
+  <button id="fs" type="button">Full screen</button>
+</header>
+<main id="board">
+  <div class="col">
+    <section class="card" id="c-hr" style="--id:var(--hr)">
+      <div class="title"><span class="bar"></span><h2>HR</h2><span class="right"><span id="hrLink" style="color:var(--good)">Live</span><span class="unit">bpm</span></span></div>
+      <div class="reading" id="r-hr" data-chars="3" data-lead="1" data-arrows="1" data-spark="hr"></div>
+      <div class="chips" id="hrChips"></div>
+    </section>
+    <section class="card" id="c-ecg" style="--id:var(--ecg)">
+      <div class="title"><span class="bar"></span><h2>ECG</h2><span class="right"><span id="ecgBpm" style="color:var(--hr)">-- bpm</span><span class="unit">H10</span></span></div>
+      <div class="plot"><canvas id="ecg"></canvas><span class="ecgfoot">ECG · 25 mm/s · 1 mV cal</span></div>
+    </section>
+    <section class="card" id="c-hrt" style="--id:var(--hr)">
+      <div class="title"><span class="bar"></span><h2>HR trend</h2><span class="right"><span id="hrtNow" style="color:var(--hr);font-size:17px">--</span><span class="unit">bpm</span><span class="win" data-for="hrt"></span></span></div>
+      <div class="plot"><canvas id="hrt"></canvas></div>
+    </section>
+    <section class="card" id="c-hvt" style="--id:var(--rmssd)">
+      <div class="title"><span class="bar"></span><h2>HRV trend</h2><span class="right"><span style="color:var(--label);font-weight:400">RMSSD</span><span id="hvtR" style="color:var(--good)">--</span><span style="color:var(--label);font-weight:400">SDNN</span><span id="hvtS" style="color:var(--good)">--</span><span class="unit">ms</span><span class="win" data-for="hvt"></span></span></div>
+      <div class="plot"><canvas id="hvt"></canvas></div>
+      <div class="legend"><span><i style="background:var(--rmssd)"></i>RMSSD</span><span><i style="background:var(--sdnn)"></i>SDNN</span></div>
+    </section>
+    <section class="card" id="c-load" style="--id:var(--load)">
+      <div class="title"><span class="bar"></span><h2>Load</h2><span class="right"><span id="loadWord">--</span><span class="unit">0–100</span></span></div>
+      <div class="reading" id="r-load" data-chars="3" data-arrows="1" data-spark="load"></div>
+      <div class="chips" id="loadChips"></div>
+    </section>
+  </div>
+  <div class="col">
+    <section class="card big" id="c-stress" style="--id:var(--stress)">
+      <div class="title"><span class="bar"></span><h2>Stress</h2><span class="right"><span id="stressWord">--</span><span class="unit">0–100</span></span></div>
+      <div id="stressBody">
+        <div class="reading" id="r-stress" data-chars="3" data-arrows="1"></div>
+        <div class="plot"><canvas id="stressPlot"></canvas></div>
+      </div>
+      <div class="chips tall" id="stressChips"></div>
+    </section>
+    <section class="card big" id="c-hrv" style="--id:var(--rmssd)">
+      <div class="title"><span class="bar"></span><h2>HRV</h2><span class="right"><span id="hrvQ" style="color:var(--label);font-weight:400">--</span><span class="unit">2 min</span></span></div>
+      <div id="hrvBody">
+        <div class="hv"><div class="lab" style="color:var(--rmssd)">RMSSD</div><div class="reading" id="r-rmssd" data-chars="4" data-arrows="1"></div><div class="plot"><canvas id="s-rmssd"></canvas></div></div>
+        <div class="hv"><div class="lab" style="color:var(--sdnn)">SDNN</div><div class="reading" id="r-sdnn" data-chars="4" data-arrows="1"></div><div class="plot"><canvas id="s-sdnn"></canvas></div></div>
+        <div class="hv"><div class="lab" style="color:var(--pnn50)">pNN50</div><div class="reading" id="r-pnn50" data-chars="3" data-arrows="1"></div><div class="plot"><canvas id="s-pnn50"></canvas></div></div>
+      </div>
+      <div class="status" id="hrvFoot"></div>
+    </section>
+  </div>
+</main>
 <div id="wait"><div><b>Waiting for live data</b>The numbers show up here the moment his strap is on and the phone is sending.</div></div>
 <script>
 (() => {
   const $ = s => document.querySelector(s);
-  const dataUrl = location.pathname.replace(/\/$/, '') + '/data';
-  let lastEcg = 0, trend = [], now = null, fresh = false, receivedAgo = null, gotHistory = false, failures = 0;
-  const ecg = [];               // [phoneMs, µV]
-  let play = null, playAt = 0;  // playback clock: phone ms at performance.now() playAt
-  const LAG = 650, WINDOW = 6000;
+  const C = { label:'#8ca3b8', dim:'#5b6e80', text:'#e6eef5', hr:'#34e37e', ecg:'#3cff8f', rmssd:'#ffd43b', sdnn:'#38c8ff', pnn50:'#e38bff', load:'#ff9f43', stress:'#f59e0b', alarm:'#ff4d5e', warn:'#ffc53d', good:'#4ade80', lime:'#a3e635', grid:'#13202e', ecgMinor:'#0b1e17', ecgMajor:'#123526' };
 
-  function fmt(k, v) {
-    if (v == null) return '--';
-    if (k === 'rmssd' || k === 'sdnn') return v.toFixed(v < 100 ? 1 : 0);
-    if (k === 'pnn50' || k === 'breaths') return v.toFixed(1);
-    return String(Math.round(v));
+  // ---- The app's color rules (MonitorStyle.kt), one for one ---------------------------------------------------
+  const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const lerp = (a, b, f) => { const x = hex(a), y = hex(b); return '#' + x.map((v, i) => Math.round(v + (y[i] - v) * f).toString(16).padStart(2, '0')).join(''); };
+  function trendColor(t) {
+    const st = [[-1, '#38bdf8'], [-.5, '#2dd4bf'], [0, '#4ade80'], [.5, '#facc15'], [1, '#f87171']];
+    t = Math.max(-1, Math.min(1, t || 0));
+    for (let i = 0; i < st.length - 1; i++) if (t <= st[i + 1][0]) return lerp(st[i][1], st[i + 1][1], (t - st[i][0]) / (st[i + 1][0] - st[i][0]));
+    return st[st.length - 1][1];
   }
-  function stressColor(s) { return s == null ? 'var(--text)' : s < 35 ? 'var(--good)' : s < 60 ? 'var(--warn)' : 'var(--alarm)'; }
-  function trendOf(idx) {
-    if (trend.length < 10) return 0;
-    const t = trend[trend.length - 1][0];
-    const avg = (a, b) => { const v = trend.filter(p => t - p[0] >= a && t - p[0] <= b && p[idx] != null).map(p => p[idx]); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null; };
-    const r = avg(0, 15000), e = avg(45000, 60000);
-    return r == null || e == null ? 0 : Math.max(-1, Math.min(1, (r - e) / 10));
-  }
-  function glow(el, color, t) { el.style.textShadow = `0 0 ${18 + Math.abs(t) * 24}px ${color}66`; }
+  const hrBand = v => v == null ? null : v < 55 ? C.sdnn : v < 100 ? C.good : v < 120 ? C.rmssd : v < 140 ? C.load : C.alarm;
+  const pctBand = p => p == null ? null : p < 35 ? C.good : p < 55 ? C.rmssd : p < 75 ? C.load : C.alarm;
+  const loadColor = s => s == null ? C.dim : s < 25 ? C.good : s < 50 ? C.lime : s < 75 ? C.warn : C.alarm;
+  const BAND = {
+    hr: v => hrBand(v) || C.good, stress: v => pctBand(Math.round(v)) || C.good, load: v => loadColor(Math.round(v)),
+    rmssd: v => v < 15 ? C.alarm : v < 25 ? C.load : v < 40 ? C.rmssd : C.good,
+    sdnn: v => v < 20 ? C.alarm : v < 35 ? C.load : v < 50 ? C.rmssd : C.good,
+    pnn50: v => v < 3 ? C.alarm : v < 8 ? C.load : v < 20 ? C.rmssd : C.good
+  };
+  const IDX = { hr: 1, rmssd: 2, sdnn: 3, pnn50: 4, load: 5, stress: 6 };
 
-  function render() {
-    const n = now || {};
-    document.querySelectorAll('[data-k]').forEach(el => {
-      const k = el.dataset.k, v = n[k];
-      el.textContent = (typeof v === 'string') ? v : (el.classList.contains('u') ? (v ?? '') : fmt(k, v));
-      el.closest('.card').classList.toggle('gone', v == null && el.classList.contains('v'));
-    });
-    const sEl = document.querySelector('[data-k=stress]'); sEl.style.color = stressColor(n.stress);
-    glow(document.querySelector('[data-k=hr]'), '#34e37e', trendOf(1));
-    glow(document.querySelector('[data-k=rmssd]'), '#ffd43b', trendOf(2));
-    // One extra card: pelvic pressure, else EMG, else blood pressure, else contact.
-    let L = 'Strap', V = n.contact === false ? 'Off skin' : n.contact ? 'On skin' : '--', U = '', C = n.contact === false ? 'var(--alarm)' : 'var(--good)';
-    if (n.pelvic) { L = 'Pelvic pressure'; V = n.pelvic; U = 'above rest'; C = 'var(--pelvic)'; }
-    else if (n.emg != null) { L = 'EMG'; V = n.emg + '%'; U = 'of comfortable hold'; C = 'var(--sdnn)'; }
-    else if (n.bp) { L = 'Blood pressure'; V = n.bp.sys + '/' + n.bp.dia; U = 'mmHg · ' + new Date(n.bp.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); C = 'var(--bp)'; }
-    $('#extraL').textContent = L; $('#extraV').textContent = V; $('#extraU').textContent = U; $('#extraV').style.color = C;
-    $('#dot').classList.toggle('on', fresh);
-    $('#state').textContent = fresh ? 'Live' : (failures > 2 ? 'Can’t reach the monitor' : now ? 'Paused' : 'Waiting');
-    $('#ago').textContent = (!fresh && receivedAgo != null && now) ? 'last data ' + ago(receivedAgo) + ' ago' : '';
-    $('#sess').textContent = n.sessionStart ? 'session ' + ago(Date.now() - n.sessionStart) : '';
-    $('#wait').style.display = (now || failures > 2) ? 'none' : 'flex';
-    drawTrends();
-  }
-  function ago(ms) { const s = Math.max(0, Math.round(ms / 1000)); if (s < 60) return s + ' s'; const m = Math.floor(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
+  // ---- State --------------------------------------------------------------------------------------------------
+  let now = null, fresh = false, receivedAgo = null, failures = 0, lastMsg = 0, gotHistory = false;
+  let hist = [];              // [t, hr, rmssd, sdnn, pnn50, load, stress], one a second, up to an hour
+  const ecg = [];             // [phoneMs, µV]
+  let lastEcg = 0;
+  const win = { hrt: 15, hvt: 15 };
 
-  function apply(d) {
-    failures = 0;
-    fresh = d.fresh; receivedAgo = d.receivedAt ? d.serverNow - d.receivedAt : null; lastMsg = Date.now();
-    if (d.now) now = d.now;
-    if (d.trend) { trend = d.trend; gotHistory = true; }
-    else if (d.now && d.fresh && d.now.at && (!trend.length || d.now.at - trend[trend.length - 1][0] >= 1000)) {
-      trend.push([d.now.at, d.now.hr ?? null, d.now.rmssd ?? null, d.now.stress ?? null, d.now.breaths ?? null]);
-      const cut = d.now.at - 30 * 60000; while (trend.length && trend[0][0] < cut) trend.shift();
+  // ---- Big readings (the app's BigReading: fixed-width number slot, chevrons, trend line beside or below) -------
+  const HEART = '<svg viewBox="0 0 24 24"><path fill="#fb7185" d="M12 21s-7.5-4.6-10-9.3C.4 8.4 2.2 4.5 6 4.1c2.2-.2 3.9 1 6 3.2 2.1-2.2 3.8-3.4 6-3.2 3.8.4 5.6 4.3 4 7.6C19.5 16.4 12 21 12 21z"/></svg>';
+  function buildReading(el) {
+    el.innerHTML = '<div class="row">' + (el.dataset.lead ? '<span class="heart">' + HEART + '</span>' : '') + '<span class="num">--</span>' +
+      (el.dataset.arrows ? '<svg class="arrows" viewBox="0 0 10 36"></svg>' : '') + '</div>' + (el.dataset.spark ? '<canvas class="spark"></canvas>' : '');
+  }
+  function layoutReading(el) {
+    const W = el.clientWidth, H = el.clientHeight; if (!W || !H) return;
+    const chars = Math.max(+el.dataset.chars, 2), lead = el.dataset.lead ? .8 : 0, arr = el.dataset.arrows ? .5 : 0, spark = !!el.dataset.spark;
+    const textEm = chars * .6 + .1;
+    const beside = Math.min(W / (textEm + lead + arr + (spark ? 1.2 : 0) + .05), H * .9);
+    const below = spark ? Math.min(W / (textEm + lead + arr + .05), H * .9 / 1.4) : 0;
+    const useBelow = spark && below > beside * 1.15;
+    const cardW = el.closest('.card').clientWidth;
+    const size = Math.max(Math.min(useBelow ? below : beside, 260, cardW * .3), Math.min(24, H * .9));
+    el.classList.toggle('below', useBelow);
+    const num = el.querySelector('.num'); num.style.fontSize = size + 'px'; num.style.width = size * textEm + 'px';
+    const hs = el.querySelector('.heart'); if (hs) { hs.style.width = size * lead + 'px'; hs.style.height = size + 'px'; }
+    const a = el.querySelector('.arrows'); if (a) { a.style.width = size * arr + 'px'; a.style.height = size + 'px'; }
+    const c = el.querySelector('.spark');
+    if (c) { if (useBelow) { c.style.width = Math.min(W, size * (textEm + lead + arr)) + 'px'; c.style.height = size * .4 + 'px'; } else { c.style.width = size * 1.2 + 'px'; c.style.height = size * .8 + 'px'; } }
+  }
+  function arrows(svg, s, invert) {
+    if (!svg) return;
+    const mag = Math.abs(s || 0), up = s > 0, h = 36, step = h / 3.6, th = [.12, .4, .7];
+    const al = th.map(t => mag < t ? 0 : Math.max(.6, Math.min(1, .6 + .4 * ((mag - t) / .15))));
+    const shown = al.reduce((x, y) => x + y, 0), span = Math.max(0, shown - 1) * step;
+    let out = '';
+    for (let i = 0; i < 3; i++) {
+      if (!al[i]) continue;
+      const cy = up ? h / 2 + span / 2 - i * step : h / 2 - span / 2 + i * step, dy = step * .42 * (up ? -1 : 1);
+      const col = trendColor((invert ? -s : s) * (.45 + .275 * i));
+      out += `<path d="M1 ${cy - dy / 2} L5 ${cy + dy / 2} L9 ${cy - dy / 2}" fill="none" stroke="${col}" stroke-opacity="${al[i]}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`;
     }
-    for (const p of d.ecg) { if (p[0] > lastEcg) { ecg.push(p); lastEcg = p[0]; } }
-    while (ecg.length && ecg[0][0] < lastEcg - 15000) ecg.shift();
-    render();
+    svg.innerHTML = out;
   }
-  async function poll() {
-    try {
-      const r = await fetch(dataUrl + '?since=' + lastEcg + (gotHistory ? '' : '&h=1'), { cache: 'no-store' });
-      if (r.status === 404) { failures = 9; $('#state').textContent = 'This link is no longer active'; return; }
-      apply(await r.json());
-    } catch (e) { failures++; render(); }
+  function setReading(id, text, trend, fallback) {
+    const el = $(id), num = el.querySelector('.num');
+    const col = (trend != null && /\d/.test(text)) ? trendColor(trend) : (fallback || C.dim);
+    if (num.textContent !== text) num.textContent = text;
+    num.style.color = /\d/.test(text) ? col : C.dim;
+    num.style.textShadow = /\d/.test(text) ? `0 0 ${Math.max(8, parseFloat(num.style.fontSize || 40) * .08)}px ${col}8c` : 'none';
+    arrows(el.querySelector('.arrows'), /\d/.test(text) ? trend : 0);
   }
-  // 0.77.1: a live stream pushes each update the moment it lands; polling is only the fallback.
-  let lastMsg = 0, es = null, polling = null;
-  function startStream() {
-    if (!window.EventSource) return startPolling();
-    es = new EventSource(location.pathname.replace(/\/$/, '') + '/stream');
-    es.onmessage = e => { try { apply(JSON.parse(e.data)); } catch (x) {} };
-  }
-  function startPolling() { if (!polling) { polling = setInterval(poll, 500); poll(); } }
-  startStream();
-  // No stream message for 5 s while data should be flowing: poll as well (and the stream retries by itself).
-  setInterval(() => { if (Date.now() - lastMsg > 5000) { if (!polling) startPolling(); } else if (polling && Date.now() - lastMsg < 1500 && es && es.readyState === 1) { clearInterval(polling); polling = null; } render(); }, 2500);
-  setInterval(() => { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }, 1000);
 
-  function fit(c) { const r = c.getBoundingClientRect(), d = devicePixelRatio || 1; if (c.width !== Math.round(r.width * d) || c.height !== Math.round(r.height * d)) { c.width = Math.round(r.width * d); c.height = Math.round(r.height * d); } return d; }
+  // ---- Lines (the app's trend lines: each stretch in its value's band color, a soft fill under it) --------------
+  function fit(c) {
+    const r = c.getBoundingClientRect(), d = devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(r.width * d)), h = Math.max(1, Math.round(r.height * d));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    return d;
+  }
+  function series(key, spanMs) {
+    const i = IDX[key], end = hist.length ? hist[hist.length - 1][0] : Date.now();
+    return hist.filter(p => p[0] >= end - spanMs && p[i] != null).map(p => [p[0], p[i]]);
+  }
+  function drawLine(g, pts, x, y, band, d, fill, H, flat) {
+    if (pts.length < 2) return;
+    for (let i = 1; i < pts.length; i++) {
+      if (pts[i][0] - pts[i - 1][0] > 20000) continue;
+      const col = flat || band(pts[i][1]);
+      if (fill) {
+        const gr = g.createLinearGradient(0, Math.min(y(pts[i - 1][1]), y(pts[i][1])), 0, H);
+        gr.addColorStop(0, col + '59'); gr.addColorStop(1, col + '00');
+        g.fillStyle = gr; g.beginPath(); g.moveTo(x(pts[i - 1][0]), H); g.lineTo(x(pts[i - 1][0]), y(pts[i - 1][1])); g.lineTo(x(pts[i][0]), y(pts[i][1])); g.lineTo(x(pts[i][0]), H); g.closePath(); g.fill();
+      }
+      g.strokeStyle = col; g.lineWidth = 2 * d; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(x(pts[i - 1][0]), y(pts[i - 1][1])); g.lineTo(x(pts[i][0]), y(pts[i][1])); g.stroke();
+    }
+    const last = pts[pts.length - 1]; g.fillStyle = flat || band(last[1]); g.beginPath(); g.arc(x(last[0]), y(last[1]), 3 * d, 0, 7); g.fill();
+  }
+  const fmtAxis = v => Math.abs(v) >= 10 ? String(Math.round(v)) : v.toFixed(1);
+  // Small line beside or under a number: the last two minutes, max and min in the corner.
+  function spark(c, key) {
+    if (!c || !c.clientWidth) return;
+    const d = fit(c), g = c.getContext('2d'), W = c.width, H = c.height; g.clearRect(0, 0, W, H);
+    const pts = series(key, 120000); if (pts.length < 2) return;
+    const vs = pts.map(p => p[1]); let lo = Math.min(...vs), hi = Math.max(...vs); if (hi - lo < 1) { hi += .5; lo -= .5; }
+    const t0 = pts[0][0], t1 = Math.max(pts[pts.length - 1][0], t0 + 1), top = 14 * d, pad = 4 * d;
+    const x = t => pad + (t - t0) / (t1 - t0) * (W - 2 * pad), y = v => H - pad - (v - lo) / (hi - lo) * (H - top - pad);
+    g.fillStyle = C.label; g.font = `${10 * d}px system-ui`; g.fillText(fmtAxis(hi), 0, 10 * d); g.fillText(fmtAxis(lo), 0, H - 2 * d);
+    drawLine(g, pts, x, y, BAND[key], d, true, H);
+  }
+  const niceStep = r => { const p = Math.pow(10, Math.floor(Math.log10(r))), n = r / p; return (n < 1.5 ? 1 : n < 3.5 ? 2 : n < 7.5 ? 5 : 10) * p; };
+  // Full trend cards: grid, values on the left, times along the bottom, the average as a dashed line.
+  function trendPlot(c, keys, spanMin, withAvg) {
+    if (!c.clientWidth) return;
+    const d = fit(c), g = c.getContext('2d'), W = c.width, H = c.height; g.clearRect(0, 0, W, H);
+    const span = spanMin * 60000, end = hist.length ? hist[hist.length - 1][0] : Date.now(), start = end - span;
+    const all = keys.map(k => series(k, span));
+    const vs = all.flat().map(p => p[1]);
+    let lo = vs.length ? Math.min(...vs) : 0, hi = vs.length ? Math.max(...vs) : 10;
+    const step = niceStep(Math.max((hi - lo) / 2, 1)); lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step; if (hi - lo < step * 2) hi = lo + step * 2;
+    const left = 40 * d, bottom = 22 * d, top = 8 * d, right = 8 * d;
+    const x = t => left + (t - start) / span * (W - left - right), y = v => H - bottom - (v - lo) / (hi - lo) * (H - bottom - top);
+    g.font = `${12 * d}px system-ui`; g.lineWidth = d;
+    for (let v = lo; v <= hi + 1e-9; v += step) { g.strokeStyle = C.grid; g.beginPath(); g.moveTo(left, y(v)); g.lineTo(W - right, y(v)); g.stroke(); g.fillStyle = C.label; g.fillText(fmtAxis(v), 6 * d, y(v) + 4 * d); }
+    for (let i = 0; i <= 2; i++) {
+      const t = start + span * i / 2, xx = x(t);
+      g.strokeStyle = C.grid; g.beginPath(); g.moveTo(xx, top); g.lineTo(xx, H - bottom); g.stroke();
+      const s = i === 2 ? 'now' : new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M/i, '');
+      g.fillStyle = C.label; const w = g.measureText(s).width;
+      g.fillText(s, Math.min(Math.max(xx - w / 2, left), W - right - w), H - 6 * d);
+    }
+    if (withAvg && all[0].length) {
+      const avg = all[0].reduce((a, p) => a + p[1], 0) / all[0].length;
+      g.setLineDash([6 * d, 5 * d]); g.strokeStyle = C.label + '99'; g.beginPath(); g.moveTo(left, y(avg)); g.lineTo(W - right, y(avg)); g.stroke(); g.setLineDash([]);
+      const s = 'avg ' + Math.round(avg); g.fillStyle = C.label; g.fillText(s, W - right - g.measureText(s).width - 30 * d, y(avg) - 5 * d);
+    }
+    g.save(); g.beginPath(); g.rect(left, 0, W - left, H - bottom); g.clip();
+    keys.forEach((k, i) => drawLine(g, all[i], x, y, BAND[k], d, false, H - bottom, keys.length > 1 ? C[k] : null));
+    g.restore();
+  }
+  // The stress card's own chart: two minutes, filled, values in the corner (as in focus mode).
+  function stressPlot() {
+    const c = $('#stressPlot'); if (!c.clientWidth) return;
+    const d = fit(c), g = c.getContext('2d'), W = c.width, H = c.height; g.clearRect(0, 0, W, H);
+    const pts = series('stress', 120000); if (pts.length < 2) return;
+    const vs = pts.map(p => p[1]); let lo = Math.min(...vs), hi = Math.max(...vs); if (hi - lo < 4) { hi += 2; lo = Math.max(0, lo - 2); }
+    const t0 = pts[0][0], t1 = Math.max(pts[pts.length - 1][0], t0 + 1), top = 22 * d, pad = 6 * d, left = 26 * d;
+    const x = t => left + (t - t0) / (t1 - t0) * (W - left - pad), y = v => H - pad - (v - lo) / (hi - lo) * (H - top - pad);
+    g.strokeStyle = C.grid; g.lineWidth = d; for (let i = 1; i <= 5; i++) { const xx = left + (W - left - pad) * i / 6; g.beginPath(); g.moveTo(xx, top); g.lineTo(xx, H - pad); g.stroke(); }
+    g.fillStyle = C.label; g.font = `${12 * d}px system-ui`; g.fillText(Math.round(hi), 0, top); g.fillText(Math.round(lo), 0, H - pad);
+    drawLine(g, pts, x, y, BAND.stress, d, true, H - pad);
+  }
 
+  // ---- ECG: a sweep like the monitor's (new trace writes over the old, a gap just ahead of the pen) -------------
+  const SWEEP = 5000, GAP = 260, LAG = 650;
+  let play = null, playAt = 0;
   function drawEcg(ts) {
-    const c = $('#ecg'), d = fit(c), g = c.getContext('2d'), W = c.width, H = c.height;
-    g.clearRect(0, 0, W, H);
-    // Grid like the monitor: minor every 0.2 s, major every 1 s.
-    for (let i = 0; i <= WINDOW / 200; i++) { const x = W - i * W * 200 / WINDOW; g.strokeStyle = i % 5 ? '#0b1e17' : '#123526'; g.lineWidth = d; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
-    for (let y = 0; y <= 8; y++) { g.strokeStyle = y % 4 ? '#0b1e17' : '#123526'; g.beginPath(); g.moveTo(0, y * H / 8); g.lineTo(W, y * H / 8); g.stroke(); }
-    if (ecg.length > 2) {
-      const newest = ecg[ecg.length - 1][0];
-      if (play == null || newest - (play + (ts - playAt)) > 3500 || newest - (play + (ts - playAt)) < 60) { play = newest - LAG; playAt = ts; }
-      const head = play + (ts - playAt), from = head - WINDOW;
-      const pts = ecg.filter(p => p[0] >= from && p[0] <= head);
-      if (pts.length > 2) {
-        const vals = pts.map(p => p[1]).sort((a, b) => a - b);
-        const lo = vals[Math.floor(vals.length * .01)], hi = vals[Math.floor(vals.length * .99)], mid = (lo + hi) / 2, span = Math.max(600, hi - lo) * 1.25;
-        g.strokeStyle = '#3cff8f'; g.lineWidth = 2 * d; g.shadowColor = '#3cff8f'; g.shadowBlur = 8 * d; g.lineJoin = 'round';
-        g.beginPath();
-        pts.forEach((p, i) => { const x = (p[0] - from) / WINDOW * W, y = H / 2 - (p[1] - mid) / span * H; i ? g.lineTo(x, y) : g.moveTo(x, y); });
-        g.stroke(); g.shadowBlur = 0;
+    const c = $('#ecg'); if (c.clientWidth) {
+      const d = fit(c), g = c.getContext('2d'), W = c.width, H = c.height; g.clearRect(0, 0, W, H);
+      const px = W / SWEEP, big = 200 * px, small = big / 5, showSmall = small >= 5 * d;
+      g.lineWidth = d;
+      for (let i = 0; i * small <= W; i++) { if (i % 5 && !showSmall) continue; g.strokeStyle = i % 5 ? C.ecgMinor : C.ecgMajor; g.beginPath(); g.moveTo(i * small, 0); g.lineTo(i * small, H); g.stroke(); }
+      for (let i = -Math.ceil(H / 2 / small); i * small <= H / 2; i++) { if (i % 5 && !showSmall) continue; const yy = H / 2 + i * small; g.strokeStyle = i % 5 ? C.ecgMinor : C.ecgMajor; g.beginPath(); g.moveTo(0, yy); g.lineTo(W, yy); g.stroke(); }
+      if (ecg.length > 2 && fresh) {
+        const newest = ecg[ecg.length - 1][0], drift = newest - (play + (ts - playAt));
+        if (play == null || drift > 2500 || drift < 60) { play = newest - LAG; playAt = ts; }
+        const head = play + (ts - playAt), from = head - SWEEP + GAP;
+        const pts = ecg.filter(p => p[0] >= from && p[0] <= head);
+        if (pts.length > 2) {
+          const vs = pts.map(p => p[1]).sort((a, b) => a - b), lo = vs[Math.floor(vs.length * .01)], hi = vs[Math.floor(vs.length * .99)];
+          const mid = (lo + hi) / 2, span = Math.max(1200, (hi - lo) * 1.2);
+          const yOf = v => H / 2 - (v - mid) / span * H * .92;
+          g.strokeStyle = C.ecg; g.lineWidth = 2 * d; g.lineJoin = 'round'; g.shadowColor = C.ecg; g.shadowBlur = 6 * d;
+          g.beginPath(); let prevX = -1;
+          for (const p of pts) {
+            const xx = (p[0] % SWEEP) * px, yy = yOf(p[1]);
+            if (prevX < 0 || xx < prevX) g.moveTo(xx, yy); else g.lineTo(xx, yy);
+            prevX = xx;
+          }
+          g.stroke(); g.shadowBlur = 0;
+          const last = pts[pts.length - 1];
+          g.fillStyle = '#d9ffe9'; g.beginPath(); g.arc((last[0] % SWEEP) * px, yOf(last[1]), 2.5 * d, 0, 7); g.fill();
+        }
       }
     }
     requestAnimationFrame(drawEcg);
   }
-  requestAnimationFrame(drawEcg);
 
-  function line(g, W, H, pts, idx, lo, hi, color, d) {
-    const t1 = trend.length ? trend[trend.length - 1][0] : Date.now(), t0 = t1 - 30 * 60000;
-    g.strokeStyle = color; g.lineWidth = 2 * d; g.beginPath(); let on = false, lastT = 0;
-    for (const p of pts) {
-      if (p[idx] == null) { on = false; continue; }
-      const x = (p[0] - t0) / (t1 - t0) * W, y = H - 6 * d - (p[idx] - lo) / Math.max(1, hi - lo) * (H - 34 * d);
-      if (!on || p[0] - lastT > 20000) g.moveTo(x, y); else g.lineTo(x, y);
-      on = true; lastT = p[0];
+  // ---- Chips ----------------------------------------------------------------------------------------------------
+  function chips(id, list) {
+    const el = $(id);
+    if (el.children.length !== list.length) el.innerHTML = list.map(() => '<span class="chip"><span class="k"></span><span class="v"></span></span>').join('');
+    list.forEach((c, i) => {
+      const ch = el.children[i], tint = c[2];
+      ch.querySelector('.k').textContent = c[0]; ch.querySelector('.v').textContent = c[1];
+      ch.style.background = tint ? tint + '42' : '#ffffff1f'; ch.style.borderColor = tint ? tint + '99' : '#ffffff1a';
+      ch.querySelector('.v').style.color = tint ? C.text : (c[3] || C.text);
+    });
+  }
+
+  // ---- Render ---------------------------------------------------------------------------------------------------
+  const f1 = v => v == null ? '--' : (Math.round(v * 10) / 10).toFixed(1);
+  const f0 = v => v == null ? '--' : String(Math.round(v));
+  function ago(ms) { const s = Math.max(0, Math.round(ms / 1000)); if (s < 60) return s + ' s'; const m = Math.floor(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
+  function hms(ms) { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 3600) + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }
+
+  function render() {
+    const n = now || {}, t = n.trend || {}, show = fresh ? n : {};
+    document.body.classList.toggle('stale', !fresh);
+    // Top bar
+    $('#state').className = 'pill ' + (fresh ? 'live' : now ? 'lost' : '');
+    $('#stateText').textContent = fresh ? 'Live' : failures > 2 ? 'Can’t reach the monitor' : now ? 'No signal' + (receivedAgo != null ? ' · ' + ago(receivedAgo + (Date.now() - lastMsg)) : '') : 'Waiting';
+    $('#rec').hidden = !n.sessionStart; if (n.sessionStart) $('#recText').textContent = hms(Date.now() - n.sessionStart);
+    const pose = [n.posture, n.activity].filter(Boolean).join(' · '); $('#pose').hidden = !pose || !fresh; $('#pose').textContent = pose;
+    $('#wait').style.display = (now || failures > 2) ? 'none' : 'flex';
+    // HR
+    setReading('#r-hr', f0(show.hr), t.hr, C.hr);
+    const hs = $('#r-hr .heart svg');
+    if (hs) { const rr = (show.rr > 300 && show.rr < 2000) ? show.rr : show.hr ? 60000 / show.hr : 0; const a = rr ? `beat ${Math.round(rr)}ms infinite` : 'none'; if (hs.style.animation !== a) hs.style.animation = a; }
+    $('#hrLink').textContent = fresh ? 'Live' : 'No signal'; $('#hrLink').style.color = fresh ? C.good : C.warn;
+    chips('#hrChips', [['avg', f0(n.avgHr), hrBand(n.avgHr)], ['min', f0(n.minHr), hrBand(n.minHr)], ['max', f0(n.maxHr), hrBand(n.maxHr)], ['load', f0(n.load), pctBand(n.load), loadColor(n.load)]]);
+    $('#ecgBpm').textContent = f0(show.hr) + ' bpm';
+    $('#hrtNow').textContent = f0(show.hr);
+    $('#hvtR').textContent = f1(show.rmssd); $('#hvtS').textContent = f1(show.sdnn);
+    // Load
+    setReading('#r-load', f0(n.load), t.load, C.load);
+    const lw = $('#loadWord'); lw.textContent = n.loadStatus || '--'; lw.style.color = n.load == null ? C.warn : loadColor(n.load);
+    chips('#loadChips', [['HR load', n.hrLoad == null ? '--' : n.hrLoad + '%', pctBand(n.hrLoad)], ['HRV supp.', n.hrvSupp == null ? '--' : n.hrvSupp + '%', pctBand(n.hrvSupp)], ['conf.', n.loadConf == null ? '--' : n.loadConf + '%', null]]);
+    // Stress
+    const sc = pctBand(n.stress) || C.dim;
+    setReading('#r-stress', f0(n.stress), t.stress, sc);
+    const sw = $('#stressWord'); sw.textContent = n.stressWord || '--'; sw.style.color = n.stressWord === 'Moving' ? C.label : sc;
+    const dr = Object.fromEntries((n.drivers || []).map(x => [x.key, x]));
+    const drv = (k, label, fmt) => { const x = dr[k], ok = x && x.score != null && x.shown; return [label, ok ? fmt(x.shown) : '--', ok ? pctBand(x.score) : C.dim]; };
+    chips('#stressChips', [drv('hrv', 'HRV', v => v + ' ms'), drv('hr', 'Heart', v => v), drv('breath', 'Breathing', v => v + '/min'), ['Activity', n.activity || '--', '#8ca3b8']]);
+    // HRV
+    setReading('#r-rmssd', f1(show.rmssd), t.rmssd, C.rmssd);
+    setReading('#r-sdnn', f1(show.sdnn), t.sdnn, C.sdnn);
+    setReading('#r-pnn50', f0(show.pnn50), t.pnn50, C.pnn50);
+    $('#hrvQ').textContent = fresh ? (n.hrvQuality || '--') : 'No signal';
+    $('#hrvFoot').textContent = n.rrCoverage == null ? '' : 'RR coverage ' + Math.round(n.rrCoverage) + '%';
+  }
+  let drawQueued = false;
+  function drawAll() {
+    spark($('#r-hr .spark'), 'hr'); spark($('#r-load .spark'), 'load');
+    spark($('#s-rmssd'), 'rmssd'); spark($('#s-sdnn'), 'sdnn'); spark($('#s-pnn50'), 'pnn50');
+    stressPlot();
+    trendPlot($('#hrt'), ['hr'], win.hrt, true);
+    trendPlot($('#hvt'), ['rmssd', 'sdnn'], win.hvt, false);
+  }
+  function relayout() { document.querySelectorAll('.reading').forEach(layoutReading); render(); drawAll(); }
+
+  // ---- Data: a live stream (each packet the moment it lands), polling only as a fallback -------------------------
+  const base = location.pathname.replace(/\/$/, '');
+  function apply(d) {
+    failures = 0; lastMsg = Date.now();
+    fresh = d.fresh; receivedAgo = d.receivedAt ? d.serverNow - d.receivedAt : null;
+    if (d.now) now = d.now;
+    let added = false;
+    if (d.trend) { hist = d.trend; gotHistory = true; added = true; }
+    else if (d.now && d.fresh && d.now.at && (!hist.length || d.now.at - hist[hist.length - 1][0] >= 1000)) {
+      const n = d.now; hist.push([n.at, n.hr ?? null, n.rmssd ?? null, n.sdnn ?? null, n.pnn50 ?? null, n.load ?? null, n.stress ?? null]); added = true;
+      const cut = n.at - 3600000; while (hist.length && hist[0][0] < cut) hist.shift();
     }
-    g.stroke();
+    for (const p of d.ecg) if (p[0] > lastEcg) { ecg.push(p); lastEcg = p[0]; }
+    while (ecg.length && ecg[0][0] < lastEcg - 12000) ecg.shift();
+    render();
+    if (added) drawAll();
   }
-  function range(idx, pad) { const v = trend.map(p => p[idx]).filter(x => x != null); if (!v.length) return [0, 1]; return [Math.min(...v) - pad, Math.max(...v) + pad]; }
-  function axis(g, W, H, lo, hi, d) {
-    g.fillStyle = '#5b6e80'; g.font = `${11 * d}px system-ui`; g.strokeStyle = '#13202e'; g.lineWidth = d;
-    for (let i = 0; i <= 3; i++) { const v = lo + (hi - lo) * i / 3, y = H - 6 * d - i / 3 * (H - 34 * d); g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); g.fillText(Math.round(v), W - 30 * d, y - 3 * d); }
+  let es = null, polling = null;
+  async function poll() {
+    try {
+      const r = await fetch(base + '/data?since=' + lastEcg + (gotHistory ? '' : '&h=1'), { cache: 'no-store' });
+      if (r.status === 404) { failures = 9; $('#stateText').textContent = 'This link is no longer active'; return; }
+      apply(await r.json());
+    } catch (e) { failures++; render(); }
   }
-  function drawTrends() {
-    { const c = $('#th'), d = fit(c), g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height); const [lo, hi] = range(1, 5); axis(g, c.width, c.height, lo, hi, d); line(g, c.width, c.height, trend, 1, lo, hi, '#34e37e', d); }
-    { const c = $('#tv'), d = fit(c), g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height); const [lo, hi] = range(2, 3); axis(g, c.width, c.height, lo, hi, d);
-      line(g, c.width, c.height, trend, 2, lo, hi, '#ffd43b', d); line(g, c.width, c.height, trend, 3, 0, 100, '#ff9f43aa', d); }
-  }
-  addEventListener('resize', drawTrends);
+  function startPolling() { if (!polling) { polling = setInterval(poll, 500); poll(); } }
+  if (window.EventSource) { es = new EventSource(base + '/stream'); es.onmessage = e => { try { apply(JSON.parse(e.data)); } catch (x) {} }; } else startPolling();
+  setInterval(() => {
+    if (Date.now() - lastMsg > 5000) startPolling();
+    else if (polling && es && es.readyState === 1 && Date.now() - lastMsg < 1500) { clearInterval(polling); polling = null; }
+    if (Date.now() - lastMsg > 9000 && fresh) fresh = false;
+    render();
+  }, 1000);
 
-  $('#fs').onclick = () => { const e = document.documentElement; (document.fullscreenElement ? document.exitFullscreen() : (e.requestFullscreen || e.webkitRequestFullscreen).call(e)).catch?.(() => {}); };
-  // Keep the screen on while it's open, where the browser allows it.
+  // ---- Setup ----------------------------------------------------------------------------------------------------
+  document.querySelectorAll('.reading').forEach(buildReading);
+  document.querySelectorAll('.win').forEach(w => {
+    const k = w.dataset.for;
+    w.innerHTML = [5, 15, 60].map(m => `<button type="button" data-m="${m}">${m < 60 ? m + 'm' : '1h'}</button>`).join('');
+    const mark = () => w.querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.m === win[k]));
+    w.onclick = e => { const m = +e.target.dataset.m; if (m) { win[k] = m; mark(); drawAll(); } };
+    mark();
+  });
+  new ResizeObserver(relayout).observe(document.body);
+  relayout(); requestAnimationFrame(drawEcg);
+  const tick = () => { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }; tick(); setInterval(tick, 1000);
+  $('#fs').onclick = () => { const e = document.documentElement; const p = document.fullscreenElement ? document.exitFullscreen() : (e.requestFullscreen || e.webkitRequestFullscreen).call(e); if (p && p.catch) p.catch(() => {}); };
   async function wake() { try { await navigator.wakeLock?.request('screen'); } catch (e) {} }
   wake(); document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
 })();
