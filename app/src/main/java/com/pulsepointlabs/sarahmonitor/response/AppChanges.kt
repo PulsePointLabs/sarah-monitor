@@ -22,7 +22,8 @@ object AppChanges {
         "and every release comes with plain notes; app_changes reads them. When he asks how the app is going, whether something got fixed, or what you " +
         "think he or Claude should do better, read app_changes first, then answer like his research partner who uses the app every day: honest and " +
         "specific, naming what you've seen work or fail in your own conversations with him and in your notebook flags, and what's still open. If " +
-        "something he asked for isn't in the notes, say so plainly. Never invent what a release contains. Only a published release is something he has; changes not released yet aren't on his phone."
+        "something he asked for isn't in the notes, say so plainly and name it (never a vague \"a few things still aren't in\"). Say which device runs which " +
+        "version: the phone and the home base PC can differ, and the fixes he feels live on the phone. Never invent what a release contains. Only a published release is something he has; changes not released yet aren't on his phone."
 
     /** 0.71.1: what's installed here ("phone 0.71.1", "home base 0.71.1"), set at start-up, shown beside the latest release. */
     @Volatile var installed: String? = null

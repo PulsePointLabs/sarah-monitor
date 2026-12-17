@@ -29,4 +29,9 @@ class CoachingFixesTest {
         assertEquals("You're up around {stress|31}. That's the replay again; let it sit.", StressVoice.noReadout("You're up around {stress|31}. That's the replay again; let it sit."))
         assertNull(StressVoice.noReadout("Heart rate {hr|110}, HRV 6 milliseconds."))
     }
+
+    @Test fun aLongOpenNoteGetsRoom() {
+        assertEquals(60, SarahChat.replyWords("note", false, false, 20))
+        assertEquals(130, SarahChat.replyWords("note", false, false, 280))
+    }
 }

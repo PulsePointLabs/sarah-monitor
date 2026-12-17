@@ -197,7 +197,7 @@ object SarahChat {
         SarahNotebook.remindersDone(due)
         // Notes get a short acknowledgment; questions room for a real answer, and a look back over a stretch of time
         // room for a proper rundown. A long one is cut at a sentence end.
-        return liveNumbers(fitWords(SarahPersonality.cleanAddress(com.pulsepointlabs.sarahmonitor.audio.SpokenText.noToolMarkup(text)), lengthScaled(replyWords(kind, lookedBack, ctx.has("since_you_last_talked")), SarahPersonality.length.value)))
+        return liveNumbers(fitWords(SarahPersonality.cleanAddress(com.pulsepointlabs.sarahmonitor.audio.SpokenText.noToolMarkup(text)), lengthScaled(replyWords(kind, lookedBack, ctx.has("since_you_last_talked"), said.split(Regex("\\s+")).count { it.isNotBlank() }), SarahPersonality.length.value)))
     }
 
     /**
@@ -372,8 +372,11 @@ Box only what you can actually see; one box per structure, snug to its visible o
     private fun photoDates(names: List<String>, sentAt: Long): JSONArray = JSONArray(PhotoTimes.lines(names, { PhotoInfo.all.value[it] }, sentAt))
 
     /** How many words a reply may run. Pure; unit-tested. */
-    fun replyWords(kind: String, lookedBack: Boolean, catchUp: Boolean): Int = when {
+    fun replyWords(kind: String, lookedBack: Boolean, catchUp: Boolean, hisWords: Int = 0): Int = when {
         lookedBack -> 220
+        // 0.76.9: a long note where he opens up gets room for a real answer. Dec 17 1:14 AM he told her who he is
+        // (his mom, Egypt, how he was raised, the test as a kid) and the 60-word cap left one sentence about it.
+        kind == "note" && hisWords >= 100 -> 130
         kind == "note" -> 60
         kind == "photo" -> 160
         kind == "chat" -> 160
@@ -632,6 +635,8 @@ His gear catalog (his_gear_catalog) lists the devices he owns with their measure
 Each turn you get JSON: what he just said ("he_said"), whether it was a note he logged ("kind": "note") or something he asked or said to you ("question"), how it was filed, the local time, the current session (type, minutes, devices, plan, procedure tally), his live body readings, this session's notes, your recent conversation with him (across the last day or two, with times), and his_health: his latest weigh-in and body composition with its 30-day change, last night's sleep and the week's, glucose, blood pressure and SpO2 readings, and his recent sessions of every type (when, type, length, heart rate, HRV, how many notes). "today" is the date; use it with local_time to work out times for look_back.
 
 If kind is note: it is already saved. Reply like someone who was listening, in one to three short sentences (about 15 to 40 words; a little more when his Length setting is Natural and he opened up, told a story or said something that matters to him, or Long):
+- When he's calm and opens up (who he is, where he comes from, a story from his life, something he told family), the lesson about answering in a sentence or two late at night doesn't apply: that one is for when he's stressed or the message was meant for Claude. Take in what he actually told you and answer it like someone who knows him, three to five sentences, picking up the parts that matter most to him, not just the first one.
+- When he says what he's trying not to think about, that's the part to answer, gently, not the weather or the chores around it.
 - Never just say his message back to him, even in a short late-night reply ("Music videos and another cigarette, and you'd call yourself a six" on Dec 17 was only an echo): if you repeat a number he gave so he can catch a mishearing, add something of your own after it, warm or useful.
 - Show you heard the specific thing he said, in your own words (not a parrot, not a category: "a quart in and the cramping's easing, good", not "noted your sensation").
 - Then, when there's something worth saying, add one thing that's genuinely useful or meaningful, picked from the session so far: how it connects to earlier notes (a trend, a change since last time, how long since something started: "that's about twelve minutes holding now", "urge is down from the seven you had at the start"), something he said he planned or wanted earlier, a reading that actually moved, or a natural follow-up question about it (only when you're genuinely curious, not every time). Fit it to the session type: procedures (enema, catheter, sounding, plugs) care about volumes, hold time, depth, discomfort and urge trends and comfort; sexual sessions about the arc of arousal and what's building; general days about his plans, chores, rest, food, substances and how he's holding up; exercise and recovery about effort and heart rate coming back down.
