@@ -590,7 +590,8 @@ private fun live(kind: OverlayKind, ctx: ShapeContext): Live? {
             val fresh = p.trace.lastOrNull()?.let { System.currentTimeMillis() - it.timestampMs < 2_000L } == true
             // 0.59: the same number as the card, and only pressure that may be read (an inflating sensor read 200).
             val usable = p.quality.usable
-            val above = p.aboveRestKpa.takeIf { fresh && usable }
+            // 0.78.1: above his current resting level, the one number every screen shows.
+            val above = p.levelKpa.takeIf { fresh && usable }
             val t = recent.trend(Metric.Pelvic).takeIf { above != null }
             Live(
                 shape, MonitorColors.pelvic, if (above != null) Pressure.fmt(above) else "--",

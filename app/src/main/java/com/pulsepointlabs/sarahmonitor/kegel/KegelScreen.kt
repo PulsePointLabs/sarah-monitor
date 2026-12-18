@@ -141,10 +141,10 @@ fun KegelScreen(modifier: Modifier = Modifier, focusOnly: Boolean = false) {
         while (true) {
             now = System.currentTimeMillis()
             val p = MonitorHub.pelvic.value
-            s.sample(now, p.aboveRestKpa, p.bestReferenceKpa, p.thresholdKpa, MonitorHub.moveNowMg(now))
+            s.sample(now, p.levelKpa, p.bestReferenceKpa, p.thresholdKpa, MonitorHub.moveNowMg(now))
             // Keep every new pressure sample of the set (10/s) for the review.
             val lastT = setPoints.lastOrNull()?.t ?: (s.startMs - 3_000L)
-            p.trace.forEach { q -> if (q.timestampMs > lastT) q.aboveRestKpa?.let { setPoints += KegelPoint(q.timestampMs, s.aboveFloor(it)) } }
+            p.trace.forEach { q -> if (q.timestampMs > lastT) q.aboveRestKpa?.minus(p.restingFloorKpa)?.let { setPoints += KegelPoint(q.timestampMs, s.aboveFloor(it)) } }
             val n = s.at(now)
             if (n.index != lastIndex) {
                 lastIndex = n.index
@@ -338,7 +338,7 @@ private fun LiveTrace(p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot, s:
         }
         val path = androidx.compose.ui.graphics.Path(); var started = false
         pts.filter { it.timestampMs >= start }.forEach { q ->
-            val a = q.aboveRestKpa ?: return@forEach
+            val a = q.aboveRestKpa?.minus(p.restingFloorKpa) ?: return@forEach
             val x = (q.timestampMs - start).toFloat() / 20_000f * size.width
             if (!started || q.gapBefore) path.moveTo(x, y(pct(a))) else path.lineTo(x, y(pct(a)))
             started = true
@@ -470,7 +470,7 @@ internal fun DetailTrainer(
     val soFar = remember(tick) {
         val json = s.toJson(s.result(now), false, ref, pelvic.thresholdKpa)
         val rec = KegelRecord.fromJson("live", json, now)
-        val pts = pelvic.trace.mapNotNull { q -> q.aboveRestKpa?.let { KegelPoint(q.timestampMs, KegelAnalysis.toValue(s.aboveFloor(it), ref)) } }
+        val pts = pelvic.trace.mapNotNull { q -> q.aboveRestKpa?.minus(pelvic.restingFloorKpa)?.let { KegelPoint(q.timestampMs, KegelAnalysis.toValue(s.aboveFloor(it), ref)) } }
         rec?.let { KegelAnalysis.contractions(it, pts).filter { c -> c.startMs <= now } } ?: emptyList()
     }
     val (onTarget, strength, relax) = s.soFar()
@@ -552,7 +552,7 @@ private fun LiveSetGraph(p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot,
             val start = now - 30_000L
             val pts = p.trace.filter { it.timestampMs >= start }
             fun v(a: Double) = KegelAnalysis.toValue(a, ref)
-            val top = maxOf(if (ref != null) 110.0 else 1.0, (pts.mapNotNull { it.aboveRestKpa?.let(::v) }.maxOrNull() ?: 0.0) * 1.08)
+            val top = maxOf(if (ref != null) 110.0 else 1.0, (pts.mapNotNull { it.aboveRestKpa?.minus(p.restingFloorKpa)?.let(::v) }.maxOrNull() ?: 0.0) * 1.08)
             fun x(t: Long) = ((t - start).toFloat() / 30_000f) * size.width
             fun y(value: Double) = size.height - (value / top).toFloat().coerceIn(0f, 1f) * size.height
             listOf(0.25, 0.5, 0.75, 1.0).forEach { f -> drawLine(MonitorColors.trendGrid, Offset(0f, y(top * f / 1.1)), Offset(size.width, y(top * f / 1.1)), 1f) }
@@ -565,7 +565,7 @@ private fun LiveSetGraph(p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot,
             }
             val path = androidx.compose.ui.graphics.Path(); var started = false
             pts.forEach { q ->
-                val a = q.aboveRestKpa ?: return@forEach
+                val a = q.aboveRestKpa?.minus(p.restingFloorKpa) ?: return@forEach
                 if (!started || q.gapBefore) path.moveTo(x(q.timestampMs), y(v(a))) else path.lineTo(x(q.timestampMs), y(v(a)))
                 started = true
             }
@@ -646,7 +646,7 @@ internal object KegelRef {
     fun pct(rel: Double, ref: Double?, threshold: Double): Double = ref?.takeIf { it > 0.3 }?.let { rel / it * 100 } ?: (rel / threshold * 50)
 
     fun livePct(p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot, s: KegelSession?): Double? =
-        p.aboveRestKpa?.let { a -> pct(s?.aboveFloor(a) ?: a, s?.reference(p.bestReferenceKpa) ?: p.bestReferenceKpa, p.thresholdKpa) }
+        p.levelKpa?.let { a -> pct(s?.aboveFloor(a) ?: a, s?.reference(p.bestReferenceKpa) ?: p.bestReferenceKpa, p.thresholdKpa) }
 
     fun source(p: com.pulsepointlabs.sarahmonitor.core.PelvicSnapshot, s: KegelSession?): String = when {
         s?.setReferenceKpa == null -> "none"

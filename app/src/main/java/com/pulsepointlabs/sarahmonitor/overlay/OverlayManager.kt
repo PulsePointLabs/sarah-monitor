@@ -34,6 +34,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.drawWithContent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -372,11 +373,63 @@ private class OverlayOwner : LifecycleOwner, SavedStateRegistryOwner {
 class OverlayManager(private val base: Context) {
     private class Shown(
         val view: android.view.View, val owner: OverlayOwner, val params: WindowManager.LayoutParams,
-        val wm: WindowManager, val displayId: Int, val context: Context, var orient: String
+        val wm: WindowManager, val displayId: Int, val context: Context, var orient: String, val health: Health = Health()
     ) {
         /** The pill's measured width while minimized. */
         var miniW: Int? = null
     }
+
+    /**
+     * 0.78.1: is this overlay still alive? The watchdog bumps [probe] every few seconds; the content reads it, so a
+     * working overlay recomposes ([composedAt]) and redraws ([drawnAt]) right after. One that doesn't answer for
+     * [STUCK_MS] while its window is up is frozen (he saw them freeze until he switched them off and on).
+     */
+    private class Health {
+        val probe = MutableStateFlow(0L)
+        val composedAt = java.util.concurrent.atomic.AtomicLong(0L)
+        val drawnAt = java.util.concurrent.atomic.AtomicLong(0L)
+        val bornAt = android.os.SystemClock.uptimeMillis()
+    }
+
+    /** When each overlay kind was last rebuilt by the watchdog (so a broken one can't loop). */
+    private val rebuiltAt = mutableMapOf<OverlayKind, Long>()
+    private var watching = false
+    private var lastStatus: String? = null
+
+    /**
+     * Every [PROBE_MS]: bump each overlay; one whose content hasn't recomposed or drawn since a bump [STUCK_MS] ago
+     * (window attached and visible) is logged with what we know and rebuilt in place, as switching it off and on did.
+     */
+    private fun watchdog() {
+        val now = android.os.SystemClock.uptimeMillis()
+        for ((kind, s) in shown.toList()) {
+            val h = s.health
+            val v = s.view
+            // A screen that's off or asleep doesn't draw anything: that's not frozen.
+            val screenOn = runCatching { v.display?.state == android.view.Display.STATE_ON }.getOrDefault(true)
+            val up = v.isAttachedToWindow && v.windowVisibility == android.view.View.VISIBLE && screenOn
+            val asked = h.probe.value
+            if (up && asked > 0L && now - asked >= STUCK_MS && (h.composedAt.get() < asked || h.drawnAt.get() < asked)) {
+                val last = rebuiltAt[kind] ?: 0L
+                com.pulsepointlabs.sarahmonitor.core.DiagLog.add(
+                    "overlay", "frozen",
+                    "kind" to kind.name, "display" to s.displayId, "age_s" to (now - h.bornAt) / 1000,
+                    "composed_ago_s" to (now - h.composedAt.get()) / 1000, "drawn_ago_s" to (now - h.drawnAt.get()) / 1000,
+                    "hw" to v.isHardwareAccelerated, "rebuilt" to (now - last >= REBUILD_GAP_MS)
+                )
+                if (now - last >= REBUILD_GAP_MS) {
+                    rebuiltAt[kind] = now
+                    hide(kind)
+                    sync()
+                    continue
+                }
+            }
+            // Ask again only once the last ask was answered (or is old enough to judge).
+            if (asked == 0L || (h.composedAt.get() >= asked && h.drawnAt.get() >= asked) || now - asked >= STUCK_MS) h.probe.value = now
+        }
+        handler.postDelayed(watchRun, PROBE_MS)
+    }
+    private val watchRun = Runnable { watchdog() }
 
     private val shown = mutableMapOf<OverlayKind, Shown>()
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -397,7 +450,7 @@ class OverlayManager(private val base: Context) {
         val enabled = (if (hidden) emptySet() else requested - waiting.toSet()).toList()
         val canDraw = OverlaySettings.canDraw(base)
         val screen = if (display == android.view.Display.DEFAULT_DISPLAY) "the phone" else "DeX"
-        OverlaySettings.setStatus(when {
+        val status = when {
             !canDraw -> "Not floating: Android's permission for overlays is off."
             !OverlaySettings.on.value -> "Not floating: overlays are switched off for $screen."
             requested.isEmpty() && OverlaySettings.othersHidden.value -> "Not floating: hidden with a long-press on ＋. Long-press it again."
@@ -408,12 +461,16 @@ class OverlayManager(private val base: Context) {
             enabled.isEmpty() -> "Not floating: " + waiting.joinToString(" and ") { it.label } + " waits for its sensor to be connected and in."
             else -> "Floating now on $screen: " + enabled.joinToString(", ") { it.label } +
                 (if (waiting.isEmpty()) "" else ". " + waiting.joinToString(" and ") { it.label } + " waits for its sensor.")
-        })
+        }
+        OverlaySettings.setStatus(status)
+        // 0.78.1: every change in what's floating, and why, goes in the problem report.
+        if (status != lastStatus) { lastStatus = status; com.pulsepointlabs.sarahmonitor.core.DiagLog.add("overlay", "status", "text" to status) }
         // Hide removed ones and ones that are on the wrong display.
         shown.keys.toList().forEach { kind ->
             if (!canDraw || kind !in enabled || shown[kind]?.displayId != display) hide(kind)
         }
         if (!canDraw) return
+        if (!watching) { watching = true; handler.postDelayed(watchRun, PROBE_MS) }
         enabled.forEachIndexed { index, kind -> if (kind !in shown) show(kind, index, display) }
         // Rotated: each orientation has its own remembered layout.
         shown.forEach { (kind, s) ->
@@ -422,7 +479,10 @@ class OverlayManager(private val base: Context) {
         }
     }
 
-    fun hideAll() = shown.keys.toList().forEach(::hide)
+    fun hideAll() {
+        handler.removeCallbacks(watchRun); watching = false
+        shown.keys.toList().forEach(::hide)
+    }
 
     private fun hide(kind: OverlayKind) {
         val s = shown.remove(kind) ?: return
@@ -552,10 +612,14 @@ class OverlayManager(private val base: Context) {
         val owner = OverlayOwner().also { it.start() }
         /** When the wheel last changed this overlay's opacity (shows the percent briefly). */
         val flash = MutableStateFlow(0L)
+        val health = Health()
         val view = ComposeView(context).apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
+                // Watchdog: answer each probe by recomposing here and drawing below.
+                val probed by health.probe.collectAsState()
+                androidx.compose.runtime.SideEffect { if (probed > 0L) health.composedAt.set(android.os.SystemClock.uptimeMillis()) }
                 val screenAlpha by OverlaySettings.opacity.collectAsState()
                 val own by OverlaySettings.cardOpacities.collectAsState()
                 val alpha = own[OverlaySettings.minKey(kind, profile)] ?: screenAlpha
@@ -585,6 +649,11 @@ class OverlayManager(private val base: Context) {
                     androidx.compose.foundation.layout.Box(
                         Modifier
                             .fillMaxSize()
+                            .drawWithContent {
+                                drawContent()
+                                // Reading the probe here makes each probe redraw this window too.
+                                if (probed > 0L) health.drawnAt.set(android.os.SystemClock.uptimeMillis())
+                            }
                             .graphicsLayer { this.alpha = if (fadeAll) alpha else 1f }
                             .pointerHoverIcon(PointerIcon(android.view.PointerIcon.TYPE_GRAB))
                     ) {
@@ -626,7 +695,7 @@ class OverlayManager(private val base: Context) {
             owner.destroy()
             return
         }
-        val s = Shown(frame, owner, params, wm, displayId, context, orient)
+        val s = Shown(frame, owner, params, wm, displayId, context, orient, health)
         shown[kind] = s
         if (isMin(kind, s)) placeMini(kind, s) else { commit(kind, s); unstack(kind, s) }
     }
@@ -928,6 +997,10 @@ class OverlayManager(private val base: Context) {
 /** Holds an overlay's content and gives all its touches to the window's gesture handler (Compose would swallow them). */
 /** Height of a minimized overlay's pill. */
 private const val MINI_H_DP = PillLayout.C_HEIGHT
+/** Watchdog: how often each overlay is asked to show it's alive, how long it gets to answer, how often it may be rebuilt. */
+private const val PROBE_MS = 3_000L
+private const val STUCK_MS = 10_000L
+private const val REBUILD_GAP_MS = 60_000L
 
 private class TouchFrame(
     context: Context, private val gesture: android.view.View.OnTouchListener, private val onMiddleClick: () -> Unit = {},

@@ -80,12 +80,19 @@ data class PelvicSnapshot(
      * 0.64: how far the resting level has crept up above the set rest (0 when it hasn't). Contractions are measured
      * from here, so a slow creep isn't read as one endless squeeze; the number on the card stays above the set rest.
      */
-    val restingFloorKpa: Double = 0.0
+    val restingFloorKpa: Double = 0.0,
+    /**
+     * 0.78.1: the one pelvic number every screen shows (card, overlay, Kegel): pressure above his current resting
+     * level ([restingFloorKpa] off the set rest, following drift both ways). Null when there's no rest yet.
+     */
+    val levelKpa: Double? = null
 ) {
     /** The reference to score against: one captured by hand wins, else the one learned from his squeezes. */
     val bestReferenceKpa: Double? get() = referenceKpa ?: autoReferenceKpa
     /** Above-rest pressure only when it may be analyzed (null while previewing, calibrating or faulted). */
     val usableAboveRestKpa: Double? get() = aboveRestKpa?.takeIf { quality.usable }
+    /** [levelKpa] only when it may be analyzed: what the card and overlay show. */
+    val usableLevelKpa: Double? get() = levelKpa?.takeIf { quality.usable }
 }
 
 /**
@@ -523,7 +530,8 @@ class PelvicProcessor {
             sustained = holdS != null && holdS > MAX_CONTRACTION_S,
             seat = seat,
             autoReferenceKpa = autoReference(nowMs, threshold),
-            restingFloorKpa = floor.kpa
+            restingFloorKpa = floor.kpa,
+            levelKpa = above?.let { it - floor.kpa }
         )
     }
 
@@ -704,7 +712,10 @@ class RestingFloor {
         if ((at == Long.MIN_VALUE || t - at >= 500L) && win.last().first - win.first().first >= MIN_SPAN_MS) {
             at = t
             val f = PelvicProcessor.percentile(win.map { it.second }, 0.1)
-            kpa = if (f < thresholdKpa * 0.5) 0.0 else f
+            // 0.78.1: follows a slow slide down as well as a creep up (he saw the overlay sit below zero). Replayed on
+            // the Dec 7, 9 and 17 recordings: time reading below zero fell by half to two thirds, squeeze peaks
+            // unchanged. Inside half the hold threshold either way it stays 0, so a steady session reads as before.
+            kpa = if (kotlin.math.abs(f) < thresholdKpa * 0.5) 0.0 else f
         }
         return kpa
     }

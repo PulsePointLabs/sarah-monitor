@@ -127,8 +127,24 @@ class CalibrationAndReadAloudTest {
         assertEquals(6, s.pulseCount - mid)
         assertEquals(0.6, s.restingFloorKpa, 0.15)
         assertTrue(!s.sustained)
-        // The number on the card is still against the set rest.
+        // Recorded against the set rest; 0.78.1: the card, overlay and Kegel show it from the current resting level.
         assertEquals(0.6, s.aboveRestKpa!!, 0.05)
+        assertEquals(0.0, s.levelKpa!!, 0.15)
+    }
+
+    /** 0.78.1: a slow slide below the set rest (he saw the overlay sit negative) is followed the same way. */
+    @Test fun aSlidingRestDoesntReadNegative() {
+        val p = PelvicProcessor().apply { autoSeat = true }
+        var t = feed(p, 0, 7.0) { 22.0 + 0.03 * sin(it / 300.0) }
+        t = feed(p, t, 30.0) { 22.0 }
+        val c = t
+        // Over 40 s the resting level slides down 0.45 kPa (3.4 mmHg, too little for the shift alarm) and stays.
+        val level = { x: Long -> 22.0 - minOf(0.45, (x - c) / 40_000.0 * 0.45) + if ((x - c) % 15_000L in 5_000L until 7_000L) 2.5 else 0.0 }
+        t = feed(p, t, 150.0, level)
+        val s = p.ingest(t, 21.55)
+        assertEquals(-0.45, s.aboveRestKpa!!, 0.1)
+        assertEquals(0.0, s.levelKpa!!, 0.15)
+        assertTrue(s.restingFloorKpa < 0)
     }
 
     /** A real surge of tone (fast, well above rest, held past a contraction) is still reported as sustained. */

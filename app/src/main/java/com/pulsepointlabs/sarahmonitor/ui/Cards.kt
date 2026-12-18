@@ -418,7 +418,7 @@ private fun PelvicTrendCard() {
     val pelvic by MonitorHub.pelvic.collectAsState()
     val recent by MonitorHub.recent.collectAsState()
     TrendCardFrame("Pressure trend", MonitorColors.pelvic, com.pulsepointlabs.sarahmonitor.core.Pressure.label, current = {
-        LiveValue(null, pelvic.usableAboveRestKpa?.let { com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(it) }, 4, trendColor(recent.trend(Metric.Pelvic)))
+        LiveValue(null, pelvic.usableLevelKpa?.let { com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(it) }, 4, trendColor(recent.trend(Metric.Pelvic)))
     }) { start, end ->
         TrendChart(
             series = listOf(Series("Above rest", MonitorColors.pelvic, trends.map { it.timestampMs to it.pelvic?.let(com.pulsepointlabs.sarahmonitor.core.Pressure::value) })),
@@ -456,7 +456,7 @@ private fun PelvicCard() {
         fixed { CardTitle("Pelvic", if (overlay) look.color else MonitorColors.pelvic, com.pulsepointlabs.sarahmonitor.core.Pressure.label) { if (reading || overlay) Text(look.word, color = look.color, fontSize = s.sp(13f), maxLines = 1) } }
         flex {
             if (reading) BigReading(
-                value = com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.aboveRestKpa),
+                value = com.pulsepointlabs.sarahmonitor.core.Pressure.fmt(p.levelKpa),
                 color = color, maxChars = 4,
                 trend = recent.values(Metric.Pelvic).map(com.pulsepointlabs.sarahmonitor.core.Pressure::value),
                 trendStrength = recent.trend(Metric.Pelvic),

@@ -235,6 +235,7 @@ object MonitorHub {
                 p.toneKpa?.let { put("tone_now_mmhg", mm(it)) }
                 put("contractions_last_minute", p.livePulses)
                 if (p.restingFloorKpa > 0) put("resting_level_crept_up_mmhg", mm(p.restingFloorKpa))
+                if (p.restingFloorKpa < 0) put("resting_level_slid_down_mmhg", mm(-p.restingFloorKpa))
                 if (p.expelling) put("expulsion_pattern_now", true)
             }
             p.restKpa?.let { put("rest_mmhg", Math.round(it * 7.50062)) }
@@ -664,7 +665,7 @@ object MonitorHub {
                 if (sample.monotonicMs - lastPublish >= 33L || snapshot.capture != null) {
                     lastPublish = sample.monotonicMs
                     _pelvic.value = snapshot
-                    if (recentRecorder.add(Metric.Pelvic, sample.timestampMs, snapshot.usableAboveRestKpa)) _recent.value = recentRecorder.snapshot()
+                    if (recentRecorder.add(Metric.Pelvic, sample.timestampMs, snapshot.usableLevelKpa)) _recent.value = recentRecorder.snapshot()
                 }
             }
         }
