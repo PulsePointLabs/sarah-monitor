@@ -22,6 +22,14 @@ class Live(private val configDir: File) {
         }
     }
 
+    /**
+     * 0.78: the hosted live page. config/firebase.json on the PC (never in the repo) holds the Realtime Database
+     * address, its write key and the public page link. The phone fetches it once over the tailnet and then streams
+     * straight to Firebase, so the page works with this PC off. Null when the file isn't there.
+     */
+    fun firebase(): JSONObject? = runCatching { JSONObject(File(configDir, "firebase.json").readText()) }.getOrNull()
+        ?.takeIf { it.optString("db").startsWith("https://") && it.optString("secret").isNotBlank() && it.optString("page").startsWith("https://") }
+
     private var latest: JSONObject? = null
     private var receivedAt = 0L
     private val trend = ArrayDeque<JSONArray>()      // [t, hr, rmssd, sdnn, pnn50, load, stress]

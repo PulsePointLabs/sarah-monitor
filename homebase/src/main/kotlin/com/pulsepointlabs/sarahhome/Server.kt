@@ -129,7 +129,9 @@ class Server(val archive: Archive, val devices: Devices, val brain: Brain, val v
             p == listOf("live") && (method == "PUT" || method == "GET") -> {
                 val l = alerts?.live ?: return send(ex, 503, JSONObject().put("error", "live off"))
                 if (method == "PUT") l.put(json(ex))
-                send(ex, 200, JSONObject().put("url", alerts.publicBase(ex.requestHeaders.getFirst("Host")) + "/live/" + l.token))
+                val fb = l.firebase()
+                if (fb != null) send(ex, 200, JSONObject().put("url", fb.getString("page")).put("db", fb.getString("db")).put("key", fb.getString("secret")))
+                else send(ex, 200, JSONObject().put("url", alerts.publicBase(ex.requestHeaders.getFirst("Host")) + "/live/" + l.token))
             }
             p.size == 2 && p[0] == "alerts" && method == "DELETE" -> send(ex, 200, JSONObject().put("deleted", alerts?.delete(p[1]) ?: false))
             p == listOf("sarah", "chat") && method == "POST" -> {

@@ -26,10 +26,10 @@ fun LiveShareSection(onMessage: (String) -> Unit) {
     val url by LiveShare.url.collectAsState()
     val status by LiveShare.status.collectAsState()
     SettingsSection("Live dashboard link", MonitorColors.hr, icon = androidx.compose.material.icons.Icons.Default.Share,
-        subtitle = "Anyone with this link sees your live numbers full screen, like focus mode: heart rate, ECG, HRV, stress, breathing, posture. No sign-in. It goes through your PC, so the PC has to be on.") {
+        subtitle = "Anyone with this link sees your live numbers full screen, like focus mode: heart rate, ECG, HRV, stress, breathing, posture. No sign-in, nothing to install. The phone sends straight to the hosted page, so it works with your PC off. Never anything sexual.") {
         SettingRow("Share live numbers", status) { SettingSwitch(on) { LiveShare.setOn(context, it) } }
         val u = url
-        if (u == null) Text("The link shows here once the phone has reached the home base.", color = MonitorColors.label, fontSize = 13.sp)
+        if (u == null) Text("The link shows here after the phone's first visit to the home base (one time only).", color = MonitorColors.label, fontSize = 13.sp)
         else {
             Text(u, color = MonitorColors.text, fontSize = 13.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

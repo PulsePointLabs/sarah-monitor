@@ -479,10 +479,14 @@ object HomeBase {
         if (!paired) error("not paired")
         return JSONObject(call(Request.Builder().url(base() + "/v1/live").put(packet.toString().toRequestBody(JSON)), liveHttp)).optString("url").ifBlank { null }
     }
-    fun liveLink(): String? {
+    fun liveLink(): String? = liveConfig()?.optString("url")?.ifBlank { null }
+    /** 0.78: {url, db, key}: the public page link, plus the Firebase address and write key when the PC has them. */
+    fun liveConfig(): JSONObject? {
         if (!paired) return null
-        return JSONObject(call(Request.Builder().url(base() + "/v1/live").get(), liveHttp)).optString("url").ifBlank { null }
+        return JSONObject(call(Request.Builder().url(base() + "/v1/live").get(), liveHttp))
     }
+    /** 0.78: Firebase Realtime Database REST, kept warm (one TLS connection reused) so each packet is one quick write. */
+    val firebaseHttp: OkHttpClient = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).writeTimeout(5, TimeUnit.SECONDS).build()
 
     /** 0.73: he answered before anyone was texted: the page comes down. */
     suspend fun deleteAlert(id: String) = withContext(Dispatchers.IO) {
