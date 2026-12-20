@@ -437,7 +437,14 @@ class LocalEars(
                 val gain = Math.pow(10.0, (-22.0 - speechDb) / 20.0).coerceIn(1.0, 8.0)
                 if (gain > 1.01) for (i in 0 until n) pcm[i] = (pcm[i] * gain).toInt().coerceIn(-32768, 32767).toShort()
                 ring.write(pcm, n)
-                for (i in 0 until n) { bytes[2 * i] = (pcm[i].toInt() and 0xff).toByte(); bytes[2 * i + 1] = (pcm[i].toInt() shr 8).toByte() }
+                // 0.78.2: digital silence (a muted or borrowed mic hands over zeros) gets a 1-bit dither before the
+                // recognizers. Vosk's native code aborted the whole app on flat audio on Dec 14 (SIGABRT in
+                // SymPosSemiDefEig, sp-matrix.cc: a singular matrix); dither is Kaldi's own guard against that.
+                val flat = Dither.isFlat(pcm, n)
+                for (i in 0 until n) {
+                    val v = if (flat) Dither.sample(pcm[i]) else pcm[i].toInt()
+                    bytes[2 * i] = (v and 0xff).toByte(); bytes[2 * i + 1] = (v shr 8).toByte()
+                }
                 if (speaking) {
                     if (quietMs >= 300) { onsetSample = ring.written - n; loudest = db }
                     loudest = maxOf(loudest, db)
@@ -592,4 +599,13 @@ class LocalEars(
             MicRoute.close(context, route)
         }
     }
+}
+
+
+/** 0.78.2: keeps flat (digitally silent) audio from reaching the recognizers as exact zeros. Pure apart from the random. */
+internal object Dither {
+    private val rnd = java.util.Random()
+    /** Every sample within one step of zero. */
+    fun isFlat(pcm: ShortArray, n: Int): Boolean { for (i in 0 until n) if (kotlin.math.abs(pcm[i].toInt()) > 1) return false; return n > 0 }
+    fun sample(v: Short): Int = v.toInt() + rnd.nextInt(3) - 1
 }
