@@ -144,10 +144,20 @@ object SarahThread {
                     return true
                 }
             }
-            com.pulsepointlabs.sarahmonitor.core.SarahControls.handle(c, said)?.let { o ->
-                SarahMemory.add("ben", said, "Setting", now, via = "chat")
-                finish(o.say, spoken = true)
+            val o = com.pulsepointlabs.sarahmonitor.core.SarahControls.handle(c, said)
+            if (o != null) {
                 if (o.restartMic) MonitorHub.handsFree.restart()
+                // 0.78.2: a setting inside a longer message: changed, and she answers the rest (it used to stop here).
+                if (!com.pulsepointlabs.sarahmonitor.core.SarahControls.moreThanASetting(said)) {
+                    SarahMemory.add("ben", said, "Setting", now, via = "chat")
+                    finish(o.say, spoken = true)
+                    return true
+                }
+                SarahMemory.add("ben", said, "Chat", now, via = "chat", replyTo = replyTo)
+                SarahMemory.add("sarah", o.say)
+                // The setting's said while she thinks about the rest (not before it: that held her reply up).
+                work.launch { MonitorHub.audio.say(o.say, urgent = true) }
+                answer(c, now)
                 return true
             }
             com.pulsepointlabs.sarahmonitor.core.SarahControls.forgetUndo()

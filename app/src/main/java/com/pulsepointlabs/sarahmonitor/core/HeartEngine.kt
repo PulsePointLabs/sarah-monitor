@@ -219,10 +219,17 @@ class LoadBaselineStore(context: android.content.Context) {
     fun load(): PhysiologicalStressBaseline? {
         val hr = prefs.getFloat("hr", Float.NaN)
         val rmssd = prefs.getFloat("rmssd", Float.NaN)
-        return if (hr.isNaN() || rmssd.isNaN() || rmssd <= 0f) null else PhysiologicalStressBaseline(hr.toDouble(), rmssd.toDouble())
+        if (hr.isNaN() || rmssd.isNaN() || rmssd <= 0f) return null
+        // 0.78.2: the calmest level reached; missing on a baseline saved before (it's anchored from the next calm stretch).
+        val aHr = prefs.getFloat("anchor_hr", Float.NaN).takeIf { !it.isNaN() }?.toDouble()
+        val aRm = prefs.getFloat("anchor_rmssd", Float.NaN).takeIf { !it.isNaN() && it > 0f }?.toDouble()
+        return PhysiologicalStressBaseline(hr.toDouble(), rmssd.toDouble(), aHr, aRm)
     }
 
     fun save(baseline: PhysiologicalStressBaseline) {
-        prefs.edit().putFloat("hr", baseline.hr.toFloat()).putFloat("rmssd", baseline.rmssdMs.toFloat()).apply()
+        prefs.edit().putFloat("hr", baseline.hr.toFloat()).putFloat("rmssd", baseline.rmssdMs.toFloat()).apply {
+            baseline.anchorHr?.let { putFloat("anchor_hr", it.toFloat()) }
+            baseline.anchorRmssdMs?.let { putFloat("anchor_rmssd", it.toFloat()) }
+        }.apply()
     }
 }

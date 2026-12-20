@@ -409,9 +409,11 @@ class OverlayManager(private val base: Context) {
             val screenOn = runCatching { v.display?.state == android.view.Display.STATE_ON }.getOrDefault(true)
             val up = v.isAttachedToWindow && v.windowVisibility == android.view.View.VISIBLE && screenOn
             val asked = h.probe.value
-            if (up && asked > 0L && now - asked >= STUCK_MS && (h.composedAt.get() < asked || h.drawnAt.get() < asked)) {
+            // 0.78.2: frozen = it stopped drawing (what he sees). Composition alone lagging isn't a freeze on screen.
+            if (up && asked > 0L && now - asked >= STUCK_MS && h.drawnAt.get() < asked) {
                 val last = rebuiltAt[kind] ?: 0L
-                com.pulsepointlabs.sarahmonitor.core.DiagLog.add(
+                // Logged when it's rebuilt, not on every probe while it waits for the next rebuild.
+                if (now - last >= REBUILD_GAP_MS) com.pulsepointlabs.sarahmonitor.core.DiagLog.add(
                     "overlay", "frozen",
                     "kind" to kind.name, "display" to s.displayId, "age_s" to (now - h.bornAt) / 1000,
                     "composed_ago_s" to (now - h.composedAt.get()) / 1000, "drawn_ago_s" to (now - h.drawnAt.get()) / 1000,
@@ -618,7 +620,10 @@ class OverlayManager(private val base: Context) {
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
                 // Watchdog: answer each probe by recomposing here and drawing below.
-                val probed by health.probe.collectAsState()
+                // 0.78.2: read here, while composing, so each probe recomposes this window. Read only inside the
+                // SideEffect (as in 0.78.1) it never did: every overlay looked frozen and was rebuilt once a minute all day
+                // (thousands of "frozen" lines a day, which also pushed everything else out of the diag log).
+                val probed = health.probe.collectAsState().value
                 androidx.compose.runtime.SideEffect { if (probed > 0L) health.composedAt.set(android.os.SystemClock.uptimeMillis()) }
                 val screenAlpha by OverlaySettings.opacity.collectAsState()
                 val own by OverlaySettings.cardOpacities.collectAsState()

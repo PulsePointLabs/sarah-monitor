@@ -6,8 +6,19 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** One live alert: [spoken] is what Sarah says, [short] is for the screen. */
-data class LiveAlert(val kind: AlertKind, val severity: FlagSeverity, val spoken: String, val short: String, val atMs: Long)
+/**
+ * One live alert: [spoken] is what Sarah says, [short] is for the screen. [still] (0.78.2): what must still be true of
+ * the live reading when her turn comes, or it isn't said (a reading that already crossed back).
+ */
+data class LiveAlert(val kind: AlertKind, val severity: FlagSeverity, val spoken: String, val short: String, val atMs: Long, val still: Still? = null)
+
+/**
+ * 0.78.2: the condition an alert states, checked against the reading on screen ([key] as in [LiveSlots]) right before
+ * she says it. A reading that's gone (strap off) doesn't cancel it. Pure; unit-tested.
+ */
+data class Still(val key: String, val min: Double? = null, val max: Double? = null) {
+    fun holds(value: Double?): Boolean = value == null || ((min == null || value >= min) && (max == null || value <= max))
+}
 
 data class AlertLimits(val highHr: Int = 0, val lowHr: Int = 45, val longHoldS: Int = 10)
 
@@ -52,11 +63,11 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
         shift.reset(); pulses.clear(); pulsePeaks.clear(); lastPulseCount = 0; holdLatched = false; burstChainStart = null
     }
 
-    private fun fire(out: MutableList<LiveAlert>, kind: AlertKind, t: Long, severity: FlagSeverity, spoken: String, short: String) {
+    private fun fire(out: MutableList<LiveAlert>, kind: AlertKind, t: Long, severity: FlagSeverity, spoken: String, short: String, still: Still? = null) {
         val previous = lastFired[kind]
         if (previous != null && t - previous < kind.cooldownMs) return
         lastFired[kind] = t
-        out += LiveAlert(kind, severity, spoken, short, t)
+        out += LiveAlert(kind, severity, spoken, short, t, still)
     }
 
     private fun median(histogram: IntArray, count: Int): Int? {
@@ -123,7 +134,8 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                 if (t - since >= 30_000L && AlertKind.HighHr !in latched) {
                     latched += AlertKind.HighHr
                     fire(out, AlertKind.HighHr, t, if (now >= 150) FlagSeverity.High else FlagSeverity.Notable,
-                        "Heart rate {hr|$now}${changeWords()}. Above $highLimit for 30 seconds.", "HR $now (> $highLimit)")
+                        "Heart rate {hr|$now}${changeWords()}. Above $highLimit for 30 seconds.", "HR $now (> $highLimit)",
+                        Still("hr", min = highLimit.toDouble()))
                 }
             } else {
                 highSince = null
@@ -132,11 +144,13 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
         }
         if (s < lim.lowHr) {
             val since = lowSince ?: t.also { lowSince = it }
+            // 0.78.2: a fast drop just said already covers it (it said both, seconds apart).
+            if (lastFired[AlertKind.HrDrop]?.let { t - it < 120_000L } == true) latched += AlertKind.LowHr
             if (t - since >= 30_000L && AlertKind.LowHr !in latched) {
                 latched += AlertKind.LowHr
                 fire(out, AlertKind.LowHr, t, if (now < 40) FlagSeverity.High else FlagSeverity.Notable,
                     if (lim.lowHr >= 60) "Heart rate's down to {hr|$now}, under your ${lim.lowHr} target." else "Heart rate is low, {hr|$now}, under ${lim.lowHr} for 30 seconds.",
-                    "HR $now (< ${lim.lowHr})")
+                    "HR $now (< ${lim.lowHr})", Still("hr", max = lim.lowHr - 1.0))
             }
         } else {
             lowSince = null
@@ -150,7 +164,8 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                 latched += AlertKind.HrSurge
                 val secs = ((t - lowest.first) / 1000).coerceAtLeast(1)
                 fire(out, AlertKind.HrSurge, t, if (rise >= 40) FlagSeverity.High else FlagSeverity.Notable,
-                    "Heart rate surge: {hr|$now}, up {hr^${lowest.second.roundToInt()}|${rise.roundToInt()}} in $secs seconds.", "HR surge +${rise.roundToInt()}")
+                    "Heart rate surge: {hr|$now}, up {hr^${lowest.second.roundToInt()}|${rise.roundToInt()}} in $secs seconds.", "HR surge +${rise.roundToInt()}",
+                    Still("hr", min = lowest.second + 15))
             } else if (rise < 10) latched -= AlertKind.HrSurge
         }
         // Fast drop under rest (0.50): a vagal response (a catheter at the sphincter or bladder neck, straining, a
@@ -164,14 +179,17 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                 latched += AlertKind.HrDrop
                 val secs = ((t - highest.first) / 1000).coerceAtLeast(1)
                 fire(out, AlertKind.HrDrop, t, if (now < 50 || fall >= 30) FlagSeverity.High else FlagSeverity.Notable,
-                    "Heart rate fell fast: {hr|$now}, down {hr_${highest.second.roundToInt()}|${fall.roundToInt()}} in $secs seconds, under your rest.", "HR drop -${fall.roundToInt()}")
+                    "Heart rate fell fast: {hr|$now}, down {hr_${highest.second.roundToInt()}|${fall.roundToInt()}} in $secs seconds, under your rest.", "HR drop -${fall.roundToInt()}",
+                    Still("hr", max = rest - 1.0))
             } else if (s >= rest) latched -= AlertKind.HrDrop
         }
         shift.add(t, bpm)?.let { c ->
             val up = c.direction == SustainedHrDirection.Increase
             fire(out, AlertKind.HrShift, t, FlagSeverity.Info,
                 "Heart rate has ${if (up) "climbed" else "settled"} and held: {hr|${c.recentBpm.roundToInt()}} now, ${if (up) "up" else "down"} {hr${if (up) "^" else "_"}${c.baselineBpm.roundToInt()}|${abs(c.deltaBpm).roundToInt()}} from the last couple of minutes.",
-                "HR ${if (up) "up" else "down"} ${abs(c.deltaBpm).roundToInt()} (held)")
+                "HR ${if (up) "up" else "down"} ${abs(c.deltaBpm).roundToInt()} (held)",
+                // 0.78.2: still held by her turn (a "held" climb that had already faded).
+                if (up) Still("hr", min = c.baselineBpm + 8) else Still("hr", max = c.baselineBpm - 8))
         }
         // HRV drop: RMSSD at or below 60% of the session median for a minute.
         if (rmssd != null && rmssd.isFinite()) {
@@ -186,7 +204,8 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                     if (t - since >= 60_000L && AlertKind.HrvDrop !in latched) {
                         latched += AlertKind.HrvDrop
                         fire(out, AlertKind.HrvDrop, t, if (rmssd <= rMed * 0.4) FlagSeverity.High else FlagSeverity.Notable,
-                            "HRV has dropped: RMSSD {rmssd|${rmssd.roundToInt()}}, against a session median of $rMed.", "RMSSD ${rmssd.roundToInt()} (median $rMed)")
+                            "HRV has dropped: RMSSD {rmssd|${rmssd.roundToInt()}}, against a session median of $rMed.", "RMSSD ${rmssd.roundToInt()} (median $rMed)",
+                            Still("rmssd", max = rMed * 0.7))
                     }
                 } else {
                     hrvLowSince = null
@@ -202,7 +221,8 @@ class LiveAlertEngine(private val limits: () -> AlertLimits = { AlertLimits() })
                     latched += AlertKind.HighLoad
                     val high = load >= 82
                     fire(out, AlertKind.HighLoad, t, if (high) FlagSeverity.High else FlagSeverity.Notable,
-                        if (high) "Load is high, {load|$load}." else "Load is elevated, {load|$load}, for a minute now.", "Load $load")
+                        if (high) "Load is high, {load|$load}." else "Load is elevated, {load|$load}, for a minute now.", "Load $load",
+                        Still("load", min = 50.0))
                 }
             } else {
                 loadSince = null

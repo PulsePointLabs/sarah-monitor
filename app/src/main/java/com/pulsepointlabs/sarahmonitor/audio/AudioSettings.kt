@@ -15,8 +15,9 @@ enum class AlertMode(val label: String, val tone: Boolean, val voice: Boolean) {
 
 /** Live alerts. Rules match the session auto-flags, so what you hear live is what review shows afterwards. */
 enum class AlertKind(val label: String, val detail: String, val defaultMode: AlertMode, val cooldownMs: Long) {
-    HighHr("High heart rate", "15 s average above the limit for 30 s", AlertMode.Voice, 3 * 60_000L),
-    LowHr("Low heart rate", "15 s average below the limit for 30 s", AlertMode.Voice, 3 * 60_000L),
+    HighHr("High heart rate", "15 s average above the limit for 30 s", AlertMode.Voice, 10 * 60_000L),
+    // 0.78.2: 10 minutes between (it was 3): hovering near the target it repeated every few minutes.
+    LowHr("Low heart rate", "15 s average below the limit for 30 s", AlertMode.Voice, 10 * 60_000L),
     HrSurge("Heart-rate surge", "Up 25+ bpm within a minute", AlertMode.Voice, 2 * 60_000L),
     HrDrop("Fast heart-rate drop", "Down 15+ bpm within a minute to under this session's rest (a vagal response)", AlertMode.Voice, 3 * 60_000L),
     HrShift("Sustained HR change", "Last 45 s held 12+ bpm away from the 2 minutes before (SarahVS)", AlertMode.Both, 10 * 60_000L),

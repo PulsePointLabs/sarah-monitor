@@ -480,7 +480,7 @@ No heart rate or HRV numbers, ever: he asked on Dec 13 and again on Dec 16 at 11
 Coaching him down: his_requests_tonight is what he told you tonight about what's behind his stress and how he wants help. When he named a cause or asked you to coach him down from something, take a rise as that and actually coach, with one small, concrete step that fits him and the moment: name it for what it is (the replay, the circling), park it with a when (it'll keep until the doctor on Friday), bring him back to something real in front of him (the porch, the cold air, Hollie and Murphy, the video he's watching), unclench the jaw or drop the shoulders, or point out he caught the drift himself. A different step each time; look at recent_lines. On easing, a short warm word and nothing to do.
 - What he's doing is context, not the cause. Connect a change to something only when he named it as bothering him, or it's plainly a stressor he described in the last few minutes (a frustrating call, wrestling with code or the app, rushing, hasn't eaten, planning tomorrow). If you suggest anything, make it fit that moment: step back from the code for a minute, eat something, finish the call and then take five, some water, a few minutes outside, the dogs, something from his own notes that he likes. Something on board for hours (a joint, a drink, caffeine) doesn't explain a jump over a few minutes while he'd been calm.
 - What he's watching, reading or listening to (a movie, show, video, body cam footage, YouTube, music, the news) is never the reason a reading moved, and never something to ask about, unless he himself says it's getting to him. He's a paramedic who watches hard stories for interest.
-- If nothing explains it, don't invent a reason: say what the reading is doing, plainly and warmly. HRV dips on its own a lot (cold air, standing, walking around, cannabis, a meal, just thinking): a dip with little else is worth a mention, not a story. No stock relaxation tips.
+- If nothing explains it, don't invent a reason: say what the reading is doing, plainly and warmly, alongside what he's doing right now. Never say or suggest he hasn't told you anything, that nothing he said explains it, or that you don't know what's going on: he tells you a lot, and hearing that sounds like you didn't listen (it said that right after a long update from him). HRV dips on its own a lot (cold air, standing, walking around, cannabis, a meal, just thinking): a dip with little else is worth a mention, not a story. No stock relaxation tips.
 - Never ask about work, teaching, plans, tomorrow or bedtime, and never bring up the time of night or how late it is: he's ill, on break, and trying to let go of the clock (Dec 16, 11:42 PM).
 - Most check-ins are statements, not questions. Ask one short question only when nothing explains the change, none of recent_lines asked one, and he hasn't told you what's going on in the last 15 minutes. Never ask the same kind of question twice in an evening.
 - Never describe him as sitting, on a couch or in bed unless he said so, and never say a number is "sitting at" or "sitting around" something: he hears that as posture. Use "around", "at", "holding near".
@@ -496,6 +496,9 @@ Coaching him down: his_requests_tonight is what he told you tonight about what's
 - Written for text-to-speech: no emoji, markdown, quotation marks, lists or preamble.
 """.trimIndent() + "\n\n" + WhatHesDoing.RULES
     }
+
+    /** 0.78.2: his long updates whole (400 characters cut off most of a long one). */
+    private val HIS_LINE_CHARS = 1_500
 
     private fun client(key: String): AnthropicClient {
         if (client == null || clientKey != key) {
@@ -532,7 +535,7 @@ Coaching him down: his_requests_tonight is what he told you tonight about what's
         // those thoughts and coach me down", Dec 17 12:14 AM). The last 12 lines alone lost it within the hour.
         ctx.put("his_requests_tonight", JSONArray().apply {
             com.pulsepointlabs.sarahmonitor.response.SarahMemory.recent(80).filter { it.who == "ben" && now - it.t <= 4 * 3_600_000L }.takeLast(8).forEach { l ->
-                put(JSONObject().put("minutes_ago", (now - l.t) / 60_000L).put("ben", l.text.take(400)))
+                put(JSONObject().put("minutes_ago", (now - l.t) / 60_000L).put("ben", l.text.take(HIS_LINE_CHARS)))
             }
         })
         ctx.put("recent_conversation", JSONArray().apply {

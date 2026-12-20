@@ -117,17 +117,18 @@ class SarahVoice(context: Context) {
      * 4–9 s later (the voice log showed live lines starting that late while the words were fetched). Waits at most
      * [PREPARE_MS]; whatever isn't ready by then is fetched as she speaks, as before. Never throws.
      */
-    suspend fun prepare(line: String, engine: VoiceEngine) {
-        if (engine != VoiceEngine.Sarah) return
-        val key = VoiceSettings.apiKey(app).takeIf { it.isNotBlank() } ?: return
+    /** 0.78.2: true when her clip is ready (made within [maxMs]); false if it isn't, so an alert can use the phone voice. */
+    suspend fun prepare(line: String, engine: VoiceEngine, maxMs: Long = PREPARE_MS): Boolean {
+        if (engine != VoiceEngine.Sarah) return true
+        val key = VoiceSettings.apiKey(app).takeIf { it.isNotBlank() } ?: return true
         // 0.76.3: the clip she'll actually play. Since 0.70.6 every line is said as one whole clip with its numbers
         // filled in, but this still made the live-number pieces, so a line with numbers (heart rate settled, high
         // heart rate, load) was fetched from scratch after the tone: 5-17 s of silence after it on Dec 15.
-        val text = SpokenText.plain(LiveSlots.now(line)).takeIf { it.isNotBlank() } ?: return
-        try {
+        val text = SpokenText.plain(LiveSlots.now(line)).takeIf { it.isNotBlank() } ?: return true
+        return try {
             // 0.76.5: the first piece (what she says first; a long line is said in pieces).
-            withTimeoutOrNull(PREPARE_MS) { runCatching { wholeClip(SpeechChunks.split(text)[0], key) } }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
+            withTimeoutOrNull(maxMs) { runCatching { wholeClip(SpeechChunks.split(text)[0], key) }.isSuccess } ?: false
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
     }
 
     /** OpenAI turned the key down: trying again won't help. */

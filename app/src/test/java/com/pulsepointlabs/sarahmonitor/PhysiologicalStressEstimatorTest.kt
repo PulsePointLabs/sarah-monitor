@@ -249,6 +249,26 @@ class PhysiologicalStressEstimatorTest {
         )
     }
 
+    /**
+     * 0.78.2: three hours sitting still at a high heart rate no longer becomes "rest". Before, the baseline crept up
+     * to match and Load read Settled; it still follows a posture change, but only so far.
+     */
+    @Test
+    fun hoursAtAHighHeartRateDontBecomeTheBaseline() {
+        var saved: PhysiologicalStressBaseline? = null
+        val estimator = PhysiologicalStressEstimator(
+            initialBaseline = PhysiologicalStressBaseline(70.0, 40.0),
+            onBaselineUpdated = { saved = it },
+            baselineWindowCount = 1
+        )
+        val reading = feed(estimator, 0, 3 * 3600, 110, 543, 549, moving = false)
+        val b = saved!!
+        assertTrue("baseline hr ${b.hr}", b.hr <= 84.5)
+        assertEquals(70.0, b.anchorHr!!, 0.5)
+        assertTrue("level ${reading.level}", reading.level != PhysiologicalStressLevel.Settled)
+        assertTrue((reading.hrLoadPercent ?: 0) >= 75)
+    }
+
     private fun feed(
         estimator: PhysiologicalStressEstimator,
         startSecond: Int,

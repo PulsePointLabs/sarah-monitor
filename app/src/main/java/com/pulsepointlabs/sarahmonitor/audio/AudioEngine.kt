@@ -174,12 +174,23 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         // 0.69.1: the tone goes inside her turn, right before her voice (it used to play first, then the voice could be
         // dropped while she was busy: a tone and nothing). Her clips are made before the tone, so no gap after it.
         // 0.76.3: the numbers are read once, here, so the clip made before the tone is the exact one she plays after it.
+        // 0.78.2: what the alert says must still be true of the reading on screen (a low heart rate alert
+        // read out a number above the target; a "held" climb read out a small one). Over by her turn: not said, logged.
+        if (!test) alert.still?.let { st ->
+            val v = LiveSlots.live(st.key)
+            if (!st.holds(v)) { dropped("over by her turn: ${st.key} ${v?.let { Math.round(it) }}"); return }
+        }
         val line = LiveSlots.now(alert.spoken)
         // Her clip is made first, before the movie pauses and before the tone: tone, then her voice right after it.
-        if (mode.voice) voice.prepare(line, AudioSettings.voiceEngine.value)
+        // 0.78.2: at most ALERT_CLIP_MS. Alerts waited many seconds for her clip on a slow
+        // connection and the reading had moved on by then; a clip that isn't ready in time goes in the phone's voice, right away.
+        val engine = AudioSettings.voiceEngine.value
+        val ready = !mode.voice || voice.prepare(line, engine, ALERT_CLIP_MS)
+        val use = if (ready) engine else VoiceEngine.Android
+        if (!ready) runCatching { com.pulsepointlabs.sarahmonitor.core.DiagLog.add("alert", "phone voice", "kind" to alert.kind.label, "why" to "her clip not ready in ${ALERT_CLIP_MS / 1000} s") }
         val notSaid = AlertTurn.run(mode, tone) { before ->
-            say(line, maxWaitMs = AlertTurn.waitMs(alert.severity == FlagSeverity.High), pauseMedia = true, before = {
-                voice.prepare(line, AudioSettings.voiceEngine.value) // already made: instant
+            say(line, maxWaitMs = AlertTurn.waitMs(alert.severity == FlagSeverity.High), pauseMedia = true, engine = use, before = {
+                if (ready) voice.prepare(line, engine) // already made: instant
                 before()
             })
         }
@@ -216,11 +227,11 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
      */
     fun quietFor(tailMs: Long): Boolean = !_speaking.value && pendingLines.get() == 0 && System.currentTimeMillis() - quietSince > tailMs
 
-    suspend fun say(text: String, urgent: Boolean = false, said: ((String) -> Unit)? = null, maxWaitMs: Long = 20_000L, before: (suspend () -> Unit)? = null, pauseMedia: Boolean = urgent): String? {
+    suspend fun say(text: String, urgent: Boolean = false, said: ((String) -> Unit)? = null, maxWaitMs: Long = 20_000L, before: (suspend () -> Unit)? = null, pauseMedia: Boolean = urgent, engine: VoiceEngine? = null): String? {
         val asked = System.currentTimeMillis()
         com.pulsepointlabs.sarahmonitor.core.DiagLog.add("speech", "asked", "text" to SpokenText.plain(text).take(70), "urgent" to urgent, "pauseMedia" to pauseMedia, "speakingNow" to _speaking.value)
         pendingLines.incrementAndGet()
-        val why = try { sayOnce(text, urgent, said, maxWaitMs, before, asked, pauseMedia) } finally { pendingLines.decrementAndGet(); quietSince = System.currentTimeMillis() }
+        val why = try { sayOnce(text, urgent, said, maxWaitMs, before, asked, pauseMedia, engine) } finally { pendingLines.decrementAndGet(); quietSince = System.currentTimeMillis() }
         com.pulsepointlabs.sarahmonitor.core.DiagLog.add("speech", if (why == null) "finished" else "not said", "why" to why, "path" to voice.lastPath, "ms" to (System.currentTimeMillis() - asked), "output" to runCatching { VoiceLog.output(app) }.getOrNull())
         // 0.69.2: a line she meant to say and didn't is written down (it used to vanish: "a lost output of hers").
         if (why != null) runCatching {
@@ -230,7 +241,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
         return why
     }
 
-    private suspend fun sayOnce(text: String, urgent: Boolean, said: ((String) -> Unit)?, maxWaitMs: Long, before: (suspend () -> Unit)?, asked: Long, pauseMedia: Boolean = urgent): String? {
+    private suspend fun sayOnce(text: String, urgent: Boolean, said: ((String) -> Unit)?, maxWaitMs: Long, before: (suspend () -> Unit)?, asked: Long, pauseMedia: Boolean = urgent, engine: VoiceEngine? = null): String? {
         // Him talking to Sarah or dictating: wait. Her own hold (she paused a movie to speak) isn't him talking (0.69.1:
         // it used to count, so a line waiting behind hers could be dropped as "you were talking to Sarah").
         // Never talk over a phone call or a voice chat (Claude / ChatGPT voice, live dictation).
@@ -257,7 +268,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
                         // 0.70.6: alerts and stress check-ins too: the live way ended in 2 ms for them on his phone as well
                         // (voice log, Dec 12 3:04 / 3:05 AM). Every line now goes the way that's heard; numbers are read
                         // the moment her clip is made, a couple of seconds before she says them.
-                        _voiceProblem.value = voice.speakPlain(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, pauseMedia).also { said?.invoke(LiveSlots.now(text)) }
+                        _voiceProblem.value = voice.speakPlain(text, AudioSettings.voiceVolume.value, engine ?: AudioSettings.voiceEngine.value, pauseMedia).also { said?.invoke(LiveSlots.now(text)) }
                     }
                     talking = job
                     try { job.join() } finally { if (pauseMedia) MediaHold.release(LINE_HOLD) }
@@ -271,7 +282,7 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
                         runCatching { VoiceLog.add(app, "line ENDED EARLY: \"" + SpokenText.plain(text).take(50) + "\"", "saying it again", "went by ${voice.lastPath}, $words words in $took ms", took, "took") }
                         val again = launch {
                             if (pauseMedia) MediaHold.acquire(LINE_HOLD)
-                            try { voice.speakPlain(text, AudioSettings.voiceVolume.value, AudioSettings.voiceEngine.value, pauseMedia) }
+                            try { voice.speakPlain(text, AudioSettings.voiceVolume.value, engine ?: AudioSettings.voiceEngine.value, pauseMedia) }
                             finally { if (pauseMedia) MediaHold.release(LINE_HOLD) }
                         }
                         talking = again
@@ -442,6 +453,8 @@ class AudioEngine(context: Context, private val isRecording: () -> Boolean) {
     }
 
     companion object {
+        /** 0.78.2: how long an alert waits for her voice clip before the phone's voice says it instead. */
+        const val ALERT_CLIP_MS = 4_000L
         /** Alerts about the strap and his heart that only make sense while a session is recording. */
         val LIVE_ONLY = setOf(
             AlertKind.HighHr, AlertKind.LowHr, AlertKind.HrSurge, AlertKind.HrDrop, AlertKind.HrShift, AlertKind.HrvDrop,

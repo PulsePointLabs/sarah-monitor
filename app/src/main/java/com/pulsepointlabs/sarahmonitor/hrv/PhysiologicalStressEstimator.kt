@@ -50,7 +50,14 @@ data class PhysiologicalStressReading(
     }
 }
 
-data class PhysiologicalStressBaseline(val hr: Double, val rmssdMs: Double)
+/**
+ * [anchorHr]/[anchorRmssdMs] (0.78.2): the calmest resting level seen, which the adapting baseline may not drift far
+ * from. Null on a baseline saved before 0.78.2: it is anchored from the next calm stretch on.
+ */
+data class PhysiologicalStressBaseline(
+    val hr: Double, val rmssdMs: Double,
+    val anchorHr: Double? = null, val anchorRmssdMs: Double? = null
+)
 
 /**
  * A conservative autonomic-load estimate. It scores only clean, low-motion windows and combines
@@ -222,9 +229,21 @@ class PhysiologicalStressEstimator(
         val maxLogStep = MAX_BASELINE_LOG_RMSSD_STEP * pace
         val hrStep = ((metrics.hr - activeBaseline.hr) * weight).coerceIn(-maxHrStep, maxHrStep)
         val logStep = ((ln(metrics.rmssdMs) - ln(activeBaseline.rmssdMs)) * weight).coerceIn(-maxLogStep, maxLogStep)
+        // 0.78.2: the anchor is the calmest level reached (it follows down, never up). Before, hours sitting still at
+        // an elevated heart rate taught the baseline that as rest and it carried over day to day, so Load read
+        // Settled through long tachycardic stretches. The baseline still follows a
+        // posture change, but only so far above the anchor ([MAX_HR_ABOVE_ANCHOR], [MAX_LOG_RMSSD_BELOW_ANCHOR]).
+        var hrNext = activeBaseline.hr + hrStep
+        var rmssdNext = activeBaseline.rmssdMs * exp(logStep)
+        val anchorHr = minOf(activeBaseline.anchorHr ?: activeBaseline.hr, hrNext)
+        val anchorRmssd = maxOf(activeBaseline.anchorRmssdMs ?: activeBaseline.rmssdMs, rmssdNext)
+        hrNext = hrNext.coerceAtMost(anchorHr + MAX_HR_ABOVE_ANCHOR)
+        rmssdNext = rmssdNext.coerceAtLeast(anchorRmssd * exp(-MAX_LOG_RMSSD_BELOW_ANCHOR))
         baseline = PhysiologicalStressBaseline(
-            hr = activeBaseline.hr + hrStep,
-            rmssdMs = activeBaseline.rmssdMs * exp(logStep)
+            hr = hrNext,
+            rmssdMs = rmssdNext,
+            anchorHr = anchorHr,
+            anchorRmssdMs = anchorRmssd
         ).also {
             baselineWindowScore = (baselineWindowScore + 1).coerceAtMost(baselineWindowCount * 2)
             onBaselineUpdated(it)
@@ -406,6 +425,10 @@ class PhysiologicalStressEstimator(
         const val MIN_RMSSD_DIFFERENCES = 20
         const val CALM_LOW_MOTION_PERCENT = 85.0
         const val BASELINE_ADAPT_WEIGHT = 0.10
+        /** How far the baseline may sit above the calmest resting HR (lying to sitting is about this much). */
+        const val MAX_HR_ABOVE_ANCHOR = 14.0
+        /** How far below the calmest resting RMSSD it may sit, in log units (about 42% lower: lying to sitting). */
+        const val MAX_LOG_RMSSD_BELOW_ANCHOR = 0.55
         const val MAX_BASELINE_HR_STEP = 1.0
         const val MAX_BASELINE_LOG_RMSSD_STEP = 0.05
     }

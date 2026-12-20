@@ -762,19 +762,28 @@ class HandsFree(
             return
         }
         // "Hide the overlays", "louder", "mute the alerts": a settings change, not a note.
-        com.pulsepointlabs.sarahmonitor.core.SarahControls.handle(context, command, beforeApply = { commit() })?.let { o ->
+        val setting = com.pulsepointlabs.sarahmonitor.core.SarahControls.handle(context, command, beforeApply = { commit() })
+        if (setting != null) {
+            val o = setting
             commit()
-            endCue()
             _status.value = _status.value.copy(message = idleMessage(), lastLogged = if (o.changed) "Set: ${o.summary}" else o.summary)
             if (o.changed) settingsChanged(o.summary)
-            com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", VoiceCommand.tidy(command), "Setting", at, via = "voice")
-            com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", o.say)
-            say(o.say)
             if (o.restartMic) scope.launch { delay(400L); restart() }
-            return
+            // 0.78.2: a setting inside a longer note: changed, said, and the rest goes on as usual
+            // (her reply, or the note filed) instead of stopping at "Stress announcements on."
+            if (!com.pulsepointlabs.sarahmonitor.core.SarahControls.moreThanASetting(command)) {
+                endCue()
+                com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("ben", VoiceCommand.tidy(command), "Setting", at, via = "voice")
+                com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", o.say)
+                say(o.say)
+                return
+            }
+            com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", o.say)
+            scope.launch { say(o.say) }
+        } else {
+            // Anything else logged from here on is what "undo" means.
+            com.pulsepointlabs.sarahmonitor.core.SarahControls.forgetUndo()
         }
-        // Anything else logged from here on is what "undo" means.
-        com.pulsepointlabs.sarahmonitor.core.SarahControls.forgetUndo()
         // Between recordings there's no session to file a note in: she just talks with him (and remembers it).
         if (!recordingNow) {
             commit()

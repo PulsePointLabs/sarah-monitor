@@ -415,6 +415,19 @@ Reply with JSON only: {"changes":[{"id":"...","value":"..."}],"say":"..."}.
         return Outcome(said + extra, summary, true, done.any { it.first.restartsMic })
     }
 
+    /**
+     * 0.78.2: a message that carries a settings request and more besides (a long update that ended with "turn on
+     * stress announcements" got only "Stress announcements on.", and asking again for a reply got only another
+     * setting confirmation). Those still change the setting, and she answers the rest.
+     * Pure; unit-tested.
+     */
+    fun moreThanASetting(command: String): Boolean {
+        val words = command.trim().split(Regex("\\s+")).count { it.any(Char::isLetterOrDigit) }
+        val asksReply = Regex("(?i)\\b(reply|respond|answer)\\b.*\\b(last|message|that|me)\\b").containsMatchIn(command)
+        return words >= MORE_WORDS || asksReply
+    }
+    private const val MORE_WORDS = 20
+
     /** "Sarah, undo" right after a change (within 5 minutes) puts the settings back. What was put back, or null. */
     suspend fun undoRecent(context: Context): String? {
         if (lastUndo.isEmpty() || System.currentTimeMillis() - lastAt > 5 * 60_000L) return null
