@@ -106,7 +106,8 @@ class SarahVoice(context: Context) {
             catch (e: Exception) {
                 last = e
                 if (e is Rejected) break
-                if (attempt < ATTEMPTS) kotlinx.coroutines.delay(500L)
+                // A dropped name lookup on cellular + VPN or a rate limit clears in a second or two.
+                if (attempt < ATTEMPTS) kotlinx.coroutines.delay(VoiceRetry.backoffMs(attempt))
             }
         }
         throw last ?: IllegalStateException("Sarah's voice: no connection")
@@ -158,9 +159,13 @@ class SarahVoice(context: Context) {
             val code = c.responseCode
             if (code == 401) throw Rejected("Sarah's voice: OpenAI key rejected")
             if (code !in 200..299) {
+                // 0.79.0: OpenAI says which 429 it is. Out of credit is final; a rate limit (too many clips at once) or a
+                // busy server is worth another try. Up to 0.78 every 429 read "no credit", which was usually wrong.
+                val err = runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+                if ("insufficient_quota" in err) throw Rejected("Sarah's voice: the OpenAI account is out of credit")
                 throw IllegalStateException(
                     when (code) {
-                        429 -> "Sarah's voice: rate limit or no OpenAI credit"
+                        429 -> "Sarah's voice: OpenAI rate limit (too many at once)"
                         else -> "Sarah's voice: OpenAI error $code"
                     }
                 )
@@ -488,21 +493,15 @@ class SarahVoice(context: Context) {
     }
 
     private fun requestFocus() {
-        val pause = pauseNow || AudioSettings.voiceOverOthers.value == VoiceOverOthers.Pause
-        // Pausing goes through MediaHold, the same path hands-free uses: it hands playback back when she's done and
-        // presses play if a player didn't resume by itself (a stress alert used to leave the movie paused).
-        if (pause) { pausedMedia = true; MediaHold.acquire(HOLD); return }
-        pausedMedia = false
-        if (Build.VERSION.SDK_INT >= 26) {
-            focus = duckFocus
-            focus?.let(audioManager::requestAudioFocus)
-        } else @Suppress("DEPRECATION") audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        // 0.79.0: pausing and keeping media playing under her both go through MediaHold, the one place for the media
+        // rule: it remembers which app was playing and brings exactly that one back when she's done. (Ducking used
+        // to take focus here on its own, with no resume at all, so a video that paused on it stayed paused.)
+        pausedMedia = true
+        MediaHold.acquire(HOLD, AudioSettings.pausesMedia())
     }
 
     private fun abandonFocus() {
-        if (pausedMedia) { pausedMedia = false; MediaHold.release(HOLD); return }
-        if (Build.VERSION.SDK_INT >= 26) focus?.let(audioManager::abandonAudioFocusRequest)
-        else @Suppress("DEPRECATION") audioManager.abandonAudioFocus(null)
+        if (pausedMedia) { pausedMedia = false; MediaHold.release(HOLD) }
     }
 
     /** When she last had to use the phone's voice instead, and why (kept, so Settings can show it). */
@@ -525,7 +524,7 @@ class SarahVoice(context: Context) {
         const val SPEED = 0.96
         private const val MAX_CACHED = 300
         /** Tries at the HD voice before the phone's voice stands in. */
-        private const val ATTEMPTS = 2
+        private const val ATTEMPTS = 3
         /** Spare (far) clip fetches at once; the timing test models the same numbers. */
         const val QUEUE_SLOTS = 6
         /** Likely readings fetched at once: a whole line's worth (the timing test proves less than that brings back pauses), capped so overlapping lines can't pile up. */
@@ -538,4 +537,9 @@ class SarahVoice(context: Context) {
         /** The tone waits this long for her clip (slow cellular took up to 12 s), so it isn't followed by silence. */
         const val PREPARE_MS = 15_000L
     }
+}
+
+/** 0.79.0: the wait before each retry of her HD clip. Pure; unit-tested. */
+object VoiceRetry {
+    fun backoffMs(attempt: Int): Long = if (attempt <= 1) 700L else 1_800L
 }

@@ -76,7 +76,7 @@ object SarahControls {
             add(Control("voice_volume", "My voice", Kind.Percent, 10, 200, note = "Sarah's speaking volume; above 100 is a boost",
                 get = { pct(AudioSettings.voiceVolume.value) }, set = { _, v -> AudioSettings.setVoiceVolume(v.toInt() / 100f) }))
             add(Control("voice_over_others", "Other audio while I talk", Kind.Choice, options = VoiceOverOthers.entries.map { it.name },
-                note = "Lower = duck music/video, Pause = pause it",
+                note = "the one rule for everything I say: Pause = pause the video or music and resume it after, Lower = keep it playing under my voice",
                 get = { AudioSettings.voiceOverOthers.value.name }, set = { _, v -> AudioSettings.setVoiceOverOthers(VoiceOverOthers.valueOf(v)) }))
             add(Control("alerts", "Alerts", Kind.Toggle, note = "every live alert (heart rate, load, signal lost…)",
                 get = { onOff(AudioSettings.alertsEnabled.value) }, set = { _, v -> AudioSettings.setAlertsEnabled(v == "on") }))
@@ -89,7 +89,7 @@ object SarahControls {
             AlertKind.entries.forEach { k ->
                 add(Control(alertId(k), "The ${k.label.lowercase()} alert", Kind.Choice, options = AlertMode.entries.map { it.name },
                     note = k.detail + "; Off, Tone, Voice, or Both",
-                    get = { AudioSettings.mode(k).name }, set = { _, v -> AudioSettings.setMode(k, AlertMode.valueOf(v)) }))
+                    get = { AudioSettings.mode(k).name }, set = { _, v -> AudioSettings.choose(k, AlertMode.valueOf(v)) }))
             }
             add(Control("high_hr_limit", "The high heart rate limit", Kind.Number, 0, 220, note = "bpm; 0 = automatic",
                 get = { AudioSettings.highHrLimit.value.toString() }, set = { _, v -> AudioSettings.setHighHrLimit(v.toInt()) }))

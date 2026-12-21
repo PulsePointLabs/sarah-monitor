@@ -160,134 +160,177 @@ fun HeartbeatSoundSection() {
     }
 }
 
+/**
+ * 0.79.0: the one place for everything Sarah says out loud: alerts, stress check-ins, relaxation cues and her replies.
+ * Her voice, how loud, what a video or music does while she talks (pause and resume, or keep playing under her),
+ * the alert tone, and the master switches. Up to 0.78 these were spread over four cards on two pages, and her stress
+ * lines followed one media setting while alerts and replies ignored it.
+ */
 @Composable
-fun AlertsSection() {
+fun SarahSoundSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val enabled by AudioSettings.alertsEnabled.collectAsState()
     val onlyRec by AudioSettings.alertsOnlyRecording.collectAsState()
+    val engine by AudioSettings.voiceEngine.collectAsState()
+    val volume by AudioSettings.voiceVolume.collectAsState()
+    val over by AudioSettings.voiceOverOthers.collectAsState()
     val tone by AudioSettings.alertTone.collectAsState()
-    val volume by AudioSettings.alertVolume.collectAsState()
-    val highHr by AudioSettings.highHrLimit.collectAsState()
-    val lowHr by AudioSettings.lowHrLimit.collectAsState()
-    val hold by AudioSettings.longHoldSeconds.collectAsState()
-    SettingsSection("Alerts", MonitorColors.warn, icon = androidx.compose.material.icons.Icons.Default.NotificationsActive) {
+    val toneVolume by AudioSettings.alertVolume.collectAsState()
+    val problem by MonitorHub.audio.voiceProblem.collectAsState()
+    val fellBack by com.pulsepointlabs.sarahmonitor.audio.SarahVoice.lastFallback.collectAsState()
+    var aimOk by remember { mutableStateOf(com.pulsepointlabs.sarahmonitor.core.NowPlaying.granted(context)) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val o = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) aimOk = com.pulsepointlabs.sarahmonitor.core.NowPlaying.granted(context) }
+        lifecycle.lifecycle.addObserver(o); onDispose { lifecycle.lifecycle.removeObserver(o) }
+    }
+    val pink = Color(0xFFFF7AB6)
+    SettingsSection("How Sarah sounds", pink, icon = androidx.compose.material.icons.Icons.Default.GraphicEq,
+        subtitle = "One set of rules for everything she says: alerts, stress check-ins, relaxation and her replies.") {
         PlayingThroughLine()
-        SettingRow("Alerts on") { SettingSwitch(enabled) { AudioSettings.setAlertsEnabled(it) } }
+        SettingRow("Alerts on", "Every alert, stress check-in and relaxation cue") { SettingSwitch(enabled) { AudioSettings.setAlertsEnabled(it) } }
         SettingRow("Only while recording") { SettingSwitch(onlyRec) { AudioSettings.setAlertsOnlyRecording(it) } }
         SettingGroup {
-            SettingHeading("Alert tone")
-            ChoiceRow {
-                AlertTone.entries.forEach { t ->
-                    ChoiceChip(t.label, t == tone, MonitorColors.warn) { AudioSettings.setAlertTone(t); MonitorHub.audio.previewTone(t) }
-                }
+            SettingHeading("When she talks over a video or music")
+            ChoiceRow { com.pulsepointlabs.sarahmonitor.audio.VoiceOverOthers.entries.forEach { v -> ChoiceChip(v.label, v == over, pink) { AudioSettings.setVoiceOverOthers(v) } } }
+            Text(over.detail, color = MonitorColors.label, fontSize = 13.sp)
+            if (!aimOk) SettingRow("Resume the right app", "Needs Notification access, once, so she restarts exactly what was playing. It only reads what's playing.") {
+                androidx.compose.material3.TextButton(onClick = { runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }) { Text("Allow", color = pink) }
             }
         }
-        SettingSlider("Alert tone volume", "${(volume * 100).toInt()}%", volume, 0f..1f) { AudioSettings.setAlertVolume(it) }
         SettingGroup {
-        SettingSlider("High heart rate alert", if (highHr == 0) "Auto" else "$highHr bpm", if (highHr == 0) 80f else highHr.toFloat(), 80f..220f) {
-            AudioSettings.setHighHrLimit(if (it < 90f) 0 else Math.round(it))
-        }
-        Text(
-            if (highHr == 0) "Auto: 25 above this session's typical heart rate (never below 100), once it has a few minutes to learn. Slide left to the end for Auto."
-            else "Alerts when heart rate stays above $highHr for 30 seconds. Slide left to the end for Auto.",
-            color = MonitorColors.label, fontSize = 13.sp
-        )
+            SettingSlider(if (over == com.pulsepointlabs.sarahmonitor.audio.VoiceOverOthers.Lower) "Her voice over the video" else "Her voice",
+                "${(volume * 100).toInt()}%" + if (volume > 1f) " boost" else "", volume, 0.1f..2f) { AudioSettings.setVoiceVolume((it * 20).toInt() / 20f) }
+            Text("Follows your media volume. Above 100% boosts her over loud audio.", color = MonitorColors.label, fontSize = 13.sp)
         }
         SettingGroup {
-        SettingSlider("Low heart rate alert", "$lowHr bpm", lowHr.toFloat(), 35f..110f) { AudioSettings.setLowHrLimit(Math.round(it)) }
-        Text(
-            if (lowHr >= 60) "A target: Sarah tells you when you've been under $lowHr for 30 seconds." else "Alerts when heart rate stays under $lowHr for 30 seconds.",
-            color = MonitorColors.label, fontSize = 13.sp
-        )
+            SettingHeading("Her voice")
+            ChoiceRow { VoiceEngine.entries.forEach { e -> ChoiceChip(e.label, e == engine, pink) { AudioSettings.setVoiceEngine(e) } } }
         }
-        SettingSlider("Long pelvic hold", "$hold s", hold.toFloat(), 5f..30f) { AudioSettings.setLongHoldSeconds(it.toInt()) }
+        SettingGroup {
+            SettingHeading("Alert tone")
+            ChoiceRow { AlertTone.entries.forEach { t -> ChoiceChip(t.label, t == tone, MonitorColors.warn) { AudioSettings.setAlertTone(t); MonitorHub.audio.previewTone(t) } } }
+        }
+        SettingSlider("Alert tone volume", "${(toneVolume * 100).toInt()}%", toneVolume, 0f..1f) { AudioSettings.setAlertVolume(it) }
+        ChoiceRow { ChoiceChip("▶ Test: tone, voice and the media rule", false, pink) { MonitorHub.audio.testSound() } }
+        if (problem != null) Text(problem!!, color = MonitorColors.warn, fontSize = 13.sp)
+        // Kept after she's back to her HD voice, so a drift to the phone's voice can be explained afterward.
+        if (problem == null && fellBack != null) Text(fellBack!!, color = MonitorColors.label, fontSize = 13.sp)
     }
 }
 
-/** Each alert's delivery: off / tone / voice / both, plus vibrate, and a ▶ sample. */
+/** 0.79.0: the alert list's groups, in the order they show. */
+private val ALERT_GROUPS = listOf(
+    "Heart" to listOf(AlertKind.HighHr, AlertKind.LowHr, AlertKind.HrSurge, AlertKind.HrDrop, AlertKind.HrShift, AlertKind.HrvDrop, AlertKind.HighLoad, AlertKind.IrregularBeat),
+    "Stress and relaxation" to listOf(AlertKind.StressCheckIn, AlertKind.Relaxation),
+    "Blood pressure and glucose" to listOf(AlertKind.HighBp, AlertKind.LowBp, AlertKind.Glucose),
+    "Pelvic floor" to listOf(AlertKind.LongHold, AlertKind.StrongContraction, AlertKind.ContractionBurst),
+    "Sensors" to listOf(AlertKind.SignalLost)
+)
+
+/**
+ * Every alert as the same card: what it is, ▶ to hear it, how it's delivered (off, tone, voice, both) and vibrate,
+ * and its own limit right under it when it has one. Stress check-ins and relaxation are cards like the rest.
+ */
 @Composable
 fun AlertListSection() {
     val modes by AudioSettings.modes.collectAsState()
     val vibrate by AudioSettings.vibrate.collectAsState()
-    SettingsSection("Which alerts", MonitorColors.warn, icon = androidx.compose.material.icons.Icons.Default.Checklist) {
-        AlertKind.entries.forEach { kind ->
-            val mode = modes[kind] ?: kind.defaultMode
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(MonitorColors.background.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                    .border(1.dp, MonitorColors.panelBorder, RoundedCornerShape(12.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(kind.label, color = MonitorColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        Text(kind.detail, color = MonitorColors.label, fontSize = 12.sp)
-                    }
-                    Text(
-                        "▶", color = MonitorColors.warn, fontSize = 18.sp,
-                        modifier = Modifier.clickable { MonitorHub.audio.testAlert(kind) }.padding(8.dp)
-                    )
-                }
-                ChoiceRow {
-                    AlertMode.entries.forEach { m -> ChoiceChip(m.label, m == mode, MonitorColors.warn) { AudioSettings.setMode(kind, m) } }
-                    ChoiceChip("Vibrate", kind in vibrate, MonitorColors.warn) { AudioSettings.setVibrate(kind, kind !in vibrate) }
-                }
-            }
-        }
-    }
-}
-
-/** Sarah's stress voice: announcements and relaxation coaching (general sessions and outside recordings only). */
-@Composable
-fun StressVoiceSection() {
+    // The stress voice's switches decide those two cards' Off.
     val announce by com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.announce.collectAsState()
     val relax by com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.relax.collectAsState()
-    val threshold by com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.threshold.collectAsState()
-    val gap by com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.gapMin.collectAsState()
-    val onlyRec by com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.onlyRecording.collectAsState()
-    val status by MonitorHub.stressVoice.status.collectAsState()
-    val last by MonitorHub.stressVoice.last.collectAsState()
-    val s = com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings
-    SettingsSection("Sarah · stress", StressColor, icon = androidx.compose.material.icons.Icons.Default.SelfImprovement) {
-        SettingRow("Announce stress changes", "Rising and easing, with the number") { SettingSwitch(announce) { s.setAnnounce(it) } }
-        SettingRow("Relaxation coaching", "A calm cue when it climbs or stays high") { SettingSwitch(relax) { s.setRelax(it) } }
-        SettingSlider("Speak when it changes by", "$threshold pts", threshold.toFloat(), 5f..25f) { s.setThreshold(Math.round(it)) }
-        SettingSlider("At most every", "$gap min", gap.toFloat(), 1f..15f) { s.setGapMin(Math.round(it)) }
-        SettingRow("Only while recording") { SettingSwitch(onlyRec) { s.setOnlyRecording(it) } }
-        ChoiceRow { ChoiceChip("▶ Test", false, StressColor) { MonitorHub.stressVoice.test() } }
-        val shown = when {
-            !announce && !relax -> "Off"
-            status == "Off" -> "Waiting for heart data"
-            else -> status
+    @Suppress("UNUSED_VARIABLE") val watch = Triple(modes, announce, relax)
+    SettingsSection("What she tells you", MonitorColors.warn, icon = androidx.compose.material.icons.Icons.Default.Checklist) {
+        ALERT_GROUPS.forEach { (group, kinds) ->
+            SettingHeading(group)
+            kinds.forEach { kind -> AlertCard(kind, AudioSettings.mode(kind), kind in vibrate) }
         }
-        Text(last?.let { "“$it”" } ?: shown, color = if (last != null) MonitorColors.text else MonitorColors.label, fontSize = 13.sp)
     }
 }
 
-
-/** How Sarah sounds: which voice, how loud, and what other apps do while she talks. */
 @Composable
-fun SarahVoiceSection() {
-    val engine by AudioSettings.voiceEngine.collectAsState()
-    val volume by AudioSettings.voiceVolume.collectAsState()
-    val over by AudioSettings.voiceOverOthers.collectAsState()
-    val problem by MonitorHub.audio.voiceProblem.collectAsState()
-    val color = androidx.compose.ui.graphics.Color(0xFFFF7AB6)
-    SettingsSection("Sarah's voice", color, icon = androidx.compose.material.icons.Icons.Default.GraphicEq) {
-        ChoiceRow { VoiceEngine.entries.forEach { e -> ChoiceChip(e.label, e == engine, color) { AudioSettings.setVoiceEngine(e) } } }
-        SettingGroup {
-            SettingSlider("Volume", "${(volume * 100).toInt()}%" + if (volume > 1f) " boost" else "", volume, 0.1f..2f) { AudioSettings.setVoiceVolume((it * 20).toInt() / 20f) }
-            Text("Follows your media volume. Above 100% boosts her over loud audio.", color = MonitorColors.label, fontSize = 13.sp)
+private fun AlertCard(kind: AlertKind, mode: AlertMode, vibrates: Boolean) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(MonitorColors.background.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+            .border(1.dp, if (mode != AlertMode.Off) MonitorColors.warn.copy(alpha = 0.45f) else MonitorColors.panelBorder, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(kind.label, color = MonitorColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(kind.detail, color = MonitorColors.label, fontSize = 12.sp)
+            }
+            Text("▶", color = MonitorColors.warn, fontSize = 18.sp,
+                modifier = Modifier.clickable { if (kind.stress) MonitorHub.stressVoice.test() else MonitorHub.audio.testAlert(kind) }.padding(8.dp))
         }
-        SettingGroup {
-            SettingHeading("While she talks")
-            ChoiceRow { com.pulsepointlabs.sarahmonitor.audio.VoiceOverOthers.entries.forEach { v -> ChoiceChip(v.label, v == over, color) { AudioSettings.setVoiceOverOthers(v) } } }
+        // One row on any screen: how it's delivered, then vibrate.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).border(1.dp, MonitorColors.warn.copy(alpha = 0.45f), RoundedCornerShape(10.dp))) {
+                AlertMode.entries.forEach { m ->
+                    val on = m == mode
+                    Text(if (m == AlertMode.Both) "Both" else m.label, color = if (on) MonitorColors.background else MonitorColors.text,
+                        fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                            .background(if (on) MonitorColors.warn else Color.Transparent, RoundedCornerShape(10.dp))
+                            .clickable { AudioSettings.choose(kind, m) }
+                            .padding(vertical = 11.dp))
+                }
+            }
+            Text("Buzz", color = if (vibrates) MonitorColors.background else MonitorColors.label, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                modifier = Modifier.heightIn(min = 40.dp)
+                    .background(if (vibrates) MonitorColors.warn else Color.Transparent, RoundedCornerShape(10.dp))
+                    .border(1.dp, MonitorColors.warn.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .clickable { AudioSettings.setVibrate(kind, !vibrates) }
+                    .padding(horizontal = 12.dp, vertical = 11.dp))
         }
-        ChoiceRow { ChoiceChip("▶ Test voice", false, color) { MonitorHub.audio.testVoice() } }
-        if (problem != null) Text(problem!!, color = MonitorColors.warn, fontSize = 13.sp)
-        // Kept after she's back to her HD voice, so a drift to the phone's voice can be explained afterward.
-        val fellBack by com.pulsepointlabs.sarahmonitor.audio.SarahVoice.lastFallback.collectAsState()
-        if (problem == null && fellBack != null) Text(fellBack!!, color = MonitorColors.label, fontSize = 13.sp)
+        AlertLimit(kind)
     }
+}
+
+/** The one limit a card has, if it has one, right under its own delivery. */
+@Composable
+private fun AlertLimit(kind: AlertKind) {
+    when (kind) {
+        AlertKind.HighHr -> {
+            val highHr by AudioSettings.highHrLimit.collectAsState()
+            SettingSlider("Limit", if (highHr == 0) "Auto" else "$highHr bpm", if (highHr == 0) 80f else highHr.toFloat(), 80f..220f) {
+                AudioSettings.setHighHrLimit(if (it < 90f) 0 else Math.round(it))
+            }
+            Text(if (highHr == 0) "Auto: 25 above this session's typical heart rate (never below 100). Slide all the way left for Auto."
+                else "Above $highHr for 30 seconds. Slide all the way left for Auto.", color = MonitorColors.label, fontSize = 12.sp)
+        }
+        AlertKind.LowHr -> {
+            val lowHr by AudioSettings.lowHrLimit.collectAsState()
+            SettingSlider("Limit", "$lowHr bpm", lowHr.toFloat(), 35f..110f) { AudioSettings.setLowHrLimit(Math.round(it)) }
+            Text(if (lowHr >= 60) "A target: she tells you when you've been under $lowHr for 30 seconds." else "Under $lowHr for 30 seconds.", color = MonitorColors.label, fontSize = 12.sp)
+        }
+        AlertKind.LongHold -> {
+            val hold by AudioSettings.longHoldSeconds.collectAsState()
+            SettingSlider("Hold length", "$hold s", hold.toFloat(), 5f..30f) { AudioSettings.setLongHoldSeconds(it.toInt()) }
+        }
+        AlertKind.StressCheckIn -> {
+            val s = com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings
+            val threshold by s.threshold.collectAsState()
+            val gap by s.gapMin.collectAsState()
+            SettingSlider("When it changes by", "$threshold pts", threshold.toFloat(), 5f..25f) { s.setThreshold(Math.round(it)) }
+            SettingSlider("At most every", "$gap min", gap.toFloat(), 1f..15f) { s.setGapMin(Math.round(it)) }
+            StressStatusLine()
+        }
+        AlertKind.Relaxation -> StressStatusLine()
+        else -> Unit
+    }
+}
+
+/** What the stress voice is doing, or the last thing she said, so a quiet check-in is never a mystery. */
+@Composable
+private fun StressStatusLine() {
+    val status by MonitorHub.stressVoice.status.collectAsState()
+    val last by MonitorHub.stressVoice.last.collectAsState()
+    val on = com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.announce.collectAsState().value || com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.relax.collectAsState().value
+    val shown = if (status == "Off" && on) "Waiting for heart data" else status
+    Text(last?.let { "Last: “$it”" } ?: shown, color = if (last != null) MonitorColors.text else MonitorColors.label, fontSize = 12.sp)
 }

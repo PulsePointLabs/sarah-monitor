@@ -132,10 +132,10 @@ class StressAnnouncer(private val holdMs: Long = 20_000L) {
 /** Turns stress events into Sarah's spoken lines: plain announcements, plus calm coaching when relax mode is on. */
 class StressVoice(
     /**
-     * Says it; returns why it wasn't said (a call, someone else on the mic, he was talking to her), or null. The second
+     * Says it (the Boolean: a ▶ test, said even while switched off); returns why it wasn't said (a call, someone else on the mic, he was talking to her), or null. The second
      * argument gets the line as she said it: its number is the one on screen as she reached it (0.65).
      */
-    private val speak: suspend (String, (String) -> Unit) -> String?,
+    private val speak: suspend (String, Boolean, (String) -> Unit) -> String?,
     private val scope: CoroutineScope
 ) {
     private val announcer = StressAnnouncer()
@@ -182,7 +182,7 @@ class StressVoice(
                     _last.value = com.pulsepointlabs.sarahmonitor.audio.LiveSlots.now(line)
                     var said = _last.value ?: line
                     // Part of her conversation with him: her chat replies know she said it, with the number she said.
-                    val why = speak(line) { said = it; _last.value = it }
+                    val why = speak(line, false) { said = it; _last.value = it }
                     recent.addLast(said); while (recent.size > 6) recent.removeFirst()
                     if (why == null) com.pulsepointlabs.sarahmonitor.response.SarahMemory.add("sarah", said, "Stress")
                     // Shown on the Stress voice page, so a silent check-in is never a mystery.
@@ -231,7 +231,7 @@ class StressVoice(
             line?.let { l ->
                 _last.value = com.pulsepointlabs.sarahmonitor.audio.LiveSlots.now(l)
                 var said = _last.value ?: l
-                speak(l) { said = it; _last.value = it }?.let { why -> _status.value = "Didn't say it: $why" }
+                speak(l, true) { said = it; _last.value = it }?.let { why -> _status.value = "Didn't say it: $why" }
                 recent.addLast(said); while (recent.size > 6) recent.removeFirst()
             }
         }

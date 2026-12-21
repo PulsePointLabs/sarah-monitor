@@ -54,9 +54,9 @@ import com.pulsepointlabs.sarahmonitor.overlay.OverlaySettings
 /** The Settings pages: related things together, one page at a time. */
 enum class SettingsPage(val label: String, val short: String, val blurb: String, val color: Color, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
     Quick("Quick controls", "Quick", "The switches you reach for most", MonitorColors.pelvic, androidx.compose.material.icons.Icons.Default.ToggleOn),
-    Sarah("Sarah", "Sarah", "Personality, voice, listening, live feedback", Color(0xFFFF7AB6), androidx.compose.material.icons.Icons.Default.RecordVoiceOver),
+    Sarah("Sarah", "Sarah", "Personality, listening, live feedback", Color(0xFFFF7AB6), androidx.compose.material.icons.Icons.Default.RecordVoiceOver),
     Overlays("Overlays", "Overlays", "Readings floating over other apps", MonitorColors.pelvic, androidx.compose.material.icons.Icons.Default.Layers),
-    Sound("Sound & alerts", "Sound", "Heartbeat beep, alarms, which alerts", MonitorColors.warn, androidx.compose.material.icons.Icons.Default.NotificationsActive),
+    Sound("Voice & alerts", "Alerts", "Her voice, every alert, stress and relaxation, the beep", MonitorColors.warn, androidx.compose.material.icons.Icons.Default.NotificationsActive),
     Devices("Devices", "Devices", "H10, CIVET, Omron, EMG, Howl, glucose", MonitorColors.hr, androidx.compose.material.icons.Icons.Default.Bluetooth),
     Safety("Safety", "Safety", "Fall and heart alerts, who gets a text", Color(0xFFFF4D5E), androidx.compose.material.icons.Icons.Default.HealthAndSafety),
     Recording("Recording & keys", "Recording", "Dictation, OBS, API keys", MonitorColors.sdnn, androidx.compose.material.icons.Icons.Default.Videocam),
@@ -80,17 +80,15 @@ fun SettingsScreen(onMessage: (String) -> Unit, modifier: Modifier = Modifier, e
             SettingsPage.Quick -> listOf(SettingsTab("Quick controls") { QuickControls() })
             SettingsPage.Sarah -> listOf(
                 SettingsTab("Personality") { com.pulsepointlabs.sarahmonitor.response.SarahPersonalitySection() },
-                SettingsTab("Voice") { SarahVoiceSection() },
                 SettingsTab("Hands-free") { HandsFreeSection() },
                 SettingsTab("Microphone") { MicSection() },
-                SettingsTab("Live feedback") { com.pulsepointlabs.sarahmonitor.response.CoachSettingsSection() },
-                SettingsTab("Stress voice") { StressVoiceSection() }
+                SettingsTab("Live feedback") { com.pulsepointlabs.sarahmonitor.response.CoachSettingsSection() }
             )
             SettingsPage.Overlays -> listOf(SettingsTab("Overlays") { OverlaysSection() })
             SettingsPage.Sound -> listOf(
-                SettingsTab("Heartbeat beep") { HeartbeatSoundSection() },
-                SettingsTab("Alerts") { AlertsSection() },
-                SettingsTab("Which alerts") { AlertListSection() }
+                SettingsTab("How Sarah sounds") { SarahSoundSection() },
+                SettingsTab("What she tells you") { AlertListSection() },
+                SettingsTab("Heartbeat beep") { HeartbeatSoundSection() }
             )
             SettingsPage.Devices -> deviceSections(onHealthConnect, onCsvImport, onMessage).zip(listOf("Polar H10", "CIVET", "Omron cuff", "EMG", "Glucose"))
                 .map { (sec, name) -> SettingsTab(name) { sec.content() } } +
@@ -386,7 +384,7 @@ private fun QuickControls() {
     val tiles = listOf(
         Q(I.Layers, MonitorColors.pelvic, "Overlays", "Readings float over other apps on the ${profile.label.lowercase()}", overlaysOn) { OverlaySettings.toggle(context); MonitorService.start(context) },
         Q(I.MonitorHeart, MonitorColors.hr, "Heartbeat beep", "A beep with each beat", beep) { com.pulsepointlabs.sarahmonitor.audio.AudioSettings.setBeepEnabled(it) },
-        Q(I.NotificationsActive, MonitorColors.warn, "Alerts", "High and low heart rate, long holds", alerts) { com.pulsepointlabs.sarahmonitor.audio.AudioSettings.setAlertsEnabled(it) },
+        Q(I.NotificationsActive, MonitorColors.warn, "Alerts", "Heart, stress, relaxation, BP and glucose", alerts) { com.pulsepointlabs.sarahmonitor.audio.AudioSettings.setAlertsEnabled(it) },
         Q(I.RecordVoiceOver, pink, "Sarah live", "She talks you through sexual sessions", coach) { com.pulsepointlabs.sarahmonitor.response.ResponseSettings.setCoachOn(it) },
         Q(I.Hearing, MonitorColors.sdnn, "Hands-free Sarah", "Say \"Sarah, …\" to log or ask", handsFree) { com.pulsepointlabs.sarahmonitor.session.HandsFreeSettings.setEnabled(it) },
         Q(I.Campaign, StressColor, "Stress updates", "Sarah says when stress rises or eases", announce) { com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setAnnounce(it) },

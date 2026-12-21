@@ -30,11 +30,23 @@ enum class AlertKind(val label: String, val detail: String, val defaultMode: Ale
     SignalLost("Sensor signal lost", "H10 contact or data gone for 10 s, or a sensor disconnects", AlertMode.Both, 2 * 60_000L),
     HighBp("High blood pressure", "New reading at 140/90 or above", AlertMode.Voice, 0L),
     LowBp("Low blood pressure", "New reading under 90 systolic", AlertMode.Voice, 0L),
-    Glucose("Glucose out of range", "New reading below 70 or above 180 mg/dL", AlertMode.Voice, 0L)
+    Glucose("Glucose out of range", "New reading below 70 or above 180 mg/dL", AlertMode.Voice, 0L),
+    // 0.79.0: Sarah's stress voice joins the same list, set up the same way (tone, voice, vibrate, the one media rule).
+    StressCheckIn("Stress check-ins", "When stress rises or eases by the set amount, Sarah says so, with the number", AlertMode.Voice, 0L),
+    Relaxation("Relaxation coaching", "A calm, personal cue from Sarah when stress climbs or stays high", AlertMode.Voice, 0L);
+
+    /** Sarah's stress voice rather than a reading crossing a line (its on/off lives with the stress voice). */
+    val stress: Boolean get() = this == StressCheckIn || this == Relaxation
 }
 
-/** What other apps (a movie, music) do while Sarah talks. */
-enum class VoiceOverOthers(val label: String) { Lower("Lower other audio"), Pause("Pause other audio") }
+/**
+ * What a video or music does while Sarah talks: the one rule for everything she says (alerts, stress, relaxation,
+ * replies). Enum names are stored in prefs.
+ */
+enum class VoiceOverOthers(val label: String, val detail: String) {
+    Pause("Pause, then resume", "The video or music pauses while she talks and picks back up when she's done"),
+    Lower("Keep playing", "The video or music keeps going, turned down under her voice")
+}
 
 enum class VoiceEngine(val label: String) {
     Sarah("Sarah · OpenAI HD Crisp"),
@@ -105,6 +117,13 @@ object AudioSettings {
         beepOverOtherAudio.value = p.getBoolean("over_audio", false)
         alertsEnabled.value = p.getBoolean("alerts", true)
         alertsOnlyRecording.value = p.getBoolean("alerts_rec", true)
+        // 0.79.0, once: the stress voice had its own "only while recording"; now one switch covers every alert. It
+        // starts off if either was off, so nothing he heard outside recordings goes quiet.
+        if (!p.getBoolean("only_rec_unified_v1", false)) {
+            val stressOnly = context.applicationContext.getSharedPreferences("sarahmonitor_stress_voice", Context.MODE_PRIVATE).getBoolean("only_rec", false)
+            alertsOnlyRecording.value = alertsOnlyRecording.value && stressOnly
+            p.edit().putBoolean("alerts_rec", alertsOnlyRecording.value).putBoolean("only_rec_unified_v1", true).apply()
+        }
         alertTone.value = enumOr(p.getString("tone", null), AlertTone.Soft)
         alertVolume.value = if (p.contains("alert_volume_pos")) p.getFloat("alert_volume_pos", 0.9f) else (if (!p.contains("alert_volume")) 0.9f else runCatching {
             val (pcm, rate) = SoundSource.tone(context, alertTone.value)!!
@@ -113,6 +132,12 @@ object AudioSettings {
         voiceEngine.value = enumOr(p.getString("voice", null), VoiceEngine.Sarah)
         voiceVolume.value = p.getFloat("voice_volume", 1.3f)
         voiceOverOthers.value = enumOr(p.getString("voice_over", null), VoiceOverOthers.Lower)
+        // 0.79.0, once: until now alerts and her replies always paused media whatever this said, and only stress lines
+        // followed it. Now everything follows it, so it starts at what most of her lines already did: pause, then resume.
+        if (!p.getBoolean("media_rule_v1", false)) {
+            voiceOverOthers.value = VoiceOverOthers.Pause
+            p.edit().putString("voice_over", VoiceOverOthers.Pause.name).putBoolean("media_rule_v1", true).apply()
+        }
         _modes.value = AlertKind.entries.associateWith { enumOr(p.getString("mode_${it.name}", null), it.defaultMode) }
         // 0.76.3: a tone with nothing after it told him nothing (strap contact lost was a bare beep). Every alert that
         // had a tone only now says what it's for too, once; he can still set Tone only again on the Sound page.
@@ -158,5 +183,25 @@ object AudioSettings {
     fun setLowHrLimit(v: Int) { lowHrLimit.value = v; edit { putInt("low_hr", v) } }
     fun setLongHoldSeconds(v: Int) { longHoldSeconds.value = v; edit { putInt("long_hold", v) } }
 
-    fun mode(kind: AlertKind): AlertMode = _modes.value[kind] ?: kind.defaultMode
+    /** How [kind] is delivered right now. Stress check-ins and relaxation are Off while their switch is off. */
+    fun mode(kind: AlertKind): AlertMode {
+        val m = _modes.value[kind] ?: kind.defaultMode
+        if (!kind.stress) return m
+        val on = if (kind == AlertKind.StressCheckIn) com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.announce.value
+        else com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.relax.value
+        return if (!on) AlertMode.Off else if (m == AlertMode.Off) AlertMode.Voice else m
+    }
+
+    /** Picking a delivery for [kind]: for the stress voice, Off turns its switch off and anything else turns it on. */
+    fun choose(kind: AlertKind, mode: AlertMode) {
+        if (kind.stress) {
+            val on = mode != AlertMode.Off
+            if (kind == AlertKind.StressCheckIn) com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setAnnounce(on)
+            else com.pulsepointlabs.sarahmonitor.core.StressVoiceSettings.setRelax(on)
+            if (on) setMode(kind, mode)
+        } else setMode(kind, mode)
+    }
+
+    /** The one rule: media pauses while she talks (true) or keeps playing under her (false). */
+    fun pausesMedia(): Boolean = voiceOverOthers.value == VoiceOverOthers.Pause
 }

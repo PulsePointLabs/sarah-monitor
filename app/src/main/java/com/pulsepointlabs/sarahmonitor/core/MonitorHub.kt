@@ -541,7 +541,11 @@ object MonitorHub {
         scope.launch { ResponseSettings.profile.collect { arousal.setProfile(it) } }
         coach = SarahCoach({ _response.value }, { liveOrArmed() }, { audio.say(it) }, scope)
         coach.start()
-        stressVoice = StressVoice({ line, said -> audio.say(line, said = said) }, scope)
+        // 0.79.0: stress check-ins and relaxation cues go out the same way as every alert (tone, voice, vibrate, media rule).
+        stressVoice = StressVoice({ line, test, said ->
+            val kind = if (StressVoiceSettings.announce.value) com.pulsepointlabs.sarahmonitor.audio.AlertKind.StressCheckIn else com.pulsepointlabs.sarahmonitor.audio.AlertKind.Relaxation
+            audio.announce(kind, line, said = said, test = test)
+        }, scope)
         audio.h10Connected = { h10.state.value == ConnectionState.Connected || h10.state.value == ConnectionState.Stale }
 
         scope.launch {
@@ -965,7 +969,9 @@ object MonitorHub {
      * hybrid session it pauses while things look sexual (a sexual event in the last 20 min, or near climax).
      */
     private fun stressQuietReason(category: com.pulsepointlabs.sarahmonitor.session.SessionCategory?, resp: com.pulsepointlabs.sarahmonitor.response.ResponseState): String? {
-        if (!liveOrArmed() && StressVoiceSettings.onlyRecording.value) return "Waiting for a recording"
+        // 0.79.0: the same master switches as every other alert.
+        if (!com.pulsepointlabs.sarahmonitor.audio.AudioSettings.alertsEnabled.value) return "Alerts are off"
+        if (!liveOrArmed() && com.pulsepointlabs.sarahmonitor.audio.AudioSettings.alertsOnlyRecording.value) return "Waiting for a recording"
         // 0.53.1: strap off the chest: no reading of his to talk about.
         if (_heart.value.contact == false) return "The strap isn't on skin"
         // 0.58: he said he's aroused (watching porn, turned on...): a tight HRV is arousal, not stress.
