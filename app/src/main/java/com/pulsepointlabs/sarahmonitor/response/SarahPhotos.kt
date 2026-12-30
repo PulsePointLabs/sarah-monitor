@@ -91,7 +91,9 @@ object SarahPhotos {
 object PhotoInfo {
     data class Info(val name: String, val taken: Long? = null, val src: String? = null, val hash: Long? = null, val sha: String? = null,
         /** 0.69: true = sent from Head to toe (anatomy); false = he took it out of Head to toe; null = from before 0.69. */
-        val atlas: Boolean? = null)
+        val atlas: Boolean? = null,
+        /** 0.79.1: when Sarah last went over it for Head to toe (null = never), so one with nothing to file reads as reviewed. */
+        val reviewed: Long? = null)
 
     const val FILE = "photo_info.json"
     private val _all = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Info>>(emptyMap())
@@ -112,7 +114,7 @@ object PhotoInfo {
     @Synchronized
     fun put(name: String, taken: Long?, src: String?, hash: Long?, sha: String? = null) {
         val old = _all.value[name]
-        _all.value = _all.value + (name to Info(name, taken ?: old?.taken, src ?: old?.src, hash ?: old?.hash, sha ?: old?.sha, old?.atlas))
+        _all.value = _all.value + (name to Info(name, taken ?: old?.taken, src ?: old?.src, hash ?: old?.hash, sha ?: old?.sha, old?.atlas, old?.reviewed))
         save()
     }
 
@@ -121,6 +123,14 @@ object PhotoInfo {
     fun setAtlas(names: Collection<String>, on: Boolean) {
         if (names.isEmpty()) return
         _all.value = _all.value + names.associateWith { n -> (_all.value[n] ?: Info(n)).copy(atlas = on) }
+        save()
+    }
+
+    /** 0.79.1: Sarah went over these for Head to toe at [at] (filed findings or found nothing worth filing). */
+    @Synchronized
+    fun markReviewed(names: Collection<String>, at: Long = System.currentTimeMillis()) {
+        if (names.isEmpty()) return
+        _all.value = _all.value + names.associateWith { n -> (_all.value[n] ?: Info(n)).copy(reviewed = at) }
         save()
     }
 
@@ -242,7 +252,7 @@ object PhotoInfo {
     }
 
     fun toJson(list: Collection<Info>) = org.json.JSONArray(list.sortedBy { it.name }.map { i ->
-        org.json.JSONObject().put("id", i.name).apply { i.taken?.let { put("t", it) }; i.src?.let { put("src", it) }; i.hash?.let { put("h", java.lang.Long.toHexString(it)) }; i.sha?.let { put("sha", it) }; i.atlas?.let { put("atlas", it) } }
+        org.json.JSONObject().put("id", i.name).apply { i.taken?.let { put("t", it) }; i.src?.let { put("src", it) }; i.hash?.let { put("h", java.lang.Long.toHexString(it)) }; i.sha?.let { put("sha", it) }; i.atlas?.let { put("atlas", it) }; i.reviewed?.let { put("rev", it) } }
     })
 
     fun fromJson(a: org.json.JSONArray): Map<String, Info> = (0 until a.length()).mapNotNull { i ->
@@ -251,6 +261,7 @@ object PhotoInfo {
         n to Info(n, o.optLong("t", 0L).takeIf { it > 0 }, o.optString("src").ifBlank { null },
             o.optString("h").takeIf { it.isNotBlank() }?.let { runCatching { java.lang.Long.parseUnsignedLong(it, 16) }.getOrNull() },
             o.optString("sha").ifBlank { null },
-            if (o.has("atlas")) o.optBoolean("atlas") else null)
+            if (o.has("atlas")) o.optBoolean("atlas") else null,
+            o.optLong("rev", 0L).takeIf { it > 0 })
     }.toMap()
 }

@@ -178,7 +178,8 @@ object SarahThread {
                 plan.forEachIndexed { i, (range, note) ->
                     val t = now + i
                     SarahMemory.add("ben", note, tag, t, photos = names.slice(range), via = "chat", replyTo = if (i == 0) replyTo else null)
-                    answer(app, t)
+                    // One batch going wrong doesn't stop the rest.
+                    runCatching { answer(app, t) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; markFailed(t, it.message) }
                 }
             }
             return true
@@ -236,7 +237,9 @@ object SarahThread {
             }
             // 0.53: he sent more while she was thinking (the rest of a thought, or a paste right behind "here's what I
             // wrote"): her reply to that one covers both, so this one is dropped instead of answering half of it.
-            if (newerFromHim(SarahMemory.all(), t)) return
+            // 0.79.1: never for photos: a message typed while she was mid-way through a big set threw away her later
+            // batches, so most of the set never showed as reviewed.
+            if (line.photos.isEmpty() && newerFromHim(SarahMemory.all(), t)) return
             if (reply == null) { markFailed(t, SarahChat.problem); return }
             // An earlier unanswered message stays marked until she answers something.
             _failed.value = null

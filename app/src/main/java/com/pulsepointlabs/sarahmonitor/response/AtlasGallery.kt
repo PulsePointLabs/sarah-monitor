@@ -13,8 +13,12 @@ import java.time.ZoneId
 object AtlasGallery {
     data class Photo(
         val name: String, val taken: Long, val regions: List<String>, val findings: List<AnatomyLog.Finding>, val copies: Int,
-        val copyNames: List<String> = listOf(name)
+        val copyNames: List<String> = listOf(name),
+        /** 0.79.1: Sarah has gone over it (a photo with nothing worth filing is reviewed too, not "not reviewed yet"). */
+        val reviewed: Boolean = findings.isNotEmpty()
     ) {
+        /** Waiting on her: nothing filed and never gone over. */
+        val waiting: Boolean get() = findings.isEmpty() && !reviewed
         /** What the tile leads with: the finding most worth seeing (a concern, then new or changed, then the first). */
         val top: AnatomyLog.Finding? get() = findings.sortedWith(compareByDescending<AnatomyLog.Finding> { it.concern }.thenBy { rank(it.status) }.thenBy { it.n ?: 99 }).firstOrNull()
         val concern: Boolean get() = findings.any { it.concern }
@@ -68,7 +72,7 @@ object AtlasGallery {
     fun filter(photos: List<Photo>, area: String?): List<Photo> = photos.filter { p ->
         when (area) {
             null -> true
-            UNREVIEWED -> p.findings.isEmpty()
+            UNREVIEWED -> p.waiting
             else -> p.findings.any { it.region == area }
         }
     }
@@ -92,7 +96,8 @@ object AtlasGallery {
         }
         return PhotoInfo.copies(inScope.toList(), info).map { g ->
             val fs = g.flatMap { byPhoto[it].orEmpty() }.filter { AnatomyLog.region(it.region)?.scope == scope }
-            Photo(g.first(), dateOf(g.first()), fs.mapNotNull { AnatomyLog.region(it.region)?.label }.distinct(), fs, g.size, g)
+            Photo(g.first(), dateOf(g.first()), fs.mapNotNull { AnatomyLog.region(it.region)?.label }.distinct(), fs, g.size, g,
+                reviewed = fs.isNotEmpty() || g.any { info[it]?.reviewed != null })
         }
     }
 
@@ -103,7 +108,7 @@ object AtlasGallery {
             val r = AnatomyLog.region(k) ?: return@mapNotNull null
             Area(k, r.label, n, photos.any { p -> p.findings.any { it.region == k && it.concern } })
         }.sortedWith(compareByDescending<Area> { it.concern }.thenByDescending { it.photos }.thenBy { it.label })
-        val none = photos.count { it.findings.isEmpty() }
+        val none = photos.count { it.waiting }
         return reviewed + if (none > 0) listOf(Area(UNREVIEWED, "Not reviewed yet", none, false)) else emptyList()
     }
 

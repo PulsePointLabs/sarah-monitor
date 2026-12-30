@@ -312,6 +312,12 @@ private fun PhotoGallery(scope: AnatomyLog.Scope, photos: List<AtlasGallery.Phot
     var open by remember { mutableStateOf<Int?>(null) }
     var removing by remember { mutableStateOf<AtlasGallery.Photo?>(null) }
     val order = remember(days) { days.flatMap { d -> d.photos.map { it.name } } }
+    val context = LocalContext.current
+    val queued by AtlasReview.queued.collectAsState()
+    val reviewing by AtlasReview.reviewing.collectAsState()
+    val reviewProblem by AtlasReview.problem.collectAsState()
+    val writingUp by AtlasReview.writing.collectAsState()
+    val waiting = remember(photos) { photos.filter { it.waiting } }
     if (photos.isEmpty()) {
         Box(modifier.padding(24.dp), contentAlignment = Alignment.TopCenter) {
             Text("No photos on file for ${scope.label.lowercase()} yet. Tap Add photo to send Sarah some for the exam.", color = MonitorColors.label, fontSize = 15.sp, lineHeight = 21.sp)
@@ -325,6 +331,10 @@ private fun PhotoGallery(scope: AnatomyLog.Scope, photos: List<AtlasGallery.Phot
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)
         ) {
+            // 0.79.1: photos she never filed anything on get a way to have her go over them.
+            if (waiting.isNotEmpty() || reviewing != null || reviewProblem != null || writingUp.isNotEmpty()) item(key = "review", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                ReviewBar(waiting.size, reviewing, writingUp.size, reviewProblem) { AtlasReview.review(context, waiting.flatMap { it.copyNames.take(1) }) }
+            }
             days.forEach { d ->
                 item(key = "day-${d.date}", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                     val n = d.photos.size; val found = d.photos.sumOf { it.findings.size }
@@ -335,7 +345,7 @@ private fun PhotoGallery(scope: AnatomyLog.Scope, photos: List<AtlasGallery.Phot
                     }
                 }
                 d.photos.forEach { p ->
-                    item(key = p.name) { GalleryTile(p, onRemove = { removing = p }) { open = order.indexOf(p.name) } }
+                    item(key = p.name) { GalleryTile(p, p.name in queued, onReview = { AtlasReview.review(context, listOf(p.name)) }, onRemove = { removing = p }) { open = order.indexOf(p.name) } }
                 }
             }
         }
@@ -407,7 +417,7 @@ private fun AreaRow(label: String, n: Int, key: String?, on: Boolean, dot: Color
  * top finding in words under it ("Not reviewed yet" until Sarah files it).
  */
 @Composable
-private fun GalleryTile(p: AtlasGallery.Photo, onRemove: () -> Unit, onClick: () -> Unit) {
+private fun GalleryTile(p: AtlasGallery.Photo, inReview: Boolean, onReview: () -> Unit, onRemove: () -> Unit, onClick: () -> Unit) {
     val img = rememberPhoto(p.name, 420)
     val top = p.top
     var menu by remember { mutableStateOf(false) }
@@ -426,7 +436,9 @@ private fun GalleryTile(p: AtlasGallery.Photo, onRemove: () -> Unit, onClick: ()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     when {
-                        p.regions.isEmpty() -> "Not reviewed yet"
+                        inReview -> "Sarah's reviewing…"
+                        p.waiting -> "Not reviewed yet"
+                        p.regions.isEmpty() -> "Reviewed"
                         p.regions.size == 1 -> p.regions[0]
                         else -> "${p.regions[0]} +${p.regions.size - 1}"
                     },
@@ -438,17 +450,49 @@ private fun GalleryTile(p: AtlasGallery.Photo, onRemove: () -> Unit, onClick: ()
                         modifier = Modifier.size(32.dp).clip(CircleShape).clickable { menu = true }.padding(6.dp))
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MonitorColors.panel) {
                         androidx.compose.material3.DropdownMenuItem(text = { Text("Open") }, onClick = { menu = false; onClick() })
+                        if (!inReview) androidx.compose.material3.DropdownMenuItem(text = { Text(if (p.waiting) "Have Sarah review it" else "Have Sarah review it again") }, onClick = { menu = false; onReview() })
                         androidx.compose.material3.DropdownMenuItem(text = { Text("Not anatomy: take out of Head to toe", color = Danger) }, onClick = { menu = false; onRemove() })
                     }
                 }
             }
             Text(timeOf(p.taken) + if (PhotoInfo.taken(p.name) == null) " · date sent" else "", color = MonitorColors.label, fontSize = 13.sp, maxLines = 1)
             Text(
-                top?.label ?: "Sarah hasn't filed findings on it yet",
+                top?.label ?: if (inReview) "She'll file what she finds" else if (p.waiting) "Tap ⋮ to have Sarah review it" else "Nothing worth filing on it",
                 color = if (top == null) MonitorColors.dim else MonitorColors.text.copy(alpha = 0.85f), fontSize = 13.sp, lineHeight = 17.sp,
                 maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 8.dp)
             )
         }
+    }
+}
+
+/**
+ * 0.79.1: over the photo grid when some photos have nothing filed: how many, a button to have Sarah go over them, and
+ * how far along she is. Her findings land on the tiles as each batch comes back.
+ */
+@Composable
+private fun ReviewBar(waiting: Int, progress: AtlasReview.Progress?, writing: Int, problem: String?, onReview: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(top = 10.dp).clip(shape).background(MonitorColors.panel).border(1.dp, ClimaxPink.copy(alpha = 0.5f), shape).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                when {
+                    progress != null -> "Sarah's reviewing: ${progress.done} of ${progress.total} done"
+                    waiting > 0 -> "$waiting photo${if (waiting == 1) "" else "s"} Sarah hasn't reviewed"
+                    writing > 0 -> "Sarah's writing up $writing finding${if (writing == 1) "" else "s"}"
+                    else -> "Sarah's review hit a snag"
+                },
+                color = MonitorColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold
+            )
+            Text(
+                problem ?: if (progress != null || writing > 0) "Findings show on each photo as she finishes it. You can keep using the app." else "She examines them and files what she finds, with a full write-up for each finding.",
+                color = if (problem != null) MonitorColors.warn else MonitorColors.label, fontSize = 13.sp, lineHeight = 18.sp
+            )
+        }
+        if (progress == null && waiting > 0) Pill(if (problem != null) "Try again" else "Have Sarah review ${if (waiting == 1) "it" else "them"}", true, onClick = onReview)
+        else if (progress == null && writing == 0 && problem != null) Pill("OK", false) { AtlasReview.clearProblem() }
     }
 }
 
@@ -964,8 +1008,10 @@ private fun FindingView(f: AnatomyLog.Finding, live: List<AnatomyLog.Finding>, o
                     problem?.let { Text(it, color = MonitorColors.warn, fontSize = 13.sp) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ReadAloud("this write-up", { FindingSpeech.parts(f, full = true) })
-                        if (f.pin != null) Pill(if (busy) "Sarah's writing…" else if (f.exam.isBlank()) "Have Sarah write it up" else "Rewrite", !busy) {
-                            if (!busy) { busy = true; problem = null; scope.launch { if (AnatomyExam.writeUp(context, f, ResponseSettings.model.value.id) == null) problem = "Couldn't write it up: ${AnatomyExam.problem}"; busy = false } }
+                        val writingNow by AtlasReview.writing.collectAsState()
+                        val drafting = busy || f.id in writingNow
+                        if (f.pin != null) Pill(if (drafting) "Sarah's writing…" else if (f.exam.isBlank()) "Have Sarah write it up" else "Rewrite", !drafting) {
+                            if (!drafting) { busy = true; problem = null; scope.launch { if (AnatomyExam.writeUp(context, f, ResponseSettings.model.value.id) == null) problem = "Couldn't write it up: ${AnatomyExam.problem}"; busy = false } }
                         }
                         Pill("Edit", false, EditTint, onEdit)
                     }

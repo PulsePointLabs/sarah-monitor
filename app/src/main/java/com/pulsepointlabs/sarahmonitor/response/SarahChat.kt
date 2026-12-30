@@ -211,7 +211,9 @@ object SarahChat {
         /** 0.69: file findings for Head to toe (only photos sent from there); chat photos just get her answer. */
         file: Boolean = true,
         // 0.63: the photos as gridded for placing circles (their sizes), and a context for the close look.
-        prepared: List<PhotoPlacement.Prepared>? = null, context: android.content.Context? = null
+        prepared: List<PhotoPlacement.Prepared>? = null, context: android.content.Context? = null,
+        /** 0.79.1: a Head to toe review he asked for from the gallery: findings only, no reminders used up. */
+        quiet: Boolean = false
     ): String? {
         if (!ClaudeText.available) { problem = "no Anthropic key saved"; return null }
         val n = jpegs.size
@@ -236,7 +238,7 @@ object SarahChat {
         if (names.size == jpegs.size && names.isNotEmpty()) ctx.put("photo_dates", photoDates(names, earlierAt ?: sentAt ?: System.currentTimeMillis()))
         var lookedBack = false
         val now = System.currentTimeMillis()
-        val due = SarahNotebook.dueReminders(now)
+        val due = if (quiet) emptyList() else SarahNotebook.dueReminders(now)
         if (due.isNotEmpty()) ctx.put("reminders_he_asked_for", SarahNotebook.remindersJson(due, now))
         val out = ClaudeText.askWithImages(system(), ctx.toString(), grid?.map { it.jpeg } ?: jpegs, ResponseSettings.model.value.id, maxTokens = if (mapping) 4_500L else 1_500L,
             tools = listOf(LOOK_BACK, APP_CHANGES), run = { name, input -> if (name == LOOK_BACK.name) { lookedBack = true; lookBack(input, now) } else if (name == APP_CHANGES.name) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { AppChanges.fetch(input.optInt("count", 8)) } else "Unknown tool." },
@@ -295,6 +297,10 @@ object SarahChat {
         // 0.63: a close second look tightens each circle before it's saved.
         if (c != null) names.forEach { n -> found = PhotoPlacement.refine(c, n, found, ResponseSettings.model.value.id) }
         AnatomyLog.add(found)
+        // 0.79.1: gone over, even the ones with nothing worth filing; and each new finding gets the full close-up
+        // write-up (what Rewrite gives) right away, so the first pass is as thorough as asking again.
+        PhotoInfo.markReviewed(names)
+        if (c != null) AtlasReview.writeUps(c, found.filter { it.pin != null }.map { it.id })
         if (o.optBoolean("body_photo", false)) onBody?.invoke()
         o.optJSONArray("notebook")?.let { nb -> keepNotebook("x NOTEBOOK: $nb", "chat") }
         return keepNotebook(o.optString("reply"), "chat")
